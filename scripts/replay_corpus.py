@@ -106,6 +106,7 @@ from anveshak.analyst.signal_engine import (  # noqa: E402
     check_signals,
     check_template_signals,
 )
+from anveshak.analyst.situations import bind_situations  # noqa: E402
 from anveshak.clock import ClockSettings, describe_clock  # noqa: E402
 from anveshak.models.report import ReportType  # noqa: E402
 from anveshak.reporter.db import create_report_row  # noqa: E402
@@ -721,6 +722,10 @@ async def run_detection(
         # credibility_score_at_capture of whichever later stage it overtakes,
         # so two runs of the same corpus would not agree.
         await run_cross_verification_update(pool, topic_id, reference_time=reference_time)
+
+        # Situation Binding, inline for the same reason: a stage's Situations
+        # must exist before the next stage's clustering moves membership on.
+        await bind_situations(pool, topic_id, reference_time=reference_time)
 
     signals = 0
     for detector in (

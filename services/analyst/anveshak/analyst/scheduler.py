@@ -401,6 +401,12 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                             topic_id,
                             _queue_name="arq:analyst",
                         )
+                        # Situation Binding over the membership just written (#60)
+                        await redis.enqueue_job(
+                            "bind_situations_job",
+                            topic_id,
+                            _queue_name="arq:analyst",
+                        )
                 except Exception as exc:
                     log.warning(
                         "scheduler.cluster_loop.topic_failed",

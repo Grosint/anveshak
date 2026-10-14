@@ -583,6 +583,70 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "SituationSummary": {
+        "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once.",
+        "properties": {
+          "cluster_count": {
+            "title": "Cluster Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "independent_source_count": {
+            "title": "Independent Source Count",
+            "type": "integer"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "named_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Named At"
+          },
+          "topic_id": {
+            "title": "Topic Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "topic_id",
+          "name",
+          "named_at",
+          "cluster_count",
+          "independent_source_count",
+          "created_at",
+          "labels"
+        ],
+        "title": "SituationSummary",
+        "type": "object"
+      },
       "TiplineIngestRequest": {
         "description": "Citizen-forwarded scam message.",
         "properties": {
@@ -7181,6 +7245,58 @@
         "summary": "Get Similar Topics",
         "tags": [
           "intelligence"
+        ]
+      }
+    },
+    "/api/v1/topics/{topic_id}/situations": {
+      "get": {
+        "description": "A Topic's live Situations, broadest first.\n\nUnnamed Situations come back with name null. The list never borrows a\ncluster label in its place, because cluster labels change every pass.",
+        "operationId": "list_situations_api_v1_topics__topic_id__situations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic_id",
+            "required": true,
+            "schema": {
+              "title": "Topic Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SituationSummary"
+                  },
+                  "title": "Response List Situations Api V1 Topics  Topic Id  Situations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Situations",
+        "tags": [
+          "situations"
         ]
       }
     },

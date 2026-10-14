@@ -1,0 +1,582 @@
+"""Situation Binding, from seeded clusters to the list route - issue #60.
+
+Seam 1 of the Situation spec: seed a real database with sources, dated
+content, Narrative Clusters and the identifiers extracted from their items;
+run the binding job; then ask the API what an analyst sees.
+
+The Youth Grievance shape is the reason this exists. One story was split
+across three clusters whose centroids sit too far apart for any similarity
+threshold to join, yet they share a UPI ID, a Telegram handle and a phone
+number. Their independent source counts of 10, 8 and 7 overlap, so the story's
+real breadth is the distinct sources across all three, not the sum.
+
+After asserting, the list response is written to a committed fixture that the
+frontend component test renders, so a renamed field fails the frontend suite
+rather than leaving it green against a payload the server no longer produces.
+
+Requires: Docker Compose (PostgreSQL). Run: make test-integration
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import asyncpg
+import httpx
+import pytest
+from anveshak.api.auth.jwt import create_access_token
+from anveshak.api.db.pool import get_db
+from anveshak.api.main import app
+
+from tests.conftest import TEST_ORG_ID
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+OTHER_ORG_ID = "org-situation-binding-other"
+
+FRONTEND_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "frontend"
+    / "src"
+    / "test"
+    / "fixtures"
+    / "situations.json"
+)
+
+# Publication Times from the recorded arc: convergence in May, spread through
+# June, the public call at the end of July.
+_MAY = datetime(2026, 5, 19, 9, 0, tzinfo=UTC)
+_JUNE = datetime(2026, 6, 14, 9, 0, tzinfo=UTC)
+_JULY = datetime(2026, 7, 30, 9, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------------------
+# Seeding
+# ---------------------------------------------------------------------------
+
+
+async def _make_cluster(
+    conn: asyncpg.Connection,
+    topic_id: str,
+    *,
+    label: str,
+    source_ids: list[str],
+    published_at: datetime,
+    identifiers: list[tuple[str, str]],
+    org_id: str = TEST_ORG_ID,
+    content_quality: str = "good",
+) -> str:
+    """A cluster with one item per source, as clustering would leave it.
+
+    The identifiers are extracted from the cluster's first item, which is how
+    a shared UPI ID actually arrives: in one post, not smeared across all.
+    """
+    cluster_id = str(uuid.uuid4())
+    await conn.execute(
+        """
+        INSERT INTO narrative_clusters (
+            id, topic_id, label, item_count, independent_source_count,
+            created_at, updated_at, labels
+        )
+        VALUES ($1, $2, $3, $4, $4, NOW(), NOW(), $5::jsonb)
+        """,
+        cluster_id,
+        topic_id,
+        label,
+        len(source_ids),
+        LABELS_JSON,
+    )
+    item_ids = []
+    for i, source_id in enumerate(source_ids):
+        item_id = str(uuid.uuid4())
+        text = f"{label} item {i} {item_id}"
+        await conn.execute(
+            """
+            INSERT INTO content_items (
+                id, topic_id, source_id, narrative_cluster_id, org_id,
+                raw_text, clean_text, content_hash, captured_at,
+                published_at, labels, content_quality
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, NOW(), $8, $9::jsonb, $10)
+            """,
+            item_id,
+            topic_id,
+            source_id,
+            cluster_id,
+            org_id,
+            text,
+            hashlib.sha256(text.encode()).hexdigest(),
+            published_at,
+            LABELS_JSON,
+            content_quality,
+        )
+        item_ids.append(item_id)
+
+    for entity_type, entity_text in identifiers:
+        await conn.execute(
+            """
+            INSERT INTO extracted_entities (
+                id, content_item_id, entity_type, entity_text, labels
+            )
+            VALUES ($1, $2, $3, $4, $5::jsonb)
+            """,
+            str(uuid.uuid4()),
+            item_ids[0],
+            entity_type,
+            entity_text,
+            LABELS_JSON,
+        )
+    return cluster_id
+
+
+@pytest.fixture
+async def sources(make_source) -> list[str]:
+    return [await make_source(name=f"Test Source situation {i}") for i in range(15)]
+
+
+@pytest.fixture
+async def youth_grievance(db_pool, make_topic, sources) -> dict[str, Any]:
+    """Three clusters telling one story, sharing identifiers pairwise.
+
+    A and B share a UPI ID. B and C share a Telegram handle and a phone. All
+    three cite the same news domain. No pair shares everything, so the story
+    is one Situation only if binding is transitive across the chain.
+    """
+    topic_id = await make_topic(name="Integration Test Topic situation youth")
+    async with db_pool.acquire() as conn:
+        a = await _make_cluster(
+            conn,
+            topic_id,
+            label="Youth Grievance: cjp",
+            source_ids=sources[0:10],
+            published_at=_MAY,
+            identifiers=[("UPI", "cjpfund@okaxis"), ("URL_DOMAIN", "thehindu.com")],
+        )
+        b = await _make_cluster(
+            conn,
+            topic_id,
+            label="Student Grievance Movement Expansion",
+            source_ids=sources[5:13],
+            published_at=_JUNE,
+            identifiers=[
+                ("UPI", "cjpfund@okaxis"),
+                ("TELEGRAM_HANDLE", "@cjp_official_updates"),
+                ("PHONE_IN", "+919876543210"),
+                ("URL_DOMAIN", "thehindu.com"),
+            ],
+        )
+        c = await _make_cluster(
+            conn,
+            topic_id,
+            label="Protests against education policy reforms",
+            source_ids=sources[8:15],
+            published_at=_JULY,
+            identifiers=[
+                ("TELEGRAM_HANDLE", "@cjp_official_updates"),
+                ("PHONE_IN", "+919876543210"),
+                ("URL_DOMAIN", "thehindu.com"),
+            ],
+        )
+    return {"topic_id": topic_id, "clusters": {a, b, c}}
+
+
+@pytest.fixture
+async def other_org(db_pool) -> AsyncIterator[str]:
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO organizations (id, name, slug, is_active, created_at, "
+            "updated_at, labels) VALUES ($1, $1, $1, true, NOW(), NOW(), $2::jsonb) "
+            "ON CONFLICT (id) DO NOTHING",
+            OTHER_ORG_ID,
+            LABELS_JSON,
+        )
+    yield OTHER_ORG_ID
+    async with db_pool.acquire() as conn:
+        await conn.execute("DELETE FROM organizations WHERE id = $1", OTHER_ORG_ID)
+
+
+@pytest.fixture
+async def client(db_pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
+    """The real application against the test database, lifespan not run."""
+
+    async def _override_get_db() -> AsyncIterator[asyncpg.Connection]:
+        async with db_pool.acquire() as conn:
+            yield conn
+
+    app.dependency_overrides[get_db] = _override_get_db
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://seam") as http:
+        yield http
+    app.dependency_overrides.pop(get_db, None)
+
+
+def _auth(org_id: str) -> dict[str, str]:
+    token = create_access_token(
+        subject=f"user-{org_id}", username=f"analyst@{org_id}", role="analyst", org_id=org_id
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _bind(db_pool: asyncpg.Pool, topic_id: str) -> None:
+    from anveshak.analyst.jobs import bind_situations_job
+
+    await bind_situations_job({"db_pool": db_pool}, topic_id)
+
+
+async def _list(client: httpx.AsyncClient, topic_id: str, org_id: str = TEST_ORG_ID):
+    return await client.get(f"/api/v1/topics/{topic_id}/situations", headers=_auth(org_id))
+
+
+async def _members(db_pool: asyncpg.Pool, situation_id: str) -> set[str]:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT cluster_id FROM situation_clusters WHERE situation_id = $1", situation_id
+        )
+    return {r["cluster_id"] for r in rows}
+
+
+# ---------------------------------------------------------------------------
+# The Youth Grievance arc
+# ---------------------------------------------------------------------------
+
+
+class TestYouthGrievanceBindsIntoOneSituation:
+    async def test_the_three_clusters_bind_into_one_situation(
+        self, db_pool, client, youth_grievance
+    ):
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        response = await _list(client, youth_grievance["topic_id"])
+
+        assert response.status_code == 200
+        situations = response.json()
+        assert len(situations) == 1
+        assert situations[0]["cluster_count"] == 3
+        assert await _members(db_pool, situations[0]["id"]) == youth_grievance["clusters"]
+
+    async def test_pooled_source_count_is_distinct_sources_not_the_sum(
+        self, db_pool, client, youth_grievance
+    ):
+        """10, 8 and 7 overlap. Summed they claim 25; there are 15."""
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        situation = (await _list(client, youth_grievance["topic_id"])).json()[0]
+
+        assert situation["independent_source_count"] == 15
+
+    async def test_the_situation_is_unnamed_rather_than_borrowing_a_cluster_label(
+        self, db_pool, client, youth_grievance
+    ):
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        situation = (await _list(client, youth_grievance["topic_id"])).json()[0]
+
+        assert situation["name"] is None
+        assert situation["named_at"] is None
+
+    async def test_the_response_carries_labels(self, db_pool, client, youth_grievance):
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        situation = (await _list(client, youth_grievance["topic_id"])).json()[0]
+
+        assert situation["labels"]["classification"] == "OPEN"
+        assert situation["labels"]["topic_id"] == youth_grievance["topic_id"]
+
+    async def test_a_second_pass_keeps_the_same_situation(self, db_pool, client, youth_grievance):
+        await _bind(db_pool, youth_grievance["topic_id"])
+        first = (await _list(client, youth_grievance["topic_id"])).json()
+
+        await _bind(db_pool, youth_grievance["topic_id"])
+        second = (await _list(client, youth_grievance["topic_id"])).json()
+
+        assert [s["id"] for s in second] == [s["id"] for s in first]
+        assert second[0]["cluster_count"] == 3
+
+    async def test_another_organisation_sees_no_situations(
+        self, db_pool, client, youth_grievance, other_org
+    ):
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        response = await _list(client, youth_grievance["topic_id"], org_id=other_org)
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Topic not found"}
+
+    async def test_the_response_is_written_for_the_frontend_test(
+        self, db_pool, client, youth_grievance
+    ):
+        """The frontend renders the payload this route really produces.
+
+        Values that change per run are pinned so the committed file only
+        changes when the contract does.
+        """
+        await _bind(db_pool, youth_grievance["topic_id"])
+        situations = (await _list(client, youth_grievance["topic_id"])).json()
+
+        for i, situation in enumerate(situations, start=1):
+            situation["id"] = f"situation-{i}"
+            situation["topic_id"] = "topic-youth-grievance"
+            situation["labels"]["topic_id"] = "topic-youth-grievance"
+            situation["created_at"] = "2026-07-30T09:00:00Z"
+
+        FRONTEND_FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+        FRONTEND_FIXTURE.write_text(json.dumps(situations, indent=2, sort_keys=True) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Binding weights, exercised by varying the seed
+# ---------------------------------------------------------------------------
+
+
+class TestBindingWeights:
+    async def test_a_pair_sharing_only_url_domains_stays_two_situations(
+        self, db_pool, client, make_topic, sources
+    ):
+        """Every cluster in a Watch Space cites the same few news domains."""
+        topic_id = await make_topic(name="Integration Test Topic situation domains")
+        domains = [("URL_DOMAIN", d) for d in ("thehindu.com", "ndtv.com", "bbc.com")]
+        async with db_pool.acquire() as conn:
+            for label, chunk in (("first", sources[0:3]), ("second", sources[3:6])):
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=domains,
+                )
+
+        await _bind(db_pool, topic_id)
+        situations = (await _list(client, topic_id)).json()
+
+        assert len(situations) == 2
+        assert [s["cluster_count"] for s in situations] == [1, 1]
+
+    async def test_a_pair_sharing_a_upi_id_becomes_one_situation(
+        self, db_pool, client, make_topic, sources
+    ):
+        topic_id = await make_topic(name="Integration Test Topic situation upi")
+        async with db_pool.acquire() as conn:
+            for label, chunk in (("first", sources[0:3]), ("second", sources[3:6])):
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[("UPI", "yuvamorcha.donate@ybl")],
+                )
+
+        await _bind(db_pool, topic_id)
+        situations = (await _list(client, topic_id)).json()
+
+        assert len(situations) == 1
+        assert situations[0]["cluster_count"] == 2
+        assert situations[0]["independent_source_count"] == 6
+
+    async def test_display_vocabulary_does_not_bind(self, db_pool, client, make_topic, sources):
+        """UPI_ID is how a signal describes a UPI. The extractor never writes it."""
+        topic_id = await make_topic(name="Integration Test Topic situation vocabulary")
+        async with db_pool.acquire() as conn:
+            for label, chunk in (("first", sources[0:3]), ("second", sources[3:6])):
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[("UPI_ID", "cjpfund@okaxis")],
+                )
+
+        await _bind(db_pool, topic_id)
+
+        assert len((await _list(client, topic_id)).json()) == 2
+
+    async def test_a_shared_identifier_does_not_bind_across_topics(
+        self, db_pool, client, make_topic, sources
+    ):
+        """A Situation never spans Topics. A Case owns that reach."""
+        first = await make_topic(name="Integration Test Topic situation topic one")
+        second = await make_topic(name="Integration Test Topic situation topic two")
+        async with db_pool.acquire() as conn:
+            for topic_id, chunk in ((first, sources[0:3]), (second, sources[3:6])):
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label="shared",
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[("UPI", "shared@okaxis")],
+                )
+
+        await _bind(db_pool, first)
+        await _bind(db_pool, second)
+
+        for topic_id in (first, second):
+            situations = (await _list(client, topic_id)).json()
+            assert [s["cluster_count"] for s in situations] == [1]
+
+    async def test_a_topic_with_no_clusters_lists_nothing(self, db_pool, client, make_topic):
+        topic_id = await make_topic(name="Integration Test Topic situation empty")
+
+        await _bind(db_pool, topic_id)
+        response = await _list(client, topic_id)
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    async def test_shared_public_identifiers_alone_stay_two_situations(
+        self, db_pool, client, make_topic, sources
+    ):
+        """A news domain plus the same outlets' public handles is not one story."""
+        topic_id = await make_topic(name="Integration Test Topic situation public")
+        public = [
+            ("URL_DOMAIN", "thehindu.com"),
+            ("IFSC", "SBIN0000001"),
+            ("X_HANDLE", "@the_hindu"),
+            ("INSTAGRAM_HANDLE", "@thehindu"),
+            ("FACEBOOK_HANDLE", "thehindu"),
+        ]
+        async with db_pool.acquire() as conn:
+            for label, chunk in (("first", sources[0:3]), ("second", sources[3:6])):
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=public,
+                )
+
+        await _bind(db_pool, topic_id)
+
+        assert len((await _list(client, topic_id)).json()) == 2
+
+    async def test_identifiers_on_low_quality_content_do_not_bind(
+        self, db_pool, client, make_topic, sources
+    ):
+        """An item too poor to cluster is too poor to join two stories."""
+        topic_id = await make_topic(name="Integration Test Topic situation quality")
+        async with db_pool.acquire() as conn:
+            await _make_cluster(
+                conn,
+                topic_id,
+                label="first",
+                source_ids=sources[0:3],
+                published_at=_MAY,
+                identifiers=[("UPI", "spam@okaxis")],
+            )
+            await _make_cluster(
+                conn,
+                topic_id,
+                label="second",
+                source_ids=sources[3:6],
+                published_at=_MAY,
+                identifiers=[("UPI", "spam@okaxis")],
+                content_quality="low_quality",
+            )
+
+        await _bind(db_pool, topic_id)
+
+        assert len((await _list(client, topic_id)).json()) == 2
+
+
+# ---------------------------------------------------------------------------
+# What the list counts and shows
+# ---------------------------------------------------------------------------
+
+
+class TestListedFigures:
+    async def _upi_pair(self, db_pool, make_topic, sources, name: str) -> tuple[str, str, str]:
+        topic_id = await make_topic(name=f"Integration Test Topic situation {name}")
+        async with db_pool.acquire() as conn:
+            first = await _make_cluster(
+                conn,
+                topic_id,
+                label="first",
+                source_ids=sources[0:3],
+                published_at=_MAY,
+                identifiers=[("UPI", f"{name}@okaxis")],
+            )
+            second = await _make_cluster(
+                conn,
+                topic_id,
+                label="second",
+                source_ids=sources[3:6],
+                published_at=_MAY,
+                identifiers=[("UPI", f"{name}@okaxis")],
+            )
+        return topic_id, first, second
+
+    async def test_a_near_duplicate_carried_by_another_source_is_not_independent(
+        self, db_pool, client, make_topic, sources
+    ):
+        """The same rule as a cluster's own count, applied across the union."""
+        topic_id, first, second = await self._upi_pair(db_pool, make_topic, sources, "neardup")
+        async with db_pool.acquire() as conn:
+            original = await conn.fetchval(
+                "SELECT id FROM content_items WHERE narrative_cluster_id = $1 LIMIT 1", first
+            )
+            copy = await conn.fetchval(
+                "SELECT id FROM content_items WHERE narrative_cluster_id = $1 LIMIT 1", second
+            )
+            # Pairs are stored with the lexically smaller id on the 'a' side,
+            # and the 'b' side is the copy that stops counting. Each source
+            # here carries one item, so either way one source drops out.
+            a, b = sorted([original, copy])
+            await conn.execute(
+                "INSERT INTO near_duplicates (content_item_a_id, content_item_b_id, "
+                "similarity_score) VALUES ($1, $2, 0.97)",
+                a,
+                b,
+            )
+
+        await _bind(db_pool, topic_id)
+        situation = (await _list(client, topic_id)).json()[0]
+
+        assert situation["cluster_count"] == 2
+        assert situation["independent_source_count"] == 5
+
+    async def test_a_situation_whose_clusters_are_all_archived_is_not_listed(
+        self, db_pool, client, make_topic, sources
+    ):
+        topic_id, first, second = await self._upi_pair(db_pool, make_topic, sources, "archived")
+        await _bind(db_pool, topic_id)
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE narrative_clusters SET archived_at = NOW() WHERE id = ANY($1::text[])",
+                [first, second],
+            )
+
+        assert (await _list(client, topic_id)).json() == []
+
+    async def test_a_situation_row_of_another_organisation_is_never_listed(
+        self, db_pool, client, make_topic, sources, other_org
+    ):
+        """Defence in depth: the SQL filters on the caller's organisation.
+
+        A row whose org_id disagrees with its Topic cannot be produced by the
+        binding job. Planted by hand, it must still not reach the caller.
+        """
+        topic_id, first, second = await self._upi_pair(db_pool, make_topic, sources, "planted")
+        await _bind(db_pool, topic_id)
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE situations SET org_id = $2 WHERE topic_id = $1", topic_id, other_org
+            )
+
+        listed = (await _list(client, topic_id)).json()
+
+        # Restored before teardown, or the planted row pins the other
+        # organisation and its fixture cannot delete it.
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE situations SET org_id = $2 WHERE topic_id = $1", topic_id, TEST_ORG_ID
+            )
+        assert listed == []

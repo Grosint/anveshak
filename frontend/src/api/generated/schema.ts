@@ -1944,6 +1944,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/topics/{topic_id}/situations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Situations
+         * @description A Topic's live Situations, broadest first.
+         *
+         *     Unnamed Situations come back with name null. The list never borrows a
+         *     cluster label in its place, because cluster labels change every pass.
+         */
+        get: operations["list_situations_api_v1_topics__topic_id__situations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/topics/{topic_id}/sources": {
         parameters: {
             query?: never;
@@ -2996,6 +3019,34 @@ export interface components {
             password: string;
             /** Username */
             username: string;
+        };
+        /**
+         * SituationSummary
+         * @description One row of a Topic's Situation list.
+         *
+         *     independent_source_count is distinct sources across the union of member
+         *     clusters, counted rather than summed, so a source reporting in two member
+         *     clusters counts once.
+         */
+        SituationSummary: {
+            /** Cluster Count */
+            cluster_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Independent Source Count */
+            independent_source_count: number;
+            labels: components["schemas"]["Labels"];
+            /** Name */
+            name: string | null;
+            /** Named At */
+            named_at: string | null;
+            /** Topic Id */
+            topic_id: string;
         };
         /**
          * TiplineIngestRequest
@@ -6565,6 +6616,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_situations_api_v1_topics__topic_id__situations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SituationSummary"][];
                 };
             };
             /** @description Validation Error */

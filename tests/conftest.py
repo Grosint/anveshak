@@ -198,6 +198,13 @@ async def make_topic(db_pool, ensure_org):
             await conn.execute("DELETE FROM identifier_clusters WHERE topic_id=$1", tid)
             # Engine C: topic_templates
             await conn.execute("DELETE FROM topic_templates WHERE topic_id=$1", tid)
+            # situation_clusters → situations, before the clusters they bind
+            await conn.execute(
+                "DELETE FROM situation_clusters WHERE situation_id IN "
+                "(SELECT id FROM situations WHERE topic_id=$1)",
+                tid,
+            )
+            await conn.execute("DELETE FROM situations WHERE topic_id=$1", tid)
             # nullify cluster FK before deleting clusters
             await conn.execute(
                 "UPDATE content_items SET narrative_cluster_id = NULL "

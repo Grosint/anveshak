@@ -35,6 +35,7 @@ from .routes.intelligence import router as intelligence_router
 from .routes.organizations import router as organizations_router
 from .routes.provenance import router as provenance_router
 from .routes.reports import router as reports_router
+from .routes.situations import router as situations_router
 from .routes.system import router as system_router
 from .routes.templates import router as templates_router
 from .routes.timeline import router as timeline_router
@@ -159,6 +160,7 @@ app.include_router(actors_router)  # Issue #35: Actor View, a query with no stor
 app.include_router(candidates_router)  # Issues #26, #27: Candidate Topic inbox
 app.include_router(timeline_router)  # Issue #29: Sentiment Timeline
 app.include_router(concern_router)  # Issue #36: concern taxonomy filter facet
+app.include_router(situations_router)  # Issue #60: Situations in a Topic
 
 # Prometheus metrics endpoint — uses isolated registry (API_REGISTRY) so custom
 # api_* metrics are exposed alongside default process metrics.

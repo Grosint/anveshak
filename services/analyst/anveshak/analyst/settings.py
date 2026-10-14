@@ -148,6 +148,45 @@ class AnalystSettings(BaseSettings):
     # per cluster, one of them a pgvector scan.
     detection_max_clusters_per_pass: int = 500
 
+    # Situation Binding - issue #60, ADR 0008. Two Narrative Clusters in a
+    # Topic join one Situation when the identifiers they share score at or
+    # above the threshold. Each identifier type contributes its weight once,
+    # however many values of it the pair shares, so five shared news domains
+    # weigh no more than one.
+    #
+    # Keys are extracted_entities.entity_type, the extractor's vocabulary in
+    # identifiers.py. NEVER the identifier_convergence signal's display
+    # vocabulary (UPI_ID, PHONE, CRYPTO_WALLET): keyed on that, binding
+    # silently matches nothing. A type absent here weighs 0.0.
+    #
+    # Strong financial and messaging identifiers bind on their own. Weak types
+    # (URL_DOMAIN, IFSC, public social handles) sit below the threshold,
+    # because every cluster in a Watch Space cites the same few news domains
+    # and a flat rule would collapse a Topic into one meaningless Situation.
+    # The public types sum below the threshold even together, so a pair
+    # sharing a news domain and the same public handles still stays apart.
+    situation_binding_threshold: float = 1.0
+    situation_binding_weights: dict[str, float] = {
+        "UPI": 1.0,
+        "PHONE_IN": 1.0,
+        "PHONE_INTL": 1.0,
+        "CRYPTO_BTC": 1.0,
+        "CRYPTO_ETH": 1.0,
+        "CRYPTO_TRC20": 1.0,
+        "TELEGRAM_HANDLE": 1.0,
+        "BANK_ACCOUNT": 1.0,
+        "EMAIL": 0.6,
+        "PAN": 0.6,
+        "GSTIN": 0.6,
+        "UDYAM": 0.6,
+        "SEBI_REG": 0.6,
+        "X_HANDLE": 0.15,
+        "INSTAGRAM_HANDLE": 0.15,
+        "FACEBOOK_HANDLE": 0.15,
+        "URL_DOMAIN": 0.2,
+        "IFSC": 0.15,
+    }
+
     # Manufactured Narrative signal — issue #32. The inverse of the existing
     # convergence rule: item and account counts climb while independent
     # source count stays flat. The ceiling must sit strictly below

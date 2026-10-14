@@ -61,6 +61,7 @@ from .nlp import detect_language, is_model_loaded, load_models, parse_entities
 from .relevance import build_topic_query_embedding, compute_topic_relevance
 from .sentiment import analyse_sentiment
 from .settings import settings
+from .situations import bind_situations
 from .stance import score_cluster
 from .templates import BUILTIN_TEMPLATES, ScamTemplate, match_templates
 from .translation import needs_translation, translate_to_english
@@ -501,6 +502,14 @@ async def run_clustering(ctx: dict, topic_id: str, reference_time: str | None = 
             reference_time,
             _queue_name="arq:analyst",
         )
+        # Situation Binding (#60) reads the membership this pass just wrote,
+        # so it is chained here rather than run on a timer.
+        await redis.enqueue_job(
+            "bind_situations_job",
+            topic_id,
+            reference_time,
+            _queue_name="arq:analyst",
+        )
 
     analyst_clusters_created_total.labels(topic_id=topic_id).inc(len(cluster_ids))
     log.info("jobs.run_clustering.done", topic_id=topic_id, clusters=len(cluster_ids))
@@ -536,6 +545,19 @@ async def detect_candidate_topics_job(ctx: dict, reference_time: str | None = No
     )
     log.info("jobs.detect_candidate_topics.done", candidates=written)
     return written
+
+
+async def bind_situations_job(ctx: dict, topic_id: str, reference_time: str | None = None) -> int:
+    """Bind a Topic's Narrative Clusters into Situations (#60). See ADR 0008.
+
+    Chained after clustering. reference_time is a Replay stage's clock, so the
+    rows it writes are dated with the stage rather than the day of the Replay.
+    """
+    db_pool: asyncpg.Pool = ctx["db_pool"]
+    situation_ids = await bind_situations(
+        db_pool, topic_id, reference_time=parse_reference_time(reference_time)
+    )
+    return len(situation_ids)
 
 
 async def confirm_mobilization_job(ctx: dict, content_item_ids: list[str]) -> int:
@@ -769,6 +791,8 @@ class WorkerSettings:
         backfill_topic_job,
         backfill_all_topics,
         arq.func(run_cross_verification, max_tries=2),
+        # #60 - Situation Binding: one transaction per Topic, retry safe
+        arq.func(bind_situations_job, max_tries=2),
         backfill_relevance_scores,
         arq.func(suggest_source_types_job, max_tries=2),
         arq.func(backfill_geocoding, max_tries=2),

@@ -4,6 +4,7 @@ import { topicsApi } from '../../api/topics'
 import { useProvenance } from '../../contexts/provenance'
 import { SignalCards } from './SignalCards'
 import { NarrativeCards } from './NarrativeCards'
+import { SituationList } from './SituationList'
 import { SentimentTimeline } from './SentimentTimeline'
 import { IdentifierPills } from './IdentifierPills'
 import { LocationPills } from './LocationPills'
@@ -143,6 +144,11 @@ export function IntelligenceView({
         onSelect={handleSelectSignal}
         onShowAll={onShowAllSignals}
       />
+
+      {/* Situations: stories assembled from narratives that share
+          identifiers. Beside the narrative cards, not instead of them, until
+          binding proves out on real data. Issue #60. */}
+      <SituationList topicId={topicId} />
 
       {/* Section 2: Narratives (with open/closed filters, inline limit) */}
       <NarrativeCards

@@ -105,6 +105,7 @@ MODULES_TO_CHECK = [
     "anveshak.models.source",
     "anveshak.models.content",
     "anveshak.models.signal",
+    "anveshak.models.situation",
     "anveshak.models.report",
     "anveshak.models.job",
 ]

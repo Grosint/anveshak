@@ -1,0 +1,18 @@
+[
+  {
+    "cluster_count": 3,
+    "created_at": "2026-07-30T09:00:00Z",
+    "id": "situation-1",
+    "independent_source_count": 15,
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak",
+      "source_id": null,
+      "topic_id": "topic-youth-grievance"
+    },
+    "name": null,
+    "named_at": null,
+    "topic_id": "topic-youth-grievance"
+  }
+]
