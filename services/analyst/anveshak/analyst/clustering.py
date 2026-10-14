@@ -148,8 +148,8 @@ SQL_BACKFILL_NULL_CENTROIDS = """
 """
 
 # Get distinct sources in a cluster (for ISC — counts independent sources, not platforms)
-SQL_CLUSTER_SOURCES = """
-    SELECT DISTINCT ci.source_id
+SQL_CLUSTER_ITEM_SOURCES = """
+    SELECT ci.id, ci.source_id
     FROM content_items ci
     WHERE ci.narrative_cluster_id = $1
 """
@@ -539,6 +539,25 @@ def count_independent_sources(source_ids: list[str]) -> int:
     return len(set(source_ids))
 
 
+def count_sources_excluding_duplicates(
+    content_item_ids: list[str],
+    source_ids: list[str],
+    duplicate_ids: set[str],
+) -> int:
+    """Count distinct sources, leaving out near-duplicate copies.
+
+    An item in duplicate_ids is the 'b' side of a near-duplicate pair, so the
+    outlet that carried it republished someone else's text rather than
+    confirming it independently. When every item is a copy, all are counted,
+    because a cluster with no canonical item still has at least its sources.
+
+    The one rule for a cluster's independent_source_count, whether the cluster
+    was formed by Leiden or grown by incremental assignment.
+    """
+    kept = [sid for cid, sid in zip(content_item_ids, source_ids) if cid not in duplicate_ids]
+    return count_independent_sources(kept or source_ids)
+
+
 def build_cluster_data(
     rows: list[EmbeddingRow],
     indices: list[int],
@@ -577,19 +596,9 @@ async def upsert_cluster(
     """
     centroid_str = _vec_to_pgvector(cluster_data.centroid)
 
-    if duplicate_ids:
-        filtered_source_ids = [
-            sid
-            for cid, sid in zip(cluster_data.content_item_ids, cluster_data.source_ids)
-            if cid not in duplicate_ids
-        ]
-        isc = (
-            count_independent_sources(filtered_source_ids)
-            if filtered_source_ids
-            else count_independent_sources(cluster_data.source_ids)
-        )
-    else:
-        isc = count_independent_sources(cluster_data.source_ids)
+    isc = count_sources_excluding_duplicates(
+        cluster_data.content_item_ids, cluster_data.source_ids, duplicate_ids or set()
+    )
 
     await conn.execute(
         SQL_UPSERT_CLUSTER,
@@ -647,10 +656,17 @@ async def update_cluster_with_assignments(
         norm = np.linalg.norm(raw)
         updated_centroid = (raw / norm if norm > 0 else raw).astype(np.float32)
 
-        # Get all distinct sources now in this cluster
-        source_rows = await conn.fetch(SQL_CLUSTER_SOURCES, cluster_id)
-        all_source_ids = [r["source_id"] for r in source_rows]
-        updated_isc = count_independent_sources(all_source_ids)
+        # Recount every item now in the cluster by the same near-duplicate
+        # rule a Leiden pass applies, or the count depends on how the cluster
+        # last grew and a republished copy inflates it.
+        from .dedup import get_duplicate_ids_for_cluster
+
+        item_rows = await conn.fetch(SQL_CLUSTER_ITEM_SOURCES, cluster_id)
+        item_ids = [r["id"] for r in item_rows]
+        duplicate_ids = await get_duplicate_ids_for_cluster(item_ids, conn)
+        updated_isc = count_sources_excluding_duplicates(
+            item_ids, [r["source_id"] for r in item_rows], duplicate_ids
+        )
 
         updated_count = existing_item_count + len(new_items)
         centroid_str = _vec_to_pgvector(updated_centroid)
