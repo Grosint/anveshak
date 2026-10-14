@@ -583,6 +583,25 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "SituationNarrative": {
+        "description": "A Narrative Cluster bound into a Situation, as the list shows it.\n\nDrill-down detail, not identity: the label is the cluster's current one\nand changes every clustering pass, which is why it is never a Situation's\nname. Exists only inside SituationSummary and inherits its labels.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "SituationNarrative",
+        "type": "object"
+      },
       "SituationSummary": {
         "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once.",
         "properties": {
@@ -629,6 +648,13 @@
             ],
             "title": "Named At"
           },
+          "narratives": {
+            "items": {
+              "$ref": "#/components/schemas/SituationNarrative"
+            },
+            "title": "Narratives",
+            "type": "array"
+          },
           "topic_id": {
             "title": "Topic Id",
             "type": "string"
@@ -642,6 +668,7 @@
           "cluster_count",
           "independent_source_count",
           "created_at",
+          "narratives",
           "labels"
         ],
         "title": "SituationSummary",

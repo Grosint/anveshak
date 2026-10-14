@@ -20,7 +20,8 @@ from anveshak.db import DBConnection
 # by a second source does not read as independent confirmation.
 #
 # An archived cluster has left the story, so neither it nor its items count,
-# and a Situation with no live cluster left is not listed.
+# and a Situation with no live cluster left is not listed. The member
+# clusters come back as drill-down detail, oldest first.
 SQL_LIST_SITUATIONS = """
     WITH members AS (
         SELECT s.id AS situation_id,
@@ -62,7 +63,13 @@ SQL_LIST_SITUATIONS = """
            COUNT(DISTINCT m.cluster_id) AS cluster_count,
            (SELECT COUNT(DISTINCT i.source_id)
               FROM independent i
-             WHERE i.situation_id = s.id) AS independent_source_count
+             WHERE i.situation_id = s.id) AS independent_source_count,
+           (SELECT json_agg(json_build_object('id', nc.id, 'label', nc.label)
+                            ORDER BY nc.created_at, nc.id)
+              FROM situation_clusters sc
+              JOIN narrative_clusters nc
+                ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
+             WHERE sc.situation_id = s.id) AS narratives
     FROM situations s
     JOIN members m ON m.situation_id = s.id
     WHERE s.org_id = $2

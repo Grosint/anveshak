@@ -5,7 +5,7 @@ from .content import ContentItem, ExtractedEntity
 from .job import AnalysisJob, JobStatus, JobType
 from .report import Report, ReportSourceWarning, ReportType
 from .signal import Signal, SignalStatus, SignalType
-from .situation import Situation, SituationSummary
+from .situation import Situation, SituationNarrative, SituationSummary
 from .source import CredibilityAuditLog, Source
 from .topic import Topic, TopicStatus
 from .tracker import Tracker
@@ -22,6 +22,7 @@ __all__ = [
     "SignalType",
     "SignalStatus",
     "Situation",
+    "SituationNarrative",
     "SituationSummary",
     "Report",
     "ReportType",

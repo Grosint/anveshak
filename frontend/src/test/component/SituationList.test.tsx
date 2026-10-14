@@ -7,7 +7,7 @@
  * the server no longer produces.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SituationList } from '../../components/intelligence/SituationList'
 import situationsFixture from '../fixtures/situations.json'
@@ -21,11 +21,11 @@ vi.mock('../../api/situations', async () => {
   }
 })
 
-function renderList(topicId = 'topic-youth-grievance') {
+function renderList(topicId = 'topic-youth-grievance', onSelectNarrative?: (n: unknown) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <SituationList topicId={topicId} />
+      <SituationList topicId={topicId} onSelectNarrative={onSelectNarrative} />
     </QueryClientProvider>,
   )
 }
@@ -57,6 +57,28 @@ describe('SituationList', () => {
 
     expect(await screen.findByText('Unnamed Situation')).toBeInTheDocument()
     expect(screen.getByText(/Not named yet/)).toBeInTheDocument()
+  })
+
+  it('lists its member narratives as drill-down detail', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    renderList()
+
+    const list = await screen.findByRole('list', { name: 'Narratives in this Situation' })
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      '↳Youth Grievance: cjp',
+      '↳Student Grievance Movement Expansion',
+      '↳Protests against education policy reforms',
+    ])
+  })
+
+  it('opens a member narrative when clicked', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    const onSelect = vi.fn()
+    renderList('topic-youth-grievance', onSelect)
+
+    fireEvent.click(await screen.findByText('Student Grievance Movement Expansion'))
+
+    expect(onSelect).toHaveBeenCalledWith(situationsFixture[0].narratives[1])
   })
 
   it('shows a name once one has been chosen', async () => {

@@ -22,6 +22,7 @@ describe('SituationSummary contract', () => {
       cluster_count: number
       independent_source_count: number
       created_at: string
+      narratives: { id: string; label: string }[]
     }>()
   })
 

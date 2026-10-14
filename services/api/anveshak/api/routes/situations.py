@@ -12,7 +12,7 @@ from typing import Any
 
 import structlog
 from anveshak.db import DBConnection
-from anveshak.models import Labels, SituationSummary
+from anveshak.models import Labels, SituationNarrative, SituationSummary
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth.rbac import get_user_org, is_super_admin, require_role
@@ -25,9 +25,9 @@ log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1/topics", tags=["situations"])
 
 
-def _labels(raw: Any) -> Labels:
-    """JSONB arrives as a string on a pool without the JSON codec."""
-    return Labels.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
+def _json(raw: Any) -> Any:
+    """JSON arrives as a string on a pool without the JSON codec."""
+    return json.loads(raw) if isinstance(raw, str) else raw
 
 
 @router.get("/{topic_id}/situations", response_model=list[SituationSummary])
@@ -65,7 +65,8 @@ async def list_situations(
             cluster_count=row["cluster_count"],
             independent_source_count=row["independent_source_count"],
             created_at=row["created_at"],
-            labels=_labels(row["labels"]),
+            narratives=[SituationNarrative(**n) for n in _json(row["narratives"]) or []],
+            labels=Labels.model_validate(_json(row["labels"])),
         )
         for row in rows
     ]

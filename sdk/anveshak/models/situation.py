@@ -28,6 +28,20 @@ class Situation(AuditedModel):
     archived_at: Optional[datetime] = None
 
 
+class SituationNarrative(BaseModel):
+    """A Narrative Cluster bound into a Situation, as the list shows it.
+
+    Drill-down detail, not identity: the label is the cluster's current one
+    and changes every clustering pass, which is why it is never a Situation's
+    name. Exists only inside SituationSummary and inherits its labels.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    id: str
+    label: str
+
+
 class SituationSummary(BaseModel):
     """One row of a Topic's Situation list.
 
@@ -45,4 +59,5 @@ class SituationSummary(BaseModel):
     cluster_count: int
     independent_source_count: int
     created_at: datetime
+    narratives: list[SituationNarrative]
     labels: Labels

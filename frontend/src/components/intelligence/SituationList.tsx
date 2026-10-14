@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { situationKeys, situationsApi } from '../../api/situations'
+import { situationKeys, situationsApi, type SituationNarrative } from '../../api/situations'
 import { Badge } from '../ui/Badge'
 import { Spinner } from '../ui/Spinner'
 
@@ -9,9 +9,15 @@ import { Spinner } from '../ui/Spinner'
  * Sits beside the narrative cards rather than replacing them, so there is a
  * fallback while binding proves out on real data. A Situation without a name
  * says so: borrowing a cluster label would show a name that changes every
- * clustering pass.
+ * clustering pass. The member narratives are listed under each Situation as
+ * its drill-down detail, which is also what tells two unnamed ones apart.
  */
-export function SituationList({ topicId }: { topicId: string }) {
+interface SituationListProps {
+  topicId: string
+  onSelectNarrative?: (narrative: SituationNarrative) => void
+}
+
+export function SituationList({ topicId, onSelectNarrative }: SituationListProps) {
   const { data, isLoading, isError } = useQuery({
     queryKey: situationKeys.list(topicId),
     queryFn: () => situationsApi.list(topicId),
@@ -61,6 +67,21 @@ export function SituationList({ topicId }: { topicId: string }) {
                       </p>
                     </>
                   )}
+                  <ul className="mt-2 space-y-1" aria-label="Narratives in this Situation">
+                    {situation.narratives.map((narrative) => (
+                      <li key={narrative.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectNarrative?.(narrative)}
+                          disabled={!onSelectNarrative}
+                          className="text-left text-xs text-text-secondary hover:text-anveshak-accent disabled:hover:text-text-secondary transition-colors"
+                        >
+                          <span aria-hidden="true" className="text-text-muted mr-1.5">↳</span>
+                          {narrative.label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <Badge variant="accent">

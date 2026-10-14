@@ -10,6 +10,7 @@ import type { components } from './generated/schema'
  * build rather than silently emptying the panel.
  */
 export type SituationSummary = components['schemas']['SituationSummary']
+export type SituationNarrative = components['schemas']['SituationNarrative']
 
 /** Separate from the topic intelligence aggregate, so neither makes the other heavier. */
 export const situationKeys = {

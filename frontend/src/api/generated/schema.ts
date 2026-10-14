@@ -3021,6 +3021,20 @@ export interface components {
             username: string;
         };
         /**
+         * SituationNarrative
+         * @description A Narrative Cluster bound into a Situation, as the list shows it.
+         *
+         *     Drill-down detail, not identity: the label is the cluster's current one
+         *     and changes every clustering pass, which is why it is never a Situation's
+         *     name. Exists only inside SituationSummary and inherits its labels.
+         */
+        SituationNarrative: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /**
          * SituationSummary
          * @description One row of a Topic's Situation list.
          *
@@ -3045,6 +3059,8 @@ export interface components {
             name: string | null;
             /** Named At */
             named_at: string | null;
+            /** Narratives */
+            narratives: components["schemas"]["SituationNarrative"][];
             /** Topic Id */
             topic_id: string;
         };

@@ -280,6 +280,22 @@ class TestYouthGrievanceBindsIntoOneSituation:
         assert situation["name"] is None
         assert situation["named_at"] is None
 
+    async def test_member_narratives_are_listed_as_drill_down_detail(
+        self, db_pool, client, youth_grievance
+    ):
+        """Cluster labels appear as the Situation's members, never as its name."""
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        situation = (await _list(client, youth_grievance["topic_id"])).json()[0]
+
+        assert {n["id"] for n in situation["narratives"]} == youth_grievance["clusters"]
+        assert {n["label"] for n in situation["narratives"]} == {
+            "Youth Grievance: cjp",
+            "Student Grievance Movement Expansion",
+            "Protests against education policy reforms",
+        }
+        assert situation["name"] is None
+
     async def test_the_response_carries_labels(self, db_pool, client, youth_grievance):
         await _bind(db_pool, youth_grievance["topic_id"])
 
@@ -324,6 +340,8 @@ class TestYouthGrievanceBindsIntoOneSituation:
             situation["topic_id"] = "topic-youth-grievance"
             situation["labels"]["topic_id"] = "topic-youth-grievance"
             situation["created_at"] = "2026-07-30T09:00:00Z"
+            for j, narrative in enumerate(situation["narratives"], start=1):
+                narrative["id"] = f"narrative-{i}-{j}"
 
         FRONTEND_FIXTURE.parent.mkdir(parents=True, exist_ok=True)
         FRONTEND_FIXTURE.write_text(json.dumps(situations, indent=2, sort_keys=True) + "\n")

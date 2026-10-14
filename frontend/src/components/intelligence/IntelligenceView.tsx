@@ -148,7 +148,17 @@ export function IntelligenceView({
       {/* Situations: stories assembled from narratives that share
           identifiers. Beside the narrative cards, not instead of them, until
           binding proves out on real data. Issue #60. */}
-      <SituationList topicId={topicId} />
+      <SituationList
+        topicId={topicId}
+        onSelectNarrative={(narrative) =>
+          provenance.push({
+            entityType: 'cluster',
+            entityId: narrative.id,
+            topicId,
+            label: narrative.label,
+          })
+        }
+      />
 
       {/* Section 2: Narratives (with open/closed filters, inline limit) */}
       <NarrativeCards
