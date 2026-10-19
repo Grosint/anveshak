@@ -13,11 +13,18 @@ from typing import Any
 
 from anveshak.db import DBConnection
 
+from . import situations as situations_db
+
 # ---------------------------------------------------------------------------
 # SQL constants
 # ---------------------------------------------------------------------------
 
 _LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+
+# JSONB values are passed as JSON text and cast with ::text::jsonb. On the
+# API's pool, which registers a jsonb codec, a str bound straight to a jsonb
+# parameter is encoded a second time and stored as a JSON string, not an
+# object. The text cast keeps the codec out of it on every pool.
 
 SQL_INSERT_TRACKER = """
     INSERT INTO trackers (
@@ -25,7 +32,7 @@ SQL_INSERT_TRACKER = """
         title, external_case_ref, centroid, centroid_threshold,
         status, priority, assigned_to, created_by,
         created_at, updated_at, labels
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::text::jsonb)
 """
 
 SQL_GET_TRACKER = """
@@ -34,7 +41,11 @@ SQL_GET_TRACKER = """
            (SELECT COUNT(*) FROM tracker_content_items tci
             WHERE tci.tracker_id = t.id AND tci.status = 'confirmed') AS content_count,
            (SELECT COUNT(*) FROM tracker_content_items tci
-            WHERE tci.tracker_id = t.id AND tci.status = 'pending') AS pending_count
+            WHERE tci.tracker_id = t.id AND tci.status = 'pending') AS pending_count,
+           (SELECT COUNT(*) FROM tracker_signals ts
+            WHERE ts.tracker_id = t.id) AS signal_count,
+           (SELECT COUNT(*) FROM tracker_notes tn
+            WHERE tn.tracker_id = t.id) AS note_count
     FROM trackers t
     LEFT JOIN topics tp ON tp.id = t.topic_id
     WHERE t.id = $1
@@ -158,7 +169,7 @@ SQL_INSERT_EXCLUSION = """
 SQL_INSERT_NOTE = """
     INSERT INTO tracker_notes (
         id, tracker_id, user_id, body, created_at, labels
-    ) VALUES ($1, $2, $3, $4, $5, $6)
+    ) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)
 """
 
 SQL_LIST_NOTES = """
@@ -189,7 +200,7 @@ SQL_LIST_TRACKER_SIGNALS = """
 SQL_INSERT_AUDIT_LOG = """
     INSERT INTO tracker_audit_log (
         id, tracker_id, action, actor_id, detail, created_at
-    ) VALUES ($1, $2, $3, $4, $5, $6)
+    ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
 """
 
 SQL_LIST_AUDIT_LOG = """
@@ -333,6 +344,66 @@ async def create_tracker_from_cluster(
     await conn.execute(SQL_SEED_FROM_CLUSTER, tracker["id"], cluster_id)
 
     return tracker
+
+
+async def create_tracker_from_situation(
+    conn: DBConnection,
+    situation: dict[str, Any],
+    user_id: str,
+    *,
+    org_id: str,
+    external_case_ref: str | None = None,
+    status: str = "active",
+    priority: str = "medium",
+) -> dict[str, Any]:
+    """Create a Case from a named Situation and link every signal of it - issue #65.
+
+    situation is the live Situation row, with its id, topic_id and name. The
+    Case is titled with that name and starts with the Situation's member
+    items as seed content. The Situation itself is not changed. The caller
+    refuses an unnamed Situation before this, and runs this in a
+    transaction, so a Case is never left half linked.
+    """
+    tracker = await create_tracker(
+        conn,
+        topic_id=situation["topic_id"],
+        title=situation["name"],
+        created_by=user_id,
+        org_id=org_id,
+        status=status,
+        priority=priority,
+        external_case_ref=external_case_ref,
+    )
+    signal_ids = await situations_db.link_signals_to_case(
+        conn,
+        situation["id"],
+        situation["topic_id"],
+        org_id=org_id,
+        tracker_id=tracker["id"],
+        linked_at=datetime.now(UTC),
+        linked_by=user_id,
+    )
+    seeded = await situations_db.seed_case_content(
+        conn, situation["id"], situation["topic_id"], org_id=org_id, tracker_id=tracker["id"]
+    )
+    await _log_audit(
+        conn,
+        tracker["id"],
+        "promoted_from_situation",
+        user_id,
+        {
+            "situation_id": situation["id"],
+            "situation_name": situation["name"],
+            "signal_ids": sorted(signal_ids),
+            "content_count": seeded,
+        },
+    )
+
+    row = await conn.fetchrow(SQL_GET_TRACKER, tracker["id"])
+    if row is None:
+        # Inserted in this same transaction, so only a broken read gets here.
+        raise RuntimeError(f"Case {tracker['id']} not found after it was created")
+    return dict(row)
 
 
 async def get_tracker(conn: DBConnection, tracker_id: str) -> dict[str, Any] | None:

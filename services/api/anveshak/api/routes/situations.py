@@ -17,6 +17,11 @@ clusters are enrichment and fail open.
 The list and the detail both carry each Situation's phase, Warning Time and
 Observed For, derived from the same dated timeline at the wall clock's
 Reference Time (#64), and the count of its signals nobody has acknowledged.
+
+Promoting a Situation to a Case (#65) is the single analyst write that turns
+a detected story into a committed investigation. The Case is titled with the
+Situation's name and linked to every signal of it; the Situation itself is
+left as it was.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal, Optional
 
 import structlog
 from anveshak.clock import resolve_reference_time
@@ -41,12 +46,14 @@ from anveshak.models import (
     SituationTimelineEntry,
 )
 from arq.connections import ArqRedis
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import TypeAdapter
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ..auth.rbac import get_user_org, is_super_admin, require_role
+from ..db import audit as audit_db
 from ..db import situations as situations_db
 from ..db import topics as topics_db
+from ..db import trackers as trackers_db
 from ..db.pool import get_db
 from ..settings import settings
 from ..situation_phase import dated_signals, situation_phase, situation_warning
@@ -340,3 +347,89 @@ async def rename_situation(
         user_id=user.get("sub"),
     )
     return Response(status_code=202)
+
+
+class PromoteSituationRequest(BaseModel):
+    model_config = ConfigDict(strict=True)
+    external_case_ref: Optional[str] = Field(default=None, max_length=200)
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
+    status: Literal["watching", "active"] = "active"
+
+
+UNNAMED_SITUATION_DETAIL = (
+    "This Situation has not been named yet, so it cannot become a Case. "
+    "Promote it once naming completes, or ask for a new name if naming failed."
+)
+
+
+@router.post("/{topic_id}/situations/{situation_id}/promote", status_code=status.HTTP_201_CREATED)
+async def promote_situation(
+    topic_id: str,
+    situation_id: str,
+    req: PromoteSituationRequest,
+    request: Request,
+    db: DBConnection = Depends(get_db),
+    user: dict = Depends(require_role("analyst", "admin")),
+) -> dict[str, Any]:
+    """Promote a Situation to a Case and link every signal of it to the Case.
+
+    The Case is titled with the Situation's name. An unnamed Situation is
+    refused with 409 rather than titled with a cluster label, because the
+    title would then be one the analyst never saw the Situation called.
+    """
+    org_id = await _caller_org(db, topic_id, user)
+    async with db.transaction():
+        situation = await situations_db.get_live_situation(
+            db, situation_id, topic_id, org_id=org_id
+        )
+        if situation is None:
+            raise HTTPException(status_code=404, detail="Situation not found")
+        if not situation["name"]:
+            log.info(
+                "situations.promote.refused",
+                topic_id=topic_id,
+                situation_id=situation_id,
+                reason="unnamed",
+            )
+            raise HTTPException(status_code=409, detail=UNNAMED_SITUATION_DETAIL)
+
+        tracker = await trackers_db.create_tracker_from_situation(
+            db,
+            situation,
+            user["sub"],
+            org_id=org_id,
+            external_case_ref=req.external_case_ref,
+            status=req.status,
+            priority=req.priority,
+        )
+        await audit_db.log_action(
+            db,
+            user["sub"],
+            "tracker.create_from_situation",
+            "tracker",
+            tracker["id"],
+            {
+                "situation_id": situation_id,
+                "topic_id": topic_id,
+                "signal_count": tracker["signal_count"],
+            },
+            request.client.host if request.client else "",
+        )
+    if tracker["signal_count"] == 0:
+        # A Situation's clusters can carry no signal yet; the Case is still
+        # valid, but its signals tab will be empty and the analyst should know why.
+        log.info(
+            "situations.promote.no_signals",
+            topic_id=topic_id,
+            situation_id=situation_id,
+            tracker_id=tracker["id"],
+        )
+    log.info(
+        "situations.promoted",
+        topic_id=topic_id,
+        situation_id=situation_id,
+        tracker_id=tracker["id"],
+        signal_count=tracker["signal_count"],
+        user_id=user.get("sub"),
+    )
+    return tracker

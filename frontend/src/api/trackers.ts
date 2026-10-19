@@ -21,6 +21,9 @@ export interface Tracker {
   closing_summary?: string
   content_count: number
   pending_count: number
+  /** Counted on a single Case only; the Case list does not carry them. */
+  signal_count?: number
+  note_count?: number
   created_at: string
   updated_at: string
 }

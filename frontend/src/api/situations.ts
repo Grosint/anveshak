@@ -1,8 +1,9 @@
 import api from './client'
 import type { components } from './generated/schema'
+import type { Tracker } from './trackers'
 
 /**
- * Situations - issues #60, #62, #63, #64. See ADR 0008.
+ * Situations - issues #60, #62, #63, #64, #65. See ADR 0008.
  *
  * One developing story inside a Topic, assembled from every narrative cluster
  * bound to it. Generated from the API's OpenAPI schema by `make gen-api-types`,
@@ -19,6 +20,7 @@ export type SituationEvidence = components['schemas']['SituationEvidence']
 export type SituationEvidenceItem = components['schemas']['SituationEvidenceItem']
 export type SituationPhase = components['schemas']['SituationPhase']
 export type SituationWarning = components['schemas']['SituationWarning']
+export type PromoteSituationRequest = components['schemas']['PromoteSituationRequest']
 
 /** Separate from the topic intelligence aggregate, so neither makes the other heavier. */
 export const situationKeys = {
@@ -47,4 +49,12 @@ export const situationsApi = {
     api
       .post<void>(`/api/v1/topics/${topicId}/situations/${situationId}/rename`)
       .then(() => undefined),
+  /**
+   * Opens a Case titled with the Situation's name, linked to every signal of it.
+   * Refused with 409 while the Situation is unnamed.
+   */
+  promote: (topicId: string, situationId: string, data: Partial<PromoteSituationRequest> = {}) =>
+    api
+      .post<Tracker>(`/api/v1/topics/${topicId}/situations/${situationId}/promote`, data)
+      .then((r) => r.data),
 }

@@ -10,12 +10,13 @@ import { SituationEvidencePanel } from '../components/situations/SituationEviden
 import { SituationPhaseBadge } from '../components/situations/SituationPhaseBadge'
 import { UnacknowledgedSignals } from '../components/situations/UnacknowledgedSignals'
 import { SituationWarningPanel } from '../components/situations/SituationWarningPanel'
+import { PromoteToCase } from '../components/situations/PromoteToCase'
 import { spacedName } from '../components/situations/format'
 import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
 
 /**
- * A Situation's own page - issues #63, #64. See ADR 0008.
+ * A Situation's own page - issues #63, #64, #65. See ADR 0008.
  *
  * The arc of one developing story as a single dated line: every date is a
  * Publication Time, every entry names the signal type behind it and opens
@@ -27,6 +28,8 @@ import { Spinner } from '../components/ui/Spinner'
  * The header carries the phase and how many signals are unacknowledged, and
  * Warning Time sits apart from Observed For, with no field at all for a
  * Situation whose content stated no future date (#64).
+ *
+ * Promoting the Situation to a Case is the one write on this page (#65).
  */
 export default function SituationDetail() {
   const { topicId = '', situationId = '' } = useParams<{ topicId: string; situationId: string }>()
@@ -82,21 +85,26 @@ export default function SituationDetail() {
     <div className="h-full flex flex-col">
       <div className="px-6 pt-5 pb-4 border-b border-anveshak-border shrink-0">
         {backLink}
-        {situation.name ? (
-          <h1 className="text-lg font-semibold text-text-primary">{situation.name}</h1>
-        ) : (
-          <>
-            <h1 className="text-lg font-semibold text-text-secondary italic">Unnamed Situation</h1>
-            <p className="text-[11px] text-text-muted mt-0.5">
-              Not named yet. A name is chosen once over the whole story.
-            </p>
-          </>
-        )}
-        {situation.former_names.length > 0 && (
-          <p className="text-[11px] text-text-muted mt-1">
-            Formerly {situation.former_names.map((f) => f.name).join(' · ')}
-          </p>
-        )}
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            {situation.name ? (
+              <h1 className="text-lg font-semibold text-text-primary">{situation.name}</h1>
+            ) : (
+              <>
+                <h1 className="text-lg font-semibold text-text-secondary italic">Unnamed Situation</h1>
+                <p className="text-[11px] text-text-muted mt-0.5">
+                  Not named yet. A name is chosen once over the whole story.
+                </p>
+              </>
+            )}
+            {situation.former_names.length > 0 && (
+              <p className="text-[11px] text-text-muted mt-1">
+                Formerly {situation.former_names.map((f) => f.name).join(' · ')}
+              </p>
+            )}
+          </div>
+          <PromoteToCase topicId={topicId} situationId={situationId} named={!!situation.name} />
+        </div>
         <div className="flex items-center gap-2 mt-2 flex-wrap">
           <SituationPhaseBadge phase={situation.phase} />
           <Badge variant="accent">

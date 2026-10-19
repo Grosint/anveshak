@@ -18,11 +18,14 @@ from anveshak.db import DBConnection
 # SQL constants
 # ---------------------------------------------------------------------------
 
+# details and labels are JSON text cast with ::text::jsonb. Bound straight to
+# a jsonb parameter on the API's pool, whose jsonb codec encodes again, the
+# text is stored as a JSON string rather than an object.
 SQL_INSERT_AUDIT = """
     INSERT INTO audit_trail (
         id, user_id, action, resource_type, resource_id,
         details, ip_address, created_at, labels
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    ) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7, $8, $9::text::jsonb)
 """
 
 SQL_GET_AUDIT_TRAIL = """

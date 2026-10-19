@@ -18,11 +18,13 @@ import App from '../../App'
 import detailFixture from '../fixtures/situation_detail.json'
 import evidenceFixture from '../fixtures/situation_evidence.json'
 import noCallFixture from '../fixtures/situation_detail_no_call.json'
+import caseFixture from '../fixtures/case_from_situation.json'
 
 const DETAIL_PATH = '/topics/topic-youth-grievance/situations/situation-1'
 
 const mockDetail = vi.fn()
 const mockEvidence = vi.fn()
+const mockPromote = vi.fn()
 vi.mock('../../api/situations', async () => {
   const actual = await vi.importActual<typeof import('../../api/situations')>('../../api/situations')
   return {
@@ -30,8 +32,16 @@ vi.mock('../../api/situations', async () => {
     situationsApi: {
       detail: (...args: unknown[]) => mockDetail(...args),
       evidence: (...args: unknown[]) => mockEvidence(...args),
+      promote: (...args: unknown[]) => mockPromote(...args),
     },
   }
+})
+
+// Where a promotion lands: the new Case's own page.
+const mockGetCase = vi.fn()
+vi.mock('../../api/trackers', async () => {
+  const actual = await vi.importActual<typeof import('../../api/trackers')>('../../api/trackers')
+  return { ...actual, trackersApi: { ...actual.trackersApi, get: (...args: unknown[]) => mockGetCase(...args) } }
 })
 
 vi.mock('../../contexts/auth', () => ({
@@ -66,6 +76,8 @@ describe('SituationDetail', () => {
   beforeEach(() => {
     mockDetail.mockReset()
     mockEvidence.mockReset()
+    mockPromote.mockReset()
+    mockGetCase.mockReset()
   })
 
   it('is mounted at its own route under the Topic and asks for that Situation', async () => {
@@ -243,5 +255,53 @@ describe('SituationDetail', () => {
     expect(screen.queryByRole('region', { name: 'Warning Time' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Warning Time/i)).not.toBeInTheDocument()
     expect(screen.queryByText('0 days')).not.toBeInTheDocument()
+  })
+
+  describe('promoting to a Case', () => {
+    const named = { ...detailFixture, name: caseFixture.title }
+
+    it('refuses an unnamed Situation and says why, rather than inventing a title', async () => {
+      mockDetail.mockResolvedValue(detailFixture)
+      renderAt()
+
+      const promote = await screen.findByRole('button', { name: 'Promote to Case' })
+      expect(promote).toBeDisabled()
+      expect(screen.getByText(/can be promoted once it is named/)).toBeInTheDocument()
+      fireEvent.click(promote)
+      expect(mockPromote).not.toHaveBeenCalled()
+    })
+
+    it('calls the route and lands on the new Case', async () => {
+      mockDetail.mockResolvedValue(named)
+      mockPromote.mockResolvedValue(caseFixture)
+      mockGetCase.mockResolvedValue(caseFixture)
+      renderAt()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Promote to Case' }))
+
+      // The Situation page carries the same name, so the Case is known by its number.
+      expect(await screen.findByText('TRK-2026-0001')).toBeInTheDocument()
+      expect(mockPromote).toHaveBeenCalledWith('topic-youth-grievance', 'situation-1')
+      expect(mockGetCase).toHaveBeenCalledWith('case-1')
+      expect(screen.getByRole('link', { name: /Cases/ })).toHaveAttribute('href', '/cases')
+      expect(screen.queryByRole('button', { name: 'Promote to Case' })).not.toBeInTheDocument()
+    })
+
+    it('shows why the API refused, and stays on the Situation', async () => {
+      mockDetail.mockResolvedValue(named)
+      mockPromote.mockRejectedValue({
+        response: {
+          status: 403,
+          data: { detail: 'Insufficient permissions. Required role: analyst, admin' },
+        },
+      })
+      renderAt()
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Promote to Case' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Insufficient permissions')
+      expect(screen.getByRole('heading', { name: caseFixture.title })).toBeInTheDocument()
+      expect(mockGetCase).not.toHaveBeenCalled()
+    })
   })
 })

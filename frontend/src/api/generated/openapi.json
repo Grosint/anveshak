@@ -583,6 +583,44 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "PromoteSituationRequest": {
+        "properties": {
+          "external_case_ref": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Case Ref"
+          },
+          "priority": {
+            "default": "medium",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "watching",
+              "active"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "PromoteSituationRequest",
+        "type": "object"
+      },
       "SituationDetail": {
         "description": "A Situation's arc, assembled from signals and content items on read (#63).\n\nThe timeline holds only signals with dated evidence, oldest first.\nundated_item_count is the member items with no Publication Time, and\nundated_signal_count the signals whose evidence has none, both reported\nrather than silently dropped. binding_identifiers is None when the\nidentifier detail could not be read: it is enrichment, and the arc is\nvalid without it.",
         "properties": {
@@ -7823,6 +7861,75 @@
           }
         ],
         "summary": "Get Situation",
+        "tags": [
+          "situations"
+        ]
+      }
+    },
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/promote": {
+      "post": {
+        "description": "Promote a Situation to a Case and link every signal of it to the Case.\n\nThe Case is titled with the Situation's name. An unnamed Situation is\nrefused with 409 rather than titled with a cluster label, because the\ntitle would then be one the analyst never saw the Situation called.",
+        "operationId": "promote_situation_api_v1_topics__topic_id__situations__situation_id__promote_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic_id",
+            "required": true,
+            "schema": {
+              "title": "Topic Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "situation_id",
+            "required": true,
+            "schema": {
+              "title": "Situation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteSituationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Promote Situation Api V1 Topics  Topic Id  Situations  Situation Id  Promote Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Promote Situation",
         "tags": [
           "situations"
         ]

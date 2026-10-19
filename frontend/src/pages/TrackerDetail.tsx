@@ -83,6 +83,9 @@ function formatAuditDetail(action: string, detail: Record<string, unknown>): str
   if (action === 'assigned') return `Assigned to ${asText(detail.assigned_to, 'unassigned')}`
   if (action === 'created') return `Case created`
   if (action === 'signal_linked') return `Linked signal`
+  if (action === 'promoted_from_situation') {
+    return `Promoted from Situation "${asText(detail.situation_name, 'unnamed')}"`
+  }
   if (action === 'all_pending_confirmed') return 'Confirmed all pending items'
   return JSON.stringify(detail)
 }
@@ -344,6 +347,11 @@ export default function TrackerDetail() {
                 {tracker.pending_count}
               </span>
             )}
+            {tab.key === 'signals' && (tracker.signal_count ?? 0) > 0 && (
+              <span className="ml-1.5 inline-flex items-center justify-center min-w-[1.1rem] px-1 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-400">
+                {tracker.signal_count}
+              </span>
+            )}
             {tab.key === 'content' && tracker.content_count > 0 && (
               <span className="ml-1.5 inline-flex items-center justify-center min-w-[1.1rem] px-1 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-400">
                 {tracker.content_count}
@@ -363,8 +371,8 @@ export default function TrackerDetail() {
               {[
                 { label: 'Content Items', value: tracker.content_count },
                 { label: 'Pending Review', value: tracker.pending_count },
-                { label: 'Signals', value: '—' },
-                { label: 'Notes', value: '—' },
+                { label: 'Signals', value: tracker.signal_count ?? '-' },
+                { label: 'Notes', value: tracker.note_count ?? '-' },
               ].map((stat) => (
                 <div key={stat.label} className="bg-anveshak-card border border-anveshak-border rounded-lg p-4">
                   <p className="text-xs text-text-muted">{stat.label}</p>
@@ -592,7 +600,9 @@ export default function TrackerDetail() {
                       )}
                       <div className="flex items-center gap-4 mt-2 text-xs text-text-muted">
                         {isc !== null && <span>{isc} independent sources</span>}
-                        <span>{formatDate(signal.created_at)}</span>
+                        <span title="When detection fired this signal, not when its evidence was published.">
+                          Detected {formatDate(signal.created_at)}
+                        </span>
                       </div>
                     </div>
                   )

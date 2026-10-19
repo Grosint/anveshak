@@ -1993,6 +1993,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Situation
+         * @description Promote a Situation to a Case and link every signal of it to the Case.
+         *
+         *     The Case is titled with the Situation's name. An unnamed Situation is
+         *     refused with 409 rather than titled with a cluster label, because the
+         *     title would then be one the analyst never saw the Situation called.
+         */
+        post: operations["promote_situation_api_v1_topics__topic_id__situations__situation_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/topics/{topic_id}/situations/{situation_id}/rename": {
         parameters: {
             query?: never;
@@ -3092,6 +3116,23 @@ export interface components {
             password: string;
             /** Username */
             username: string;
+        };
+        /** PromoteSituationRequest */
+        PromoteSituationRequest: {
+            /** External Case Ref */
+            external_case_ref?: string | null;
+            /**
+             * Priority
+             * @default medium
+             * @enum {string}
+             */
+            priority: "low" | "medium" | "high" | "critical";
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "watching" | "active";
         };
         /**
          * SituationDetail
@@ -6995,6 +7036,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SituationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_situation_api_v1_topics__topic_id__situations__situation_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic_id: string;
+                situation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteSituationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

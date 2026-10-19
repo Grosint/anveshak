@@ -1,4 +1,4 @@
-"""Situation queries - issues #60, #62, #63, #64. See ADR 0008.
+"""Situation queries - issues #60, #62, #63, #64, #65. See ADR 0008.
 
 Every figure here is computed from the member clusters on read, never stored,
 so a Situation can never disagree with the rows beneath it.
@@ -121,7 +121,7 @@ async def get_situation(
 # A Situation is reached by its own UUID here, so the Topic and organisation
 # are both checked on the row, not only on the route.
 SQL_GET_LIVE_SITUATION = """
-    SELECT s.labels
+    SELECT s.id, s.topic_id, s.name, s.labels
     FROM situations s
     JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
     WHERE s.id = $1
@@ -150,7 +150,20 @@ async def live_situation_labels(
     org_id: str,
 ) -> Any:
     """The labels of a live Situation in this Topic and organisation, else None."""
-    return await conn.fetchval(SQL_GET_LIVE_SITUATION, situation_id, topic_id, org_id)
+    row = await get_live_situation(conn, situation_id, topic_id, org_id=org_id)
+    return row["labels"] if row is not None else None
+
+
+async def get_live_situation(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> dict[str, Any] | None:
+    """A live Situation of this Topic and organisation, with its name and labels."""
+    row = await conn.fetchrow(SQL_GET_LIVE_SITUATION, situation_id, topic_id, org_id)
+    return dict(row) if row is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +182,9 @@ _SQL_MEMBER_CLUSTERS = """
         JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
         JOIN situation_clusters sc ON sc.situation_id = s.id
         JOIN narrative_clusters nc
-          ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
+          ON nc.id = sc.cluster_id
+         AND nc.topic_id = s.topic_id
+         AND nc.archived_at IS NULL
         WHERE ($1::text IS NULL OR s.id = $1)
           AND s.topic_id = $2
           AND s.org_id = $3
@@ -415,3 +430,75 @@ async def list_binding_identifiers(
         SQL_SITUATION_BINDING_IDENTIFIERS, situation_id, topic_id, org_id, entity_types
     )
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Promotion to a Case - issue #65
+# ---------------------------------------------------------------------------
+
+# A Case promoted from a Situation is linked to the Situation's signals: those
+# on its live member clusters, the same signals its timeline reads, dated or
+# not. $4 is the Case, $5 when they were linked and $6 by whom.
+SQL_LINK_SITUATION_SIGNALS_TO_CASE = _SQL_MEMBER_CLUSTERS + """
+    INSERT INTO tracker_signals (tracker_id, signal_id, linked_at, linked_by)
+    SELECT $4, sg.id, $5, $6
+    FROM member_clusters mc
+    JOIN signals sg ON sg.cluster_id = mc.id AND sg.topic_id = $2
+    ON CONFLICT (tracker_id, signal_id) DO NOTHING
+    RETURNING signal_id
+"""
+
+# The Case starts with the Situation's member items as confirmed seed
+# content, as a Case promoted from one cluster starts with that cluster's.
+# Low-quality items are left out, the same gate clustering applies. An item
+# with no Publication Time is still evidence, so it is seeded. $4 is the Case.
+SQL_SEED_CASE_FROM_SITUATION = _SQL_MEMBER_CLUSTERS + """
+    INSERT INTO tracker_content_items (
+        tracker_id, content_item_id, attached_by, status, attached_at
+    )
+    SELECT DISTINCT $4, ci.id, 'seed', 'confirmed', NOW()
+    FROM member_clusters mc
+    JOIN content_items ci ON ci.narrative_cluster_id = mc.id
+    WHERE ci.org_id = $3
+      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+    ON CONFLICT (tracker_id, content_item_id) DO NOTHING
+    RETURNING content_item_id
+"""
+
+
+async def link_signals_to_case(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+    tracker_id: str,
+    linked_at: datetime,
+    linked_by: str,
+) -> list[str]:
+    """Link every signal of the Situation to the Case, returning their ids."""
+    rows = await conn.fetch(
+        SQL_LINK_SITUATION_SIGNALS_TO_CASE,
+        situation_id,
+        topic_id,
+        org_id,
+        tracker_id,
+        linked_at,
+        linked_by,
+    )
+    return [r["signal_id"] for r in rows]
+
+
+async def seed_case_content(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+    tracker_id: str,
+) -> int:
+    """Attach the Situation's member items to the Case, returning how many."""
+    rows = await conn.fetch(
+        SQL_SEED_CASE_FROM_SITUATION, situation_id, topic_id, org_id, tracker_id
+    )
+    return len(rows)

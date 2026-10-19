@@ -1,0 +1,176 @@
+[
+  {
+    "cluster_id": "narrative-call",
+    "created_at": "2026-07-12T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "A public call names 2026-07-20",
+    "evidence": {
+      "cluster_id": "narrative-call",
+      "content_item_ids": [
+        "item-1",
+        "item-2",
+        "item-4"
+      ],
+      "extracted_date": "2026-07-20"
+    },
+    "id": "signal-call",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "mobilization_call",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-07-12T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-call",
+    "created_at": "2026-07-31T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "4 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 4
+    },
+    "id": "signal-call-converges",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-07-31T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-circles",
+    "created_at": "2026-06-01T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "5 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 5
+    },
+    "id": "signal-circles-june",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-06-01T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-circles",
+    "created_at": "2026-05-22T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "3 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 3
+    },
+    "id": "signal-circles-may",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-05-22T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-call",
+    "created_at": "2026-09-16T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "10 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 10
+    },
+    "id": "signal-phantom-call",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-09-16T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-circles",
+    "created_at": "2026-09-16T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "10 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 10
+    },
+    "id": "signal-phantom-circles",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-09-16T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-spread",
+    "created_at": "2026-09-16T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "10 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 10
+    },
+    "id": "signal-phantom-spread",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-09-16T09:00:00+00:00"
+  },
+  {
+    "cluster_id": "narrative-spread",
+    "created_at": "2026-06-24T09:00:00+00:00",
+    "delivered_at": null,
+    "description": "6 independent sources carrying one narrative",
+    "evidence": {
+      "independent_source_count": 6
+    },
+    "id": "signal-spread",
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak"
+    },
+    "linked_at": "2026-10-19T09:00:00Z",
+    "linked_by": "user-org-integration-test",
+    "signal_type": "multi_source_convergence",
+    "status": "new",
+    "topic_id": "topic-youth-grievance",
+    "updated_at": "2026-06-24T09:00:00+00:00"
+  }
+]

@@ -32,11 +32,11 @@ import httpx
 import pytest
 import structlog.testing
 from anveshak.api.auth.jwt import create_access_token
-from anveshak.api.db.pool import get_db
+from anveshak.api.db.pool import _init_connection, get_db
 from anveshak.api.main import app
 from anveshak.db import DBConnection
 
-from tests.conftest import TEST_ORG_ID
+from tests.conftest import POSTGRES_URL, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -48,6 +48,8 @@ DETAIL_FIXTURE = FIXTURES / "situation_detail.json"
 NO_CALL_DETAIL_FIXTURE = FIXTURES / "situation_detail_no_call.json"
 SIGNALLED_LIST_FIXTURE = FIXTURES / "situations_signalled.json"
 EVIDENCE_FIXTURE = FIXTURES / "situation_evidence.json"
+CASE_FIXTURE = FIXTURES / "case_from_situation.json"
+CASE_SIGNALS_FIXTURE = FIXTURES / "case_from_situation_signals.json"
 
 
 def _at(month: int, day: int) -> datetime:
@@ -345,11 +347,23 @@ async def other_org(db_pool) -> AsyncIterator[str]:
 
 
 @pytest.fixture
-async def client(db_pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
+async def api_pool() -> AsyncIterator[asyncpg.Pool]:
+    """A pool opened as the API opens its own, with the jsonb codec registered.
+
+    The routes write as well as read, and a write that is correct on a bare
+    pool can store a JSON string instead of an object on the API's.
+    """
+    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3, init=_init_connection)
+    yield pool
+    await pool.close()
+
+
+@pytest.fixture
+async def client(api_pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
     """The real application against the test database, lifespan not run."""
 
     async def _override_get_db() -> AsyncIterator[DBConnection]:
-        async with db_pool.acquire() as conn:
+        async with api_pool.acquire() as conn:
             yield conn
 
     app.dependency_overrides[get_db] = _override_get_db
@@ -1184,6 +1198,194 @@ class TestAccess:
 
 
 # ---------------------------------------------------------------------------
+# Promotion to a Case - issue #65
+# ---------------------------------------------------------------------------
+
+YOUTH_GRIEVANCE_NAME = "Campus reading circles harden into a dated public call"
+
+
+async def _name(db_pool: asyncpg.Pool, situation_id: str, name: str) -> None:
+    """The name the naming job would have stored. The model is not what this tests."""
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE situations SET name = $2, named_at = NOW() WHERE id = $1",
+            situation_id,
+            name,
+        )
+
+
+async def _promote(
+    client: httpx.AsyncClient,
+    topic_id: str,
+    situation_id: str,
+    org_id: str = TEST_ORG_ID,
+    *,
+    role: str = "analyst",
+) -> httpx.Response:
+    token = create_access_token(
+        subject=f"user-{org_id}", username=f"{role}@{org_id}", role=role, org_id=org_id
+    )
+    return await client.post(
+        f"/api/v1/topics/{topic_id}/situations/{situation_id}/promote",
+        json={},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+async def _cases(db_pool: asyncpg.Pool, topic_id: str) -> list[str]:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM trackers WHERE topic_id = $1", topic_id)
+    return [r["id"] for r in rows]
+
+
+def _situation_signals(youth_grievance: dict[str, Any]) -> set[str]:
+    """Every signal on the arc's clusters. The identifier signal on no cluster is not one."""
+    return set(youth_grievance["signals"].values())
+
+
+@pytest.fixture
+async def named_situation_id(db_pool, situation_id) -> str:
+    await _name(db_pool, situation_id, YOUTH_GRIEVANCE_NAME)
+    return situation_id
+
+
+class TestPromotionToCase:
+    async def test_promoting_creates_a_case_titled_with_the_situation_name(
+        self, client, youth_grievance, named_situation_id
+    ):
+        response = await _promote(client, youth_grievance["topic_id"], named_situation_id)
+
+        assert response.status_code == 201
+        case = response.json()
+        assert case["title"] == YOUTH_GRIEVANCE_NAME
+        assert case["topic_id"] == youth_grievance["topic_id"]
+        assert case["case_number"].startswith("TRK-")
+        assert case["status"] == "active"
+
+    async def test_every_signal_of_the_situation_is_linked_to_the_case(
+        self, client, youth_grievance, named_situation_id
+    ):
+        case = (await _promote(client, youth_grievance["topic_id"], named_situation_id)).json()
+
+        response = await client.get(
+            f"/api/v1/trackers/{case['id']}/signals", headers=_auth(TEST_ORG_ID)
+        )
+
+        assert response.status_code == 200
+        linked = response.json()
+        assert {s["id"] for s in linked} == _situation_signals(youth_grievance)
+        assert {s["linked_by"] for s in linked} == {f"user-{TEST_ORG_ID}"}
+
+    async def test_the_case_counts_its_linked_signals(
+        self, client, youth_grievance, named_situation_id
+    ):
+        case = (await _promote(client, youth_grievance["topic_id"], named_situation_id)).json()
+
+        detail = (
+            await client.get(f"/api/v1/trackers/{case['id']}", headers=_auth(TEST_ORG_ID))
+        ).json()
+
+        assert detail["signal_count"] == len(_situation_signals(youth_grievance))
+        assert detail["note_count"] == 0
+
+    async def test_the_member_content_seeds_the_case(
+        self, client, youth_grievance, named_situation_id
+    ):
+        """Every member item but the low-quality one, dated or not: 5, 7 and 5."""
+        case = (await _promote(client, youth_grievance["topic_id"], named_situation_id)).json()
+
+        assert case["content_count"] == 17
+        assert case["pending_count"] == 0
+
+    async def test_the_promotion_is_audit_logged_with_the_situation_id(
+        self, db_pool, client, youth_grievance, named_situation_id
+    ):
+        case = (await _promote(client, youth_grievance["topic_id"], named_situation_id)).json()
+
+        async with db_pool.acquire() as conn:
+            trail = await conn.fetch(
+                "SELECT user_id, action, resource_type, details FROM audit_trail "
+                "WHERE resource_id = $1",
+                case["id"],
+            )
+        (entry,) = trail
+        assert entry["action"] == "tracker.create_from_situation"
+        assert entry["resource_type"] == "tracker"
+        assert entry["user_id"] == f"user-{TEST_ORG_ID}"
+        details = json.loads(entry["details"])
+        assert isinstance(details, dict), "stored as a JSON object, not a JSON string"
+        assert details["situation_id"] == named_situation_id
+        assert details["signal_count"] == len(_situation_signals(youth_grievance))
+
+        case_log = (
+            await client.get(f"/api/v1/trackers/{case['id']}/audit-log", headers=_auth(TEST_ORG_ID))
+        ).json()
+        promoted = [e for e in case_log if e["action"] == "promoted_from_situation"]
+        assert len(promoted) == 1
+        assert promoted[0]["detail"]["situation_id"] == named_situation_id
+        assert promoted[0]["detail"]["situation_name"] == YOUTH_GRIEVANCE_NAME
+
+    async def test_the_situation_is_unchanged_by_promotion(
+        self, db_pool, client, youth_grievance, named_situation_id
+    ):
+        topic_id = youth_grievance["topic_id"]
+        before = (await _detail(client, topic_id, named_situation_id)).json()
+
+        await _promote(client, topic_id, named_situation_id)
+
+        after = (await _detail(client, topic_id, named_situation_id)).json()
+        assert after == before
+        async with db_pool.acquire() as conn:
+            statuses = await conn.fetch(
+                "SELECT DISTINCT status FROM signals WHERE topic_id = $1", topic_id
+            )
+        assert [r["status"] for r in statuses] == ["new"]
+
+    async def test_an_unnamed_situation_is_refused_without_inventing_a_title(
+        self, db_pool, client, youth_grievance, situation_id
+    ):
+        response = await _promote(client, youth_grievance["topic_id"], situation_id)
+
+        assert response.status_code == 409
+        assert "not been named" in response.json()["detail"]
+        assert await _cases(db_pool, youth_grievance["topic_id"]) == []
+
+    async def test_another_organisation_is_refused(
+        self, db_pool, client, youth_grievance, named_situation_id, other_org
+    ):
+        response = await _promote(
+            client, youth_grievance["topic_id"], named_situation_id, other_org
+        )
+
+        assert response.status_code == 404
+        assert await _cases(db_pool, youth_grievance["topic_id"]) == []
+
+    async def test_a_viewer_cannot_promote(
+        self, db_pool, client, youth_grievance, named_situation_id
+    ):
+        response = await _promote(
+            client, youth_grievance["topic_id"], named_situation_id, role="viewer"
+        )
+
+        assert response.status_code == 403
+        assert await _cases(db_pool, youth_grievance["topic_id"]) == []
+
+    async def test_an_archived_situation_is_not_found(
+        self, db_pool, client, youth_grievance, named_situation_id
+    ):
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE situations SET archived_at = NOW() WHERE id = $1", named_situation_id
+            )
+
+        response = await _promote(client, youth_grievance["topic_id"], named_situation_id)
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Situation not found"}
+        assert await _cases(db_pool, youth_grievance["topic_id"]) == []
+
+
+# ---------------------------------------------------------------------------
 # Frontend fixtures
 # ---------------------------------------------------------------------------
 
@@ -1266,3 +1468,50 @@ class TestFrontendFixtures:
 
         FIXTURES.mkdir(parents=True, exist_ok=True)
         NO_CALL_DETAIL_FIXTURE.write_text(json.dumps(detail, indent=2, sort_keys=True) + "\n")
+
+    async def test_a_promoted_case_is_written_for_the_frontend_test(
+        self, client, youth_grievance, named_situation_id
+    ):
+        """The Case page renders the signals a promotion really links."""
+        topic_id = youth_grievance["topic_id"]
+        promoted = (await _promote(client, topic_id, named_situation_id)).json()
+        case = (
+            await client.get(f"/api/v1/trackers/{promoted['id']}", headers=_auth(TEST_ORG_ID))
+        ).json()
+        signals = (
+            await client.get(
+                f"/api/v1/trackers/{promoted['id']}/signals", headers=_auth(TEST_ORG_ID)
+            )
+        ).json()
+        assert len(signals) == len(_situation_signals(youth_grievance))
+
+        ids: dict[str, str] = {
+            promoted["id"]: "case-1",
+            topic_id: "topic-youth-grievance",
+            promoted["case_number"]: "TRK-2026-0001",
+        }
+        for name, cluster_id in youth_grievance["clusters"].items():
+            ids[cluster_id] = f"narrative-{name}"
+        for name, signal_id in youth_grievance["signals"].items():
+            ids[signal_id] = f"signal-{name.replace('_', '-')}"
+        for i, item_id in enumerate(
+            [*youth_grievance["items"]["stating"], youth_grievance["items"]["undated_call"]],
+            start=1,
+        ):
+            ids[item_id] = f"item-{i}"
+        text = json.dumps({"case": case, "signals": signals}, sort_keys=True)
+        for real, pinned in ids.items():
+            text = text.replace(real, pinned)
+        pinned_payload = json.loads(text)
+        case, signals = pinned_payload["case"], pinned_payload["signals"]
+        case["topic_name"] = "Youth Grievance"
+        for key in ("created_at", "updated_at"):
+            case[key] = "2026-10-19T09:00:00Z"
+        # Linked in one statement, so every row shares one moment; ordered for a stable file.
+        signals.sort(key=lambda s: s["id"])
+        for signal in signals:
+            signal["linked_at"] = "2026-10-19T09:00:00Z"
+
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        CASE_FIXTURE.write_text(json.dumps(case, indent=2, sort_keys=True) + "\n")
+        CASE_SIGNALS_FIXTURE.write_text(json.dumps(signals, indent=2, sort_keys=True) + "\n")
