@@ -165,3 +165,52 @@ describe('Data availability', () => {
     expect(screen.getByText(/twitter 2026-02-25/)).toBeInTheDocument()
   })
 })
+
+describe('Unscored volume', () => {
+  it('keys the not-yet-scored band', async () => {
+    mockGet.mockResolvedValue(makeTimeline())
+    renderTimeline()
+    await waitFor(() => expect(screen.getByText('Not yet scored')).toBeInTheDocument())
+  })
+
+  it('keys the unsupported-language band', async () => {
+    mockGet.mockResolvedValue(makeTimeline())
+    renderTimeline()
+    await waitFor(() => expect(screen.getByText('Unsupported language')).toBeInTheDocument())
+  })
+
+  // The failure this guards against: scoring lags collection, so a bucket can
+  // be entirely unscored. Plotting only the scored series drew such a bucket as
+  // a short bar, which reads as low activity rather than as absent analysis.
+  it('draws a bucket whose volume is entirely unscored', async () => {
+    mockGet.mockResolvedValue(
+      makeTimeline({
+        buckets: [
+          {
+            bucket: '2026-03-01',
+            supporting: 0,
+            opposing: 0,
+            neutral: 0,
+            unsupported_language: 0,
+            unscored: 309,
+            total: 309,
+            mean_hostility: null,
+            hostility_sample_count: 0,
+          },
+        ],
+      }),
+    )
+    renderTimeline()
+    await waitFor(() => expect(screen.getByText('Not yet scored')).toBeInTheDocument())
+    // The empty state must not win: there is volume here, it is just unscored.
+    expect(
+      screen.queryByText(/No scored content with a publication time/i),
+    ).not.toBeInTheDocument()
+    // Recharts draws no SVG under jsdom, so the series key is the only
+    // assertable evidence that a band is plotted. Every band is keyed, which
+    // is what tells the analyst the bar is unscored volume and not silence.
+    for (const label of ['Supporting', 'Opposing', 'Neutral', 'Unsupported language', 'Not yet scored']) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+  })
+})

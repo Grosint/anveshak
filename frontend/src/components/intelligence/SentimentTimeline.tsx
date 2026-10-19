@@ -28,13 +28,48 @@ import { Spinner } from '../ui/Spinner'
 
 const DAY_OPTIONS = [14, 30, 90, 180, 365] as const
 
+// Bucket keys are ISO timestamps at midnight UTC. Only the date part carries
+// meaning, so the time is never shown.
+function formatAxisDate(bucket: string): string {
+  return bucket.slice(5, 10)
+}
+
+function formatTooltipDate(bucket: string): string {
+  return bucket.slice(0, 10)
+}
+
+// Hostility shares the tooltip with three volume counts. Left unformatted it
+// prints full float precision next to integers, which reads as a data error.
+function formatTooltipValue(value: number | string, name: string): [string, string] {
+  if (name === 'Mean hostility') {
+    return [typeof value === 'number' ? value.toFixed(2) : '-', name]
+  }
+  return [String(value), name]
+}
+
 // Recharts renders a legend poorly past a handful of series, and the point
-// here is the divergence between two of them.
-const SERIES = [
+// here is the divergence between the first two.
+const SCORED_SERIES = [
   { key: 'supporting', label: 'Supporting', colour: 'var(--chart-1, #3b82f6)' },
   { key: 'opposing', label: 'Opposing', colour: 'var(--chart-2, #f59e0b)' },
   { key: 'neutral', label: 'Neutral', colour: 'var(--chart-3, #6b7280)' },
 ] as const
+
+// Collected but not scored. Stacked above the scored bands and deliberately
+// desaturated, because leaving them off the chart understates volume: a bucket
+// where scoring has not run yet would draw as a short bar and read as quiet.
+// The whole point of separating stance from hostility is to let an analyst see
+// which part of the chart to distrust, which needs these plotted, not hidden.
+const UNSCORED_SERIES = [
+  {
+    key: 'unsupported_language',
+    label: 'Unsupported language',
+    colour: 'var(--chart-5, #4c1d95)',
+  },
+  { key: 'unscored', label: 'Not yet scored', colour: 'var(--chart-6, #334155)' },
+] as const
+
+const ALL_SERIES = [...SCORED_SERIES, ...UNSCORED_SERIES] as const
 
 export function SentimentTimeline({ topicId }: { topicId: string }) {
   const [days, setDays] = useState<number>(90)
@@ -87,7 +122,10 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
           widths and invisible to a screen reader. */}
       {hasData && (
         <ul className="flex flex-wrap gap-3 mb-1.5" aria-label="Series key">
-          {[...SERIES, { key: 'mean_hostility', label: 'Mean hostility', colour: 'var(--chart-4, #ef4444)' }].map(
+          {[
+            ...ALL_SERIES,
+            { key: 'mean_hostility', label: 'Mean hostility', colour: 'var(--chart-4, #ef4444)' },
+          ].map(
             (series) => (
               <li key={series.key} className="flex items-center gap-1.5 text-[10px] text-text-secondary">
                 <span
@@ -113,18 +151,40 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={buckets} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid, #1f2937)" />
-              <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
-              <YAxis yAxisId="volume" tick={{ fontSize: 10 }} />
+              {/* Buckets arrive as full ISO timestamps. Rendered raw they are
+                  wide enough that Recharts drops most of the ticks, so only the
+                  month and day are shown on the axis and the full date is kept
+                  for the tooltip. */}
+              <XAxis
+                dataKey="bucket"
+                tick={{ fontSize: 10, fill: '#94a3b8' }}
+                tickFormatter={formatAxisDate}
+              />
+              <YAxis
+                yAxisId="volume"
+                tick={{ fontSize: 10, fill: '#94a3b8' }}
+                allowDecimals={false}
+              />
               {/* Hostility is 0.0 to 1.0 and belongs on its own axis, or the
                   volume curves flatten it into the baseline. */}
               <YAxis
                 yAxisId="hostility"
                 orientation="right"
                 domain={[0, 1]}
-                tick={{ fontSize: 10 }}
+                tick={{ fontSize: 10, fill: '#94a3b8' }}
               />
-              <Tooltip />
-              {SERIES.map((series) => (
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#0f172a',
+                  border: '1px solid #334155',
+                  borderRadius: '6px',
+                  fontSize: '11px',
+                }}
+                labelStyle={{ color: '#94a3b8' }}
+                labelFormatter={formatTooltipDate}
+                formatter={formatTooltipValue}
+              />
+              {ALL_SERIES.map((series) => (
                 <Bar
                   key={series.key}
                   yAxisId="volume"
