@@ -179,6 +179,14 @@ def _compute_hash(text: str) -> str:
 
 async def _setup(pool):
     async with pool.acquire() as conn:
+        # Items are inserted with fixed text, so rows left by a run that died
+        # before _cleanup collide on content_hash and fail the next run.
+        await conn.execute(
+            "DELETE FROM extracted_entities WHERE content_item_id IN "
+            "(SELECT id FROM content_items WHERE topic_id = $1)",
+            TEST_TOPIC_ID,
+        )
+        await conn.execute("DELETE FROM content_items WHERE topic_id = $1", TEST_TOPIC_ID)
         await conn.execute(SQL_ENSURE_ORG)
         await conn.execute(
             SQL_ENSURE_TOPIC, TEST_TOPIC_ID, "Multilingual Pipeline Test", ["multilingual", "test"]
