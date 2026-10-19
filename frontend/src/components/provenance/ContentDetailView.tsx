@@ -176,8 +176,17 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
           <div className="space-y-3">
             {data.vision_results.map((vr, i) => (
               <div key={i} className="space-y-2">
-                {vr.deepfake_score != null && (
+                {vr.deepfake_score != null ? (
                   <DeepfakeMeter score={vr.deepfake_score} modelName={vr.deepfake_model} />
+                ) : (
+                  /* A null score means the model did not run, which is not the
+                     same as a clean asset. Rendering nothing here left the two
+                     indistinguishable: the analyst saw object detections and no
+                     manipulation row, and read that as "checked and fine". */
+                  <p className="text-[10px] text-signal-med">
+                    Manipulation not scored. The model did not run on this asset, so this is
+                    absence of a result and not a low score.
+                  </p>
                 )}
                 {vr.yolo_detections && vr.yolo_detections.length > 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -188,11 +197,16 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
                     ))}
                   </div>
                 )}
-                {vr.clip_labels && Object.keys(vr.clip_labels).length > 0 && (
+                {/* clip_labels is an array of {label, score}: see
+                    _aggregate_clip_frames and clip.to_jsonb in the vision
+                    service. Reading it with Object.entries treated the array
+                    indices as labels and the objects as scores, which rendered
+                    "0 NaN%" for every category. */}
+                {vr.clip_labels && vr.clip_labels.length > 0 && (
                   <div className="flex flex-wrap gap-1">
-                    {Object.entries(vr.clip_labels).sort(([, a], [, b]) => b - a).map(([label, score]) => (
-                      <span key={label} className="text-[9px] text-text-secondary bg-white/[0.04] border border-white/[0.08] rounded px-1.5 py-0.5">
-                        {label.replace(/_/g, ' ')} {Math.round(score * 100)}%
+                    {[...vr.clip_labels].sort((a, b) => b.score - a.score).map((cl) => (
+                      <span key={cl.label} className="text-[9px] text-text-secondary bg-white/[0.04] border border-white/[0.08] rounded px-1.5 py-0.5">
+                        {cl.label.replace(/_/g, ' ')} {Math.round(cl.score * 100)}%
                       </span>
                     ))}
                   </div>

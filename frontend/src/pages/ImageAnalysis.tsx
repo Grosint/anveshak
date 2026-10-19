@@ -254,8 +254,18 @@ export default function ImageAnalysis() {
                   <div className="space-y-4">
                     {isProcessing ? (
                       <div className="flex justify-center py-8"><Spinner label="Analysing…" /></div>
-                    ) : result ? (
+                    ) : result && result.deepfake_score != null ? (
                       <DeepfakeMeter score={result.deepfake_score} modelName={result.deepfake_model} />
+                    ) : result ? (
+                      /* The asset was analysed but the manipulation model did
+                         not produce a score. Saying so beats drawing a meter at
+                         zero, which would read as a confident "authentic".
+                         The recent-analyses list above already treats a null
+                         score as unknown. */
+                      <p className="text-sm text-signal-med text-center py-8">
+                        Manipulation not scored for this asset. The model did not run, so this
+                        is a missing result rather than a low score.
+                      </p>
                     ) : (
                       <p className="text-sm text-text-muted text-center py-8">
                         Upload an image to see deepfake analysis.

@@ -10,8 +10,8 @@ export interface VisionResult {
   vision_result_id: string
   media_asset_id: string
   yolo_detections: YoloDetection[] | null
-  clip_labels: Record<string, number> | null
-  deepfake_score: number // always float 0.0–1.0
+  clip_labels: Array<{ label: string; score: number }> | null
+  deepfake_score: number | null // float 0.0–1.0, or null when scoring did not run
   deepfake_model: string | null
   synthetic_probability: number | null
   processed_at: string

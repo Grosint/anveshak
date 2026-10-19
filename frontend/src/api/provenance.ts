@@ -80,7 +80,7 @@ export interface ContentProvenance {
     deepfake_score: number | null
     deepfake_model: string | null
     yolo_detections: Array<{ label?: string; class?: string; confidence: number }> | null
-    clip_labels: Record<string, number> | null
+    clip_labels: Array<{ label: string; score: number }> | null
     synthetic_probability: number | null
     processed_at: string | null
     storage_path: string | null
