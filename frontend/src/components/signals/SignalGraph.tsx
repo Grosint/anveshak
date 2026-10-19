@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import cytoscape from 'cytoscape'
 import { signalsApi, GraphNode } from '../../api/signals'
 import { Spinner } from '../ui/Spinner'
+import { externalHref } from '../../lib/url'
 
 // ── Cytoscape stylesheet ───────────────────────────────────────────────
 
@@ -218,7 +219,7 @@ function NodeDetail({ node, onClose }: { node: GraphNode | null; onClose: () => 
           )}
           {d.url && (
             <a
-              href={String(d.url)}
+              href={externalHref(String(d.url))}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[10px] text-anveshak-accent hover:underline mt-1 inline-block"

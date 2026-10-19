@@ -54,3 +54,21 @@ describe('ContentCard timestamp', () => {
     expect(screen.getByText(/Published/)).toHaveAttribute('title', expect.stringContaining('Collected'))
   })
 })
+
+describe('ContentCard source link', () => {
+  it('links to an http source', () => {
+    render(<ContentCard item={makeContentItem({ url: 'https://example.com/post' })} onClick={vi.fn()} />)
+
+    expect(screen.getByRole('link', { name: /Open source/ })).toHaveAttribute(
+      'href',
+      'https://example.com/post',
+    )
+  })
+
+  it('never puts a scraped javascript: URL into a link', () => {
+    render(<ContentCard item={makeContentItem({ url: 'javascript:alert(1)' })} onClick={vi.fn()} />)
+
+    expect(screen.queryByRole('link', { name: /Open source/ })).not.toBeInTheDocument()
+    expect(document.querySelector('a[href^="javascript"]')).toBeNull()
+  })
+})

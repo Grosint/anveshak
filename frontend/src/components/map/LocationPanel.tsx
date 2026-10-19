@@ -8,6 +8,7 @@ import { intelligenceApi } from '../../api/intelligence'
 import { Badge } from '../ui/Badge'
 import { Spinner } from '../ui/Spinner'
 import { asNumber, asText } from '../../lib/scalar'
+import { externalHref } from '../../lib/url'
 
 const ENTITY_TYPE_LABELS: Record<string, string> = {
   GPE: 'Country / State',
@@ -179,7 +180,7 @@ export default function LocationPanel({
                     drillContent.map((item: ContentItem) => (
                       <div key={item.id} className="py-1.5 border-b border-anveshak-border/20 last:border-0">
                         <a
-                          href={item.url}
+                          href={externalHref(item.url)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-xs text-text-primary hover:text-anveshak-accent line-clamp-2"

@@ -7,6 +7,7 @@ import { Badge } from '../ui/Badge'
 import { format, formatDistanceToNow } from 'date-fns'
 import { visionApi } from '../../api/vision'
 import { feedTimestamp } from '../../lib/domain'
+import { externalHref } from '../../lib/url'
 
 interface ContentCardProps {
   item: ContentItem
@@ -121,7 +122,7 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
       <div className="flex items-center justify-between mt-3 text-xs text-text-muted">
         <div className="flex items-center gap-2">
           <a
-            href={item.url}
+            href={externalHref(item.url)}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}

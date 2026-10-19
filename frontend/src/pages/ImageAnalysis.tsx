@@ -11,6 +11,7 @@ import { Badge } from '../components/ui/Badge'
 import { Modal } from '../components/ui/Modal'
 import { Button } from '../components/ui/Button'
 import { apiErrorDetail, apiErrorStatus } from '../lib/apiError'
+import { externalHref } from '../lib/url'
 
 type Tab = 'deepfake' | 'yolo' | 'exif' | 'reverse'
 
@@ -370,7 +371,7 @@ export default function ImageAnalysis() {
                               <span className="text-text-primary font-medium">{r.asset_type}</span>
                               <span className="text-text-muted">Hamming: {r.hamming_distance}</span>
                             </div>
-                            <a href={r.url} target="_blank" rel="noopener noreferrer"
+                            <a href={externalHref(r.url)} target="_blank" rel="noopener noreferrer"
                               className="text-anveshak-accent hover:underline truncate block">
                               {r.url}
                             </a>
