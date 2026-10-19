@@ -96,9 +96,18 @@ Lives in `infra/configs/corpora/`, and is read by `scripts/build_corpus.py` and 
 
 **Promotion Gates** - The four independent conditions a cluster must all pass to become a Candidate Topic: independent source count, cluster size, novelty (distance from every existing Topic centroid), and persistence across clustering runs. Novelty prevents rediscovery of Topics the analyst already tracks. Persistence eliminates single transient spikes.
 
-**Stance** - The direction of a content item toward its narrative cluster: `supporting`, `opposing`, or `neutral`. Scored after cluster assignment, because the target is the cluster label and that is unknown at ingest. Assessed in the content's own language where the model supports it; marked `unsupported_language` otherwise rather than silently scored.
+**Stance** - The direction of a content item toward a named target: `supporting`, `opposing`, `neutral`, `low_confidence`, or `unsupported_language`.
+The target is recorded alongside the score, because a direction toward an unknown subject is not evidence.
+`low_confidence` is distinct from `neutral`: one is the absence of a reading, the other is a reading.
+Scored after cluster assignment, because the target is not known at ingest.
+Assessed in the content's own language where the model supports it, and marked `unsupported_language` otherwise rather than silently scored.
+See ADR 0009.
 
-**Hostility** - The intensity of a content item, 0.0 to 1.0, independent of stance. A furious supporting post and a calm opposing post differ in stance and in hostility, and no single sentiment score separates them. NULL on scoring error, never 0.0.
+**Hostility** - The intensity of a content item, 0.0 to 1.0, independent of stance.
+A furious supporting post and a calm opposing post differ in stance and in hostility, and no single sentiment score separates them.
+NULL on scoring error, never 0.0.
+Ordinary news prose sits honestly near zero, so a shift in hostility is measured relative to that corpus's own baseline and never as a fixed absolute delta.
+See ADR 0009.
 
 **Sentiment Timeline** - A chart of a narrative over publication time: supporting and opposing volume as separate series, with mean hostility overlaid on a secondary axis. Plots `published_at` and excludes items lacking it, reporting them as a footnote count.
 
@@ -109,3 +118,23 @@ Lives in `infra/configs/corpora/`, and is read by `scripts/build_corpus.py` and 
 **Actor View** - A view of the public content authored by a single handle within a Topic, reached from any handle in the Provenance Panel. A query, not a stored entity: no actor table and no persistent per-person record exists.
 
 **Concern Category** - A behaviour-based or harm-based label from a versioned taxonomy the customer owns. Available to the analyst as a filter. Orders nothing, anywhere, and is never surfaced unprompted. See ADR 0001.
+
+**Situation** - One developing story inside a Topic, assembled from every narrative cluster bound to it, and presented as a single dated arc.
+Its identity, name and membership are stored; everything an analyst reads - the timeline, the phase, the pooled independent source count, the claims - is derived from `signals` and `content_items` at read time, so it can never disagree with the rows beneath it.
+A Situation is detected rather than declared, and exists whether or not an analyst has acted on it.
+Topic-scoped: a Situation never spans Topics, because that is what a Case is for.
+See ADR 0008.
+
+**Situation Binding** - The rule deciding whether two narrative clusters belong to the same Situation: shared extracted identifiers, weighted by identifier type, above a configured score.
+Embedding distance does not bind, because one story told in different registers produces clusters too far apart to join, while a shared UPI ID or Telegram handle is near conclusive.
+
+**Situation Phase** - Where a Situation stands in its own life: `forming`, `mobilising`, `quiet`, or `resurgent`.
+Derived from which signal types have appeared and when, by Publication Time.
+There is deliberately no `event` phase, because Anveshak observes that a date was stated and never that an event occurred.
+
+**Warning Time** - The interval between the earliest publication that states a future date and that date itself.
+The lead time a reader of the open source actually had.
+Never a measure of Anveshak's own detection lag.
+
+**Observed For** - The interval between a Situation's earliest signal and a stated future date.
+How long the Situation was visible before that date, which is a different claim from Warning Time and is never substituted for it.
