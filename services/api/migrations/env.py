@@ -11,10 +11,17 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 # Override sqlalchemy.url from environment if set
+# alembic uses the sync driver, so an asyncpg URL is rewritten.
 _db_url = os.getenv(
     "POSTGRES_URL",
     "postgresql://anveshak:anveshak@localhost:5433/anveshak",
-).replace("+asyncpg", "")  # alembic uses sync driver
+).replace("+asyncpg", "")
+# Name the driver the API declares rather than taking SQLAlchemy's default.
+# SQLAlchemy 2.1 changed the default for a bare postgresql:// from psycopg2 to
+# psycopg 3, which is not installed, so every migration failed with
+# "No module named 'psycopg'" once the image picked 2.1 up.
+if _db_url.startswith("postgresql://"):
+    _db_url = "postgresql+psycopg2://" + _db_url[len("postgresql://") :]
 config.set_main_option("sqlalchemy.url", _db_url)
 
 # Interpret the config file for Python logging.
