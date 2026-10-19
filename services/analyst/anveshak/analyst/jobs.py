@@ -61,6 +61,7 @@ from .nlp import detect_language, is_model_loaded, load_models, parse_entities
 from .relevance import build_topic_query_embedding, compute_topic_relevance
 from .sentiment import analyse_sentiment
 from .settings import settings
+from .situation_naming import enqueue_due_namings, name_situation
 from .situations import bind_situations
 from .stance import score_cluster
 from .templates import BUILTIN_TEMPLATES, ScamTemplate, match_templates
@@ -557,7 +558,38 @@ async def bind_situations_job(ctx: dict, topic_id: str, reference_time: str | No
     situation_ids = await bind_situations(
         db_pool, topic_id, reference_time=parse_reference_time(reference_time)
     )
+    # Naming (#62) is its own job: an LLM call must not hold up binding, and
+    # an ordinary pass queues nothing, because a name is frozen until
+    # membership turns over.
+    # Fail-open: binding has already committed, and a Situation left unnamed
+    # by a failed enqueue is queued again on the next pass.
+    try:
+        await enqueue_due_namings(db_pool, ctx["redis"], topic_id, reference_time=reference_time)
+    except Exception as exc:
+        log.warning("jobs.bind_situations.naming_enqueue_failed", topic_id=topic_id, error=str(exc))
     return len(situation_ids)
+
+
+async def name_situation_job(
+    ctx: dict,
+    situation_id: str,
+    reference_time: str | None = None,
+    requested_by_analyst: bool = False,
+) -> str | None:
+    """Name a Situation once over its full membership (#62). See ADR 0008.
+
+    Queued by a binding pass for an unnamed Situation or one whose membership
+    has turned over, and by the API when an analyst asks for a new name. A
+    failed or invalid model answer leaves the Situation as it was, with a
+    WARNING, and is never retried with a fallback name.
+    """
+    db_pool: asyncpg.Pool = ctx["db_pool"]
+    return await name_situation(
+        db_pool,
+        situation_id,
+        reference_time=parse_reference_time(reference_time),
+        requested_by_analyst=requested_by_analyst,
+    )
 
 
 async def confirm_mobilization_job(ctx: dict, content_item_ids: list[str]) -> int:
@@ -793,6 +825,10 @@ class WorkerSettings:
         arq.func(run_cross_verification, max_tries=2),
         # #60 - Situation Binding: one transaction per Topic, retry safe
         arq.func(bind_situations_job, max_tries=2),
+        # #62 - Situation naming: one LLM call; a failure is logged and left
+        # for the next binding pass, so ARQ does not retry it. No result is
+        # kept, so the per-Situation job id frees once the job finishes.
+        arq.func(name_situation_job, max_tries=1, keep_result=0),
         backfill_relevance_scores,
         arq.func(suggest_source_types_job, max_tries=2),
         arq.func(backfill_geocoding, max_tries=2),

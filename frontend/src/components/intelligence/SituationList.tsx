@@ -1,31 +1,89 @@
-import { useQuery } from '@tanstack/react-query'
-import { situationKeys, situationsApi, type SituationNarrative } from '../../api/situations'
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import {
+  situationKeys,
+  situationsApi,
+  type SituationNarrative,
+  type SituationSummary,
+} from '../../api/situations'
 import { Badge } from '../ui/Badge'
+import { Button } from '../ui/Button'
 import { Spinner } from '../ui/Spinner'
 
 /**
- * Situations in a Topic - issue #60. See ADR 0008.
+ * Situations in a Topic - issues #60, #62. See ADR 0008.
  *
  * Sits beside the narrative cards rather than replacing them, so there is a
  * fallback while binding proves out on real data. A Situation without a name
  * says so: borrowing a cluster label would show a name that changes every
  * clustering pass. The member narratives are listed under each Situation as
  * its drill-down detail, which is also what tells two unnamed ones apart.
+ *
+ * A name is chosen once by the analyst worker and only changes when the
+ * membership turns over or an analyst asks. Former names stay visible, so
+ * notes written under an older name can still be matched to the Situation.
  */
+
+/** How often the list is re-read while a requested name is being chosen. */
+const RENAME_POLL_MS = 10_000
+/** A naming job on a CPU host can take minutes; stop polling after this. */
+const RENAME_POLL_LIMIT_MS = 5 * 60_000
+
+/** named_at of each Situation when a new name was asked for. */
+type RenameRequests = Record<string, string | null>
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+/** A request is waiting until named_at moves, which means the new name landed. */
+function isAwaitingName(situation: SituationSummary, requested: RenameRequests): boolean {
+  return situation.id in requested && situation.named_at === requested[situation.id]
+}
 interface SituationListProps {
   topicId: string
   onSelectNarrative?: (narrative: SituationNarrative) => void
 }
 
 export function SituationList({ topicId, onSelectNarrative }: SituationListProps) {
+  const [requested, setRequested] = useState<RenameRequests>({})
+  const [failed, setFailed] = useState<Record<string, true>>({})
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([])
+  useEffect(() => () => timers.current.forEach(clearTimeout), [])
+
   const { data, isLoading, isError } = useQuery({
     queryKey: situationKeys.list(topicId),
     queryFn: () => situationsApi.list(topicId),
     enabled: !!topicId,
     staleTime: 60_000,
+    refetchInterval: (query) =>
+      (query.state.data ?? []).some((s) => isAwaitingName(s, requested)) ? RENAME_POLL_MS : false,
   })
 
   const situations = data ?? []
+
+  const rename = useMutation({
+    mutationFn: (situation: SituationSummary) => situationsApi.rename(topicId, situation.id),
+    onMutate: (situation) => {
+      setFailed((current) => omitKey(current, situation.id))
+    },
+    onSuccess: (_, situation) => {
+      setRequested((current) => ({ ...current, [situation.id]: situation.named_at }))
+      // If the job fails the name never moves. Stop waiting after longer than
+      // a naming job takes, so the current name stands and the analyst can
+      // ask again.
+      timers.current.push(
+        setTimeout(() => {
+          setRequested((current) => omitKey(current, situation.id))
+        }, RENAME_POLL_LIMIT_MS),
+      )
+    },
+    onError: (_, situation) => {
+      setFailed((current) => ({ ...current, [situation.id]: true }))
+    },
+  })
 
   return (
     <section aria-label="Situations">
@@ -67,6 +125,22 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
                       </p>
                     </>
                   )}
+                  {situation.former_names.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-text-muted">
+                      <span>Formerly</span>
+                      <ul aria-label="Former names" className="flex flex-wrap gap-x-1.5">
+                        {situation.former_names.map((former, i) => (
+                          <li
+                            key={`${former.named_at}-${i}`}
+                            title={`Named ${formatDate(former.named_at)}, replaced ${formatDate(former.superseded_at)}`}
+                            className="italic after:content-['·'] after:not-italic after:ml-1.5 last:after:content-none"
+                          >
+                            {former.name}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   <ul className="mt-2 space-y-1" aria-label="Narratives in this Situation">
                     {situation.narratives.map((narrative) => (
                       <li key={narrative.id}>
@@ -83,15 +157,40 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
                     ))}
                   </ul>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Badge variant="accent">
-                    {situation.cluster_count}{' '}
-                    {situation.cluster_count === 1 ? 'narrative' : 'narratives'}
-                  </Badge>
-                  <span className="text-[10px] text-text-muted">
-                    {situation.independent_source_count} independent{' '}
-                    {situation.independent_source_count === 1 ? 'source' : 'sources'}
-                  </span>
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="accent">
+                      {situation.cluster_count}{' '}
+                      {situation.cluster_count === 1 ? 'narrative' : 'narratives'}
+                    </Badge>
+                    <span className="text-[10px] text-text-muted">
+                      {situation.independent_source_count} independent{' '}
+                      {situation.independent_source_count === 1 ? 'source' : 'sources'}
+                    </span>
+                  </div>
+                  {isAwaitingName(situation, requested) ? (
+                    <p
+                      role="status"
+                      title="The new name appears here once the worker has chosen it."
+                      className="px-2.5 py-1.5 text-xs text-text-muted"
+                    >
+                      New name requested
+                    </p>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => rename.mutate(situation)}
+                      loading={rename.isPending && rename.variables?.id === situation.id}
+                    >
+                      {situation.name ? 'Rename' : 'Name now'}
+                    </Button>
+                  )}
+                  {failed[situation.id] && (
+                    <p role="alert" className="text-[10px] text-signal-high text-right">
+                      Could not request a new name. Try again.
+                    </p>
+                  )}
                 </div>
               </div>
             </li>
@@ -100,4 +199,12 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
       )}
     </section>
   )
+}
+
+function formatDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  })
 }

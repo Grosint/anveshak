@@ -187,6 +187,25 @@ class AnalystSettings(BaseSettings):
         "IFSC": 0.15,
     }
 
+    # Situation naming - issue #62, ADR 0008. A Situation is named once, by
+    # one LLM call over its full membership, and the name is frozen. It is
+    # named again only when membership has turned over past this fraction of
+    # the clusters the name was chosen from, measured as the Jaccard distance
+    # between that set and the current one, so clusters leaving and clusters
+    # joining both count. Strictly above 0, or every pass that moved a single
+    # cluster would rename; at 1.0 only a complete turnover renames.
+    situation_rename_turnover_fraction: float = Field(default=0.5, gt=0.0, le=1.0)
+    # Items sampled from each member cluster, earliest published first, so
+    # the prompt covers the whole arc rather than its loudest cluster.
+    situation_naming_items_per_cluster: int = Field(default=5, ge=1)
+    # Hard cap on scraped text in the prompt, across every member. A large
+    # CPU prompt makes Ollama return 500 rather than slow down.
+    situation_naming_max_chars: int = Field(default=6000, ge=500)
+    # A name is a short phrase. Its own setting, not llm_label_max_tokens:
+    # cluster labels also carry a summary and need the wider budget.
+    situation_naming_max_tokens: int = Field(default=128, ge=16)
+    situation_naming_timeout_s: int = Field(default=300, ge=1)
+
     # Manufactured Narrative signal — issue #32. The inverse of the existing
     # convergence rule: item and account counts climb while independent
     # source count stays flat. The ceiling must sit strictly below

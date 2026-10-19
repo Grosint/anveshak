@@ -2,7 +2,7 @@ import api from './client'
 import type { components } from './generated/schema'
 
 /**
- * Situations - issue #60. See ADR 0008.
+ * Situations - issues #60, #62. See ADR 0008.
  *
  * One developing story inside a Topic, assembled from every narrative cluster
  * bound to it. Generated from the API's OpenAPI schema by `make gen-api-types`,
@@ -11,6 +11,7 @@ import type { components } from './generated/schema'
  */
 export type SituationSummary = components['schemas']['SituationSummary']
 export type SituationNarrative = components['schemas']['SituationNarrative']
+export type SituationFormerName = components['schemas']['SituationFormerName']
 
 /** Separate from the topic intelligence aggregate, so neither makes the other heavier. */
 export const situationKeys = {
@@ -20,4 +21,9 @@ export const situationKeys = {
 export const situationsApi = {
   list: (topicId: string) =>
     api.get<SituationSummary[]>(`/api/v1/topics/${topicId}/situations`).then((r) => r.data),
+  /** Queues the naming job; the new name reaches the list once the worker stores it. */
+  rename: (topicId: string, situationId: string) =>
+    api
+      .post<void>(`/api/v1/topics/${topicId}/situations/${situationId}/rename`)
+      .then(() => undefined),
 }

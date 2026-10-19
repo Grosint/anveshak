@@ -225,10 +225,52 @@ def _auth(org_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _bind(db_pool: asyncpg.Pool, topic_id: str) -> None:
+class RecordingQueue:
+    """Stands in for the worker's ArqRedis: records jobs instead of queueing them.
+
+    Draining runs each recorded job through the function the analyst worker
+    registers under that name, so a job enqueued under a name the worker does
+    not know fails here rather than sitting in Redis forever.
+    """
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    async def enqueue_job(self, name: str, *args: Any, **kwargs: Any) -> None:
+        # Enqueue options, such as _queue_name and _job_id, are ARQ's, not the job's.
+        kwargs = {k: v for k, v in kwargs.items() if not k.startswith("_")}
+        self.jobs.append((name, args, kwargs))
+
+    def named(self, name: str) -> list[tuple[Any, ...]]:
+        return [args for job, args, _ in self.jobs if job == name]
+
+    async def drain(self, db_pool: asyncpg.Pool) -> None:
+        from anveshak.analyst.jobs import WorkerSettings
+
+        registered = {
+            getattr(f, "name", None) or getattr(f, "__name__"): getattr(f, "coroutine", f)
+            for f in WorkerSettings.functions
+        }
+        jobs, self.jobs = self.jobs, []
+        for name, args, kwargs in jobs:
+            await registered[name]({"db_pool": db_pool, "redis": self}, *args, **kwargs)
+
+
+async def _bind(db_pool: asyncpg.Pool, topic_id: str) -> RecordingQueue:
     from anveshak.analyst.jobs import bind_situations_job
 
-    await bind_situations_job({"db_pool": db_pool}, topic_id)
+    queue = RecordingQueue()
+    await bind_situations_job({"db_pool": db_pool, "redis": queue}, topic_id)
+    return queue
+
+
+async def _bind_and_name(db_pool: asyncpg.Pool, topic_id: str) -> RecordingQueue:
+    """A binding pass, then every job it chained, as the worker would run them."""
+    queue = await _bind(db_pool, topic_id)
+    jobs = list(queue.jobs)
+    await queue.drain(db_pool)
+    queue.jobs = jobs
+    return queue
 
 
 async def _list(client: httpx.AsyncClient, topic_id: str, org_id: str = TEST_ORG_ID):
@@ -877,4 +919,404 @@ class TestDeclineLog:
         await _bind(db_pool, youth_grievance["topic_id"])
 
         assert [e for e in bind_logs if e["event"] == "situations.bind.declined"] == []
-        assert [e["event"] for e in bind_logs][-1] == "situations.bind.done"
+        bind_events = [e["event"] for e in bind_logs if e["event"].startswith("situations.bind.")]
+        assert bind_events[-1] == "situations.bind.done"
+
+
+# ---------------------------------------------------------------------------
+# Naming - issue #62
+# ---------------------------------------------------------------------------
+
+NAMED_FRONTEND_FIXTURE = FRONTEND_FIXTURE.with_name("situations_named.json")
+
+
+class FakeModel:
+    """The model behind the naming job. No test here calls a real one.
+
+    Each call takes the next reply. A reply that is an exception is raised,
+    as a refused or unreachable provider would.
+    """
+
+    def __init__(self) -> None:
+        self.replies: list[str | Exception] = []
+        self.prompts: list[str] = []
+
+    def answer(self, name: str) -> None:
+        self.replies.append(json.dumps({"name": name}))
+
+    async def generate(self, prompt: str, **_: Any) -> str:
+        self.prompts.append(prompt)
+        if not self.replies:
+            raise AssertionError("the naming job called the model more times than expected")
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+@pytest.fixture
+def model(monkeypatch) -> FakeModel:
+    from anveshak.analyst import situation_naming
+
+    fake = FakeModel()
+    monkeypatch.setattr(situation_naming, "generate", fake.generate)
+    return fake
+
+
+@pytest.fixture
+def naming_logs(monkeypatch) -> Iterator[list[dict[str, Any]]]:
+    """Events the naming job logs. See bind_logs for why the logger is rebound."""
+    from anveshak.analyst import situation_naming
+
+    with structlog.testing.capture_logs() as logs:
+        monkeypatch.setattr(
+            situation_naming, "log", structlog.get_logger(situation_naming.__name__)
+        )
+        yield logs
+
+
+async def _add_bound_cluster(
+    db_pool: asyncpg.Pool, topic_id: str, label: str, source_ids: list[str]
+) -> str:
+    """A later cluster carrying the Youth Grievance UPI ID, so it binds in."""
+    async with db_pool.acquire() as conn:
+        return await _make_cluster(
+            conn,
+            topic_id,
+            label=label,
+            source_ids=source_ids,
+            published_at=_JULY,
+            identifiers=[("UPI", "cjpfund@okaxis")],
+        )
+
+
+async def _archive_cluster(db_pool: asyncpg.Pool, cluster_id: str) -> None:
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE narrative_clusters SET archived_at = NOW() WHERE id = $1", cluster_id
+        )
+
+
+class TestNaming:
+    async def test_a_newly_bound_situation_is_named_and_frozen(
+        self, db_pool, client, youth_grievance, model
+    ):
+        model.answer("Campus reading circles harden into a dated public call")
+
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (situation,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert situation["name"] == "Campus reading circles harden into a dated public call"
+        assert situation["named_at"] is not None
+        assert situation["former_names"] == []
+
+    async def test_the_name_is_chosen_over_the_full_membership(
+        self, db_pool, youth_grievance, model
+    ):
+        """One call, and every member cluster's content is in front of it."""
+        model.answer("Campus reading circles harden into a dated public call")
+
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (prompt,) = model.prompts
+        for label in (
+            "Youth Grievance: cjp",
+            "Student Grievance Movement Expansion",
+            "Protests against education policy reforms",
+        ):
+            assert f"{label} item" in prompt
+
+    async def test_the_name_survives_a_second_binding_pass_unchanged(
+        self, db_pool, client, youth_grievance, model
+    ):
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+        (first,) = (await _list(client, youth_grievance["topic_id"])).json()
+
+        model.answer("A different name the model would give today")
+        queue = await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (second,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert second["name"] == first["name"]
+        assert second["named_at"] == first["named_at"]
+        assert second["former_names"] == []
+        assert queue.named("name_situation_job") == []
+        assert len(model.prompts) == 1
+
+    async def test_turnover_below_the_fraction_keeps_the_name(
+        self, db_pool, client, youth_grievance, model, sources
+    ):
+        """One cluster joining three is a turnover of 1/4, under the 0.5 default."""
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+
+        await _add_bound_cluster(db_pool, topic_id, "Fourth cluster", sources[0:2])
+        await _bind_and_name(db_pool, topic_id)
+
+        (situation,) = (await _list(client, topic_id)).json()
+        assert situation["cluster_count"] == 4
+        assert situation["name"] == "Campus reading circles harden into a dated public call"
+        assert len(model.prompts) == 1
+
+    async def test_turnover_past_the_fraction_renames_and_keeps_the_old_name(
+        self, db_pool, client, youth_grievance, model, sources
+    ):
+        """Two of three named clusters fall away and two new ones join.
+
+        One cluster of five is shared, a turnover of 0.8.
+        """
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+        (named,) = (await _list(client, topic_id)).json()
+
+        await _archive_cluster(
+            db_pool, await _cluster_by_label(db_pool, topic_id, "Youth Grievance: cjp")
+        )
+        await _archive_cluster(
+            db_pool,
+            await _cluster_by_label(db_pool, topic_id, "Protests against education policy reforms"),
+        )
+        await _add_bound_cluster(db_pool, topic_id, "Hostel fee strike", sources[0:2])
+        await _add_bound_cluster(db_pool, topic_id, "Exam boycott pledges", sources[2:4])
+        model.answer("Hostel fee strike and exam boycott")
+        await _bind_and_name(db_pool, topic_id)
+
+        (renamed,) = (await _list(client, topic_id)).json()
+        assert renamed["id"] == named["id"]
+        assert renamed["name"] == "Hostel fee strike and exam boycott"
+        assert renamed["named_at"] > named["named_at"]
+        assert len(renamed["former_names"]) == 1
+        former = renamed["former_names"][0]
+        assert former["name"] == "Campus reading circles harden into a dated public call"
+        assert former["named_at"] == named["named_at"]
+        assert former["superseded_at"] == renamed["named_at"]
+
+    async def test_the_turnover_fraction_comes_from_settings(
+        self, db_pool, client, youth_grievance, model, sources, monkeypatch
+    ):
+        """At 0.2, the single joining cluster that 0.5 tolerates renames."""
+        from anveshak.analyst.settings import settings
+
+        monkeypatch.setattr(settings, "situation_rename_turnover_fraction", 0.2)
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+
+        await _add_bound_cluster(db_pool, topic_id, "Fourth cluster", sources[0:2])
+        model.answer("Campus protest network widens")
+        await _bind_and_name(db_pool, topic_id)
+
+        (situation,) = (await _list(client, topic_id)).json()
+        assert situation["name"] == "Campus protest network widens"
+        assert [f["name"] for f in situation["former_names"]] == [
+            "Campus reading circles harden into a dated public call"
+        ]
+
+    async def test_former_names_are_listed_most_recent_first(
+        self, db_pool, client, youth_grievance, model, sources, monkeypatch
+    ):
+        from anveshak.analyst.settings import settings
+
+        monkeypatch.setattr(settings, "situation_rename_turnover_fraction", 0.2)
+        topic_id = youth_grievance["topic_id"]
+        model.answer("First name")
+        await _bind_and_name(db_pool, topic_id)
+        await _add_bound_cluster(db_pool, topic_id, "Fourth cluster", sources[0:2])
+        model.answer("Second name")
+        await _bind_and_name(db_pool, topic_id)
+        await _add_bound_cluster(db_pool, topic_id, "Fifth cluster", sources[2:4])
+        await _add_bound_cluster(db_pool, topic_id, "Sixth cluster", sources[4:6])
+        model.answer("Third name")
+        await _bind_and_name(db_pool, topic_id)
+
+        (situation,) = (await _list(client, topic_id)).json()
+        assert situation["name"] == "Third name"
+        assert [f["name"] for f in situation["former_names"]] == ["Second name", "First name"]
+
+    async def test_an_analyst_can_ask_for_a_new_name(self, db_pool, client, youth_grievance, model):
+        """Analyst action renames without any turnover, through the worker."""
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+        (situation,) = (await _list(client, topic_id)).json()
+
+        queue = RecordingQueue()
+        app.state.arq_pool = queue
+        try:
+            response = await client.post(
+                f"/api/v1/topics/{topic_id}/situations/{situation['id']}/rename",
+                headers=_auth(TEST_ORG_ID),
+            )
+        finally:
+            del app.state.arq_pool
+
+        assert response.status_code == 202
+        assert len(model.prompts) == 1, "the route must not call the model itself"
+        model.answer("Student union demands named date")
+        await queue.drain(db_pool)
+
+        (renamed,) = (await _list(client, topic_id)).json()
+        assert renamed["name"] == "Student union demands named date"
+        assert [f["name"] for f in renamed["former_names"]] == [
+            "Campus reading circles harden into a dated public call"
+        ]
+
+    async def test_another_organisation_cannot_ask_for_a_new_name(
+        self, db_pool, client, youth_grievance, model, other_org
+    ):
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+        (situation,) = (await _list(client, topic_id)).json()
+
+        queue = RecordingQueue()
+        app.state.arq_pool = queue
+        try:
+            response = await client.post(
+                f"/api/v1/topics/{topic_id}/situations/{situation['id']}/rename",
+                headers=_auth(other_org),
+            )
+        finally:
+            del app.state.arq_pool
+
+        assert response.status_code == 404
+        assert queue.jobs == []
+
+    async def test_a_situation_from_another_topic_cannot_be_renamed_through_this_one(
+        self, db_pool, client, youth_grievance, model, make_topic
+    ):
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+        (situation,) = (await _list(client, topic_id)).json()
+        elsewhere = await make_topic(name="Integration Test Topic situation elsewhere")
+
+        queue = RecordingQueue()
+        app.state.arq_pool = queue
+        try:
+            response = await client.post(
+                f"/api/v1/topics/{elsewhere}/situations/{situation['id']}/rename",
+                headers=_auth(TEST_ORG_ID),
+            )
+        finally:
+            del app.state.arq_pool
+
+        assert response.status_code == 404
+        assert queue.jobs == []
+
+    async def test_the_named_response_is_written_for_the_frontend_test(
+        self, db_pool, client, youth_grievance, model, sources, monkeypatch
+    ):
+        """A named Situation with a former name, as the route really returns it."""
+        from anveshak.analyst.settings import settings
+
+        monkeypatch.setattr(settings, "situation_rename_turnover_fraction", 0.2)
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles converge on a shared fund")
+        await _bind_and_name(db_pool, topic_id)
+        await _add_bound_cluster(db_pool, topic_id, "Fourth cluster", sources[0:2])
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+        situations = (await _list(client, topic_id)).json()
+
+        for i, situation in enumerate(situations, start=1):
+            situation["id"] = f"situation-{i}"
+            situation["topic_id"] = "topic-youth-grievance"
+            situation["labels"]["topic_id"] = "topic-youth-grievance"
+            situation["created_at"] = "2026-07-30T09:00:00Z"
+            situation["named_at"] = "2026-08-02T09:00:00Z"
+            for former in situation["former_names"]:
+                former["named_at"] = "2026-07-30T09:00:00Z"
+                former["superseded_at"] = "2026-08-02T09:00:00Z"
+            for j, narrative in enumerate(situation["narratives"], start=1):
+                narrative["id"] = f"narrative-{i}-{j}"
+
+        NAMED_FRONTEND_FIXTURE.write_text(json.dumps(situations, indent=2, sort_keys=True) + "\n")
+
+
+class TestNamingFailure:
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "I think this story is about students.",
+            json.dumps({"title": "Wrong key"}),
+            json.dumps({"name": ""}),
+            json.dumps({"name": "x" * 400}),
+            json.dumps({"name": "Line one\nline two"}),
+        ],
+        ids=["prose", "wrong-key", "empty", "too-long", "multi-line"],
+    )
+    async def test_an_invalid_response_leaves_the_situation_unnamed_and_warns(
+        self, db_pool, client, youth_grievance, model, naming_logs, reply
+    ):
+        model.replies.append(reply)
+
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (situation,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert situation["name"] is None
+        assert situation["named_at"] is None
+        warnings = [e for e in naming_logs if e["log_level"] == "warning"]
+        assert [e["event"] for e in warnings] == ["situations.name.invalid_response"]
+        assert warnings[0]["situation_id"] == situation["id"]
+
+    async def test_a_failed_call_leaves_the_situation_unnamed_and_warns(
+        self, db_pool, client, youth_grievance, model, naming_logs
+    ):
+        model.replies.append(httpx.ConnectError("ollama unreachable"))
+
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (situation,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert situation["name"] is None
+        warnings = [e for e in naming_logs if e["log_level"] == "warning"]
+        assert [e["event"] for e in warnings] == ["situations.name.call_failed"]
+        assert warnings[0]["situation_id"] == situation["id"]
+
+    async def test_a_refused_cloud_provider_leaves_the_situation_unnamed_and_warns(
+        self, db_pool, client, youth_grievance, model, naming_logs
+    ):
+        from anveshak.llm import CloudProviderRefusedError
+
+        model.replies.append(CloudProviderRefusedError("cloud refused in production"))
+
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (situation,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert situation["name"] is None
+        assert [e["event"] for e in naming_logs if e["log_level"] == "warning"] == [
+            "situations.name.call_failed"
+        ]
+
+    async def test_an_unnamed_situation_is_tried_again_on_the_next_pass(
+        self, db_pool, client, youth_grievance, model
+    ):
+        model.replies.append("not json")
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, youth_grievance["topic_id"])
+
+        (situation,) = (await _list(client, youth_grievance["topic_id"])).json()
+        assert situation["name"] == "Campus reading circles harden into a dated public call"
+        assert situation["former_names"] == []
+
+    async def test_a_failed_rename_keeps_the_current_name(
+        self, db_pool, client, youth_grievance, model, sources, monkeypatch
+    ):
+        from anveshak.analyst.settings import settings
+
+        monkeypatch.setattr(settings, "situation_rename_turnover_fraction", 0.2)
+        topic_id = youth_grievance["topic_id"]
+        model.answer("Campus reading circles harden into a dated public call")
+        await _bind_and_name(db_pool, topic_id)
+
+        await _add_bound_cluster(db_pool, topic_id, "Fourth cluster", sources[0:2])
+        model.replies.append("not json")
+        await _bind_and_name(db_pool, topic_id)
+
+        (situation,) = (await _list(client, topic_id)).json()
+        assert situation["name"] == "Campus reading circles harden into a dated public call"
+        assert situation["former_names"] == []

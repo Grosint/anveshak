@@ -106,6 +106,7 @@ from anveshak.analyst.signal_engine import (  # noqa: E402
     check_signals,
     check_template_signals,
 )
+from anveshak.analyst.situation_naming import enqueue_due_namings  # noqa: E402
 from anveshak.analyst.situations import bind_situations  # noqa: E402
 from anveshak.clock import ClockSettings, describe_clock  # noqa: E402
 from anveshak.models.report import ReportType  # noqa: E402
@@ -726,6 +727,16 @@ async def run_detection(
         # Situation Binding, inline for the same reason: a stage's Situations
         # must exist before the next stage's clustering moves membership on.
         await bind_situations(pool, topic_id, reference_time=reference_time)
+        # Naming is an LLM call, so it goes to the worker like labelling does.
+        # The job re-checks whether a name is due, so a later stage's pass
+        # cannot rename a Situation that an earlier stage's job already named.
+        try:
+            await enqueue_due_namings(
+                pool, arq_pool, topic_id, reference_time=reference_time.isoformat()
+            )
+        except Exception as exc:
+            # Naming is enrichment: an unnamed Situation still binds and lists.
+            log.warning("replay.situation_naming_enqueue_failed", topic_id=topic_id, error=str(exc))
 
     signals = 0
     for detector in (

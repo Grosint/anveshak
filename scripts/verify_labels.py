@@ -85,6 +85,11 @@ EXEMPT_MODELS: dict[str, str] = {
         "Nested value object, only ever a list on SituationSummary.narratives, "
         "never persisted or transmitted on its own, so it inherits SituationSummary's labels."
     ),
+    "anveshak.models.situation.SituationFormerName": (
+        "Nested value object, only ever a list on Situation.name_history and "
+        "SituationSummary.former_names, never persisted or transmitted on its own, "
+        "so it inherits its parent's labels."
+    ),
 }
 
 

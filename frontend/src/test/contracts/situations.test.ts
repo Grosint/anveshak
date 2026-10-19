@@ -1,5 +1,5 @@
 /**
- * Situation list contract - issue #60.
+ * Situation list contract - issues #60, #62.
  *
  * Seam 10: Backend Pydantic → Frontend TypeScript interface.
  *
@@ -11,6 +11,7 @@
 import { describe, it, expectTypeOf } from 'vitest'
 import type { SituationSummary } from '../../api/situations'
 import situationsFixture from '../fixtures/situations.json'
+import namedFixture from '../fixtures/situations_named.json'
 
 describe('SituationSummary contract', () => {
   it('has exactly the fields the API returns', () => {
@@ -19,6 +20,7 @@ describe('SituationSummary contract', () => {
       topic_id: string
       name: string | null
       named_at: string | null
+      former_names: { name: string; named_at: string; superseded_at: string }[]
       cluster_count: number
       independent_source_count: number
       created_at: string
@@ -29,5 +31,7 @@ describe('SituationSummary contract', () => {
   it('accepts the response the server actually produced', () => {
     const fromServer: SituationSummary[] = situationsFixture
     expectTypeOf(fromServer).toEqualTypeOf<SituationSummary[]>()
+    const named: SituationSummary[] = namedFixture
+    expectTypeOf(named).toEqualTypeOf<SituationSummary[]>()
   })
 })

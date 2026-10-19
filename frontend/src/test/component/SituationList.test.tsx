@@ -1,23 +1,28 @@
 /**
- * Situation list - issue #60.
+ * Situation list - issues #60, #62.
  *
- * Rendered against the list route's real response: the fixture is written by
- * tests/integration/test_situation_binding_pipeline.py after it binds the
- * Youth Grievance clusters, so this test cannot stay green against a payload
- * the server no longer produces.
+ * Rendered against the list route's real response: both fixtures are written
+ * by tests/integration/test_situation_binding_pipeline.py, one after it binds
+ * the Youth Grievance clusters and one after it names and renames them, so
+ * this test cannot stay green against a payload the server no longer produces.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SituationList } from '../../components/intelligence/SituationList'
 import situationsFixture from '../fixtures/situations.json'
+import namedFixture from '../fixtures/situations_named.json'
 
 const mockList = vi.fn()
+const mockRename = vi.fn()
 vi.mock('../../api/situations', async () => {
   const actual = await vi.importActual<typeof import('../../api/situations')>('../../api/situations')
   return {
     ...actual,
-    situationsApi: { list: (...args: unknown[]) => mockList(...args) },
+    situationsApi: {
+      list: (...args: unknown[]) => mockList(...args),
+      rename: (...args: unknown[]) => mockRename(...args),
+    },
   }
 })
 
@@ -33,6 +38,7 @@ function renderList(topicId = 'topic-youth-grievance', onSelectNarrative?: (n: u
 describe('SituationList', () => {
   beforeEach(() => {
     mockList.mockReset()
+    mockRename.mockReset()
   })
 
   it('asks for the Situations of its own Topic', async () => {
@@ -82,13 +88,68 @@ describe('SituationList', () => {
   })
 
   it('shows a name once one has been chosen', async () => {
-    mockList.mockResolvedValue([
-      { ...situationsFixture[0], name: 'Campus reading circles', named_at: '2026-07-30T09:00:00Z' },
-    ])
+    mockList.mockResolvedValue(namedFixture)
     renderList()
 
-    expect(await screen.findByText('Campus reading circles')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Campus reading circles harden into a dated public call',
+      }),
+    ).toBeInTheDocument()
     expect(screen.queryByText('Unnamed Situation')).not.toBeInTheDocument()
+  })
+
+  it('shows what a Situation used to be called', async () => {
+    mockList.mockResolvedValue(namedFixture)
+    renderList()
+
+    const former = await screen.findByRole('list', { name: 'Former names' })
+    expect(within(former).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Campus reading circles converge on a shared fund',
+    ])
+  })
+
+  it('shows no former names for a Situation that has only had one', async () => {
+    mockList.mockResolvedValue([{ ...namedFixture[0], former_names: [] }])
+    renderList()
+
+    await screen.findByRole('heading', {
+      name: 'Campus reading circles harden into a dated public call',
+    })
+    expect(screen.queryByRole('list', { name: 'Former names' })).not.toBeInTheDocument()
+  })
+
+  it('asks the worker for a new name and says the request is queued', async () => {
+    mockList.mockResolvedValue(namedFixture)
+    mockRename.mockResolvedValue(undefined)
+    renderList()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+
+    expect(await screen.findByText(/New name requested/)).toBeInTheDocument()
+    expect(mockRename).toHaveBeenCalledWith('topic-youth-grievance', 'situation-1')
+    expect(screen.getByText('Campus reading circles harden into a dated public call')).toBeInTheDocument()
+  })
+
+  it('offers to name an unnamed Situation now', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    mockRename.mockResolvedValue(undefined)
+    renderList()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Name now' }))
+
+    expect(await screen.findByText(/New name requested/)).toBeInTheDocument()
+    expect(mockRename).toHaveBeenCalledWith('topic-youth-grievance', 'situation-1')
+  })
+
+  it('says so when a new name cannot be requested', async () => {
+    mockList.mockResolvedValue(namedFixture)
+    mockRename.mockRejectedValue(new Error('403'))
+    renderList()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+
+    expect(await screen.findByText(/Could not request a new name/)).toBeInTheDocument()
   })
 
   it('renders an explicit empty state for a Topic with no Situations', async () => {

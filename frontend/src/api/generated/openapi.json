@@ -583,6 +583,32 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "SituationFormerName": {
+        "description": "A name a Situation carried before it was named again (#62).\n\nKept so an analyst can reconcile notes written under an older name.\nExists only inside Situation.name_history and SituationSummary, and\ninherits their labels.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "named_at": {
+            "format": "date-time",
+            "title": "Named At",
+            "type": "string"
+          },
+          "superseded_at": {
+            "format": "date-time",
+            "title": "Superseded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "named_at",
+          "superseded_at"
+        ],
+        "title": "SituationFormerName",
+        "type": "object"
+      },
       "SituationNarrative": {
         "description": "A Narrative Cluster bound into a Situation, as the list shows it.\n\nDrill-down detail, not identity: the label is the cluster's current one\nand changes every clustering pass, which is why it is never a Situation's\nname. Exists only inside SituationSummary and inherits its labels.",
         "properties": {
@@ -603,7 +629,7 @@
         "type": "object"
       },
       "SituationSummary": {
-        "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once.",
+        "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once. former_names lists the names the Situation carried\nbefore its current one, most recent first.",
         "properties": {
           "cluster_count": {
             "title": "Cluster Count",
@@ -613,6 +639,13 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "former_names": {
+            "items": {
+              "$ref": "#/components/schemas/SituationFormerName"
+            },
+            "title": "Former Names",
+            "type": "array"
           },
           "id": {
             "title": "Id",
@@ -665,6 +698,7 @@
           "topic_id",
           "name",
           "named_at",
+          "former_names",
           "cluster_count",
           "independent_source_count",
           "created_at",
@@ -7277,7 +7311,7 @@
     },
     "/api/v1/topics/{topic_id}/situations": {
       "get": {
-        "description": "A Topic's live Situations, broadest first.\n\nUnnamed Situations come back with name null. The list never borrows a\ncluster label in its place, because cluster labels change every pass.",
+        "description": "A Topic's live Situations, broadest first.\n\nUnnamed Situations come back with name null. The list never borrows a\ncluster label in its place, because cluster labels change every pass.\nformer_names lists what a Situation used to be called, latest first.",
         "operationId": "list_situations_api_v1_topics__topic_id__situations_get",
         "parameters": [
           {
@@ -7322,6 +7356,61 @@
           }
         ],
         "summary": "List Situations",
+        "tags": [
+          "situations"
+        ]
+      }
+    },
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/rename": {
+      "post": {
+        "description": "Ask the worker to name a Situation again over its current membership.\n\nAnswers 202 once the job is queued. The current name moves into the\nSituation's former names when the new one is stored, and stays in place\nif the model call fails.",
+        "operationId": "rename_situation_api_v1_topics__topic_id__situations__situation_id__rename_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic_id",
+            "required": true,
+            "schema": {
+              "title": "Topic Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "situation_id",
+            "required": true,
+            "schema": {
+              "title": "Situation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename Situation",
         "tags": [
           "situations"
         ]

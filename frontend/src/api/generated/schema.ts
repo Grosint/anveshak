@@ -1957,10 +1957,35 @@ export interface paths {
          *
          *     Unnamed Situations come back with name null. The list never borrows a
          *     cluster label in its place, because cluster labels change every pass.
+         *     former_names lists what a Situation used to be called, latest first.
          */
         get: operations["list_situations_api_v1_topics__topic_id__situations_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/rename": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rename Situation
+         * @description Ask the worker to name a Situation again over its current membership.
+         *
+         *     Answers 202 once the job is queued. The current name moves into the
+         *     Situation's former names when the new one is stored, and stays in place
+         *     if the model call fails.
+         */
+        post: operations["rename_situation_api_v1_topics__topic_id__situations__situation_id__rename_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3021,6 +3046,28 @@ export interface components {
             username: string;
         };
         /**
+         * SituationFormerName
+         * @description A name a Situation carried before it was named again (#62).
+         *
+         *     Kept so an analyst can reconcile notes written under an older name.
+         *     Exists only inside Situation.name_history and SituationSummary, and
+         *     inherits their labels.
+         */
+        SituationFormerName: {
+            /** Name */
+            name: string;
+            /**
+             * Named At
+             * Format: date-time
+             */
+            named_at: string;
+            /**
+             * Superseded At
+             * Format: date-time
+             */
+            superseded_at: string;
+        };
+        /**
          * SituationNarrative
          * @description A Narrative Cluster bound into a Situation, as the list shows it.
          *
@@ -3040,7 +3087,8 @@ export interface components {
          *
          *     independent_source_count is distinct sources across the union of member
          *     clusters, counted rather than summed, so a source reporting in two member
-         *     clusters counts once.
+         *     clusters counts once. former_names lists the names the Situation carried
+         *     before its current one, most recent first.
          */
         SituationSummary: {
             /** Cluster Count */
@@ -3050,6 +3098,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Former Names */
+            former_names: components["schemas"]["SituationFormerName"][];
             /** Id */
             id: string;
             /** Independent Source Count */
@@ -6663,6 +6713,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SituationSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_situation_api_v1_topics__topic_id__situations__situation_id__rename_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic_id: string;
+                situation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

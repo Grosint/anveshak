@@ -1,4 +1,4 @@
-"""Situation queries - issue #60. See ADR 0008.
+"""Situation queries - issues #60, #62. See ADR 0008.
 
 Every figure here is computed from the member clusters on read, never stored,
 so a Situation can never disagree with the rows beneath it.
@@ -58,6 +58,7 @@ SQL_LIST_SITUATIONS = """
            s.topic_id,
            s.name,
            s.named_at,
+           s.name_history::text AS name_history,
            s.created_at,
            s.labels,
            COUNT(DISTINCT m.cluster_id) AS cluster_count,
@@ -87,3 +88,27 @@ async def list_situations(
     """A Topic's live Situations, broadest first."""
     rows = await conn.fetch(SQL_LIST_SITUATIONS, topic_id, org_id)
     return [dict(r) for r in rows]
+
+
+# A Situation is reached by its own UUID here, so the Topic and organisation
+# are both checked on the row, not only on the route.
+SQL_GET_LIVE_SITUATION = """
+    SELECT s.id
+    FROM situations s
+    JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
+    WHERE s.id = $1
+      AND s.topic_id = $2
+      AND s.org_id = $3
+      AND s.archived_at IS NULL
+"""
+
+
+async def live_situation_exists(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> bool:
+    """Whether the Situation is live, in this Topic, and in this organisation."""
+    return await conn.fetchval(SQL_GET_LIVE_SITUATION, situation_id, topic_id, org_id) is not None
