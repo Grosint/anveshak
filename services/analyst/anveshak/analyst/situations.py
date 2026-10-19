@@ -1,4 +1,4 @@
-"""Situation Binding - join a Topic's Narrative Clusters into Situations (#60).
+"""Situation Binding - join a Topic's Narrative Clusters into Situations (#60, #61).
 
 A Situation is one developing story inside a Topic. Clusters telling one story
 in different registers sit too far apart for any similarity threshold to join,
@@ -14,10 +14,22 @@ Identity is stored and content is derived. This module writes only the
 Situation row and its membership; every figure an analyst reads is computed
 by the API at request time.
 
-Scope of this pass: a Situation that already holds a cluster keeps it, and a
-cluster already filed under one Situation is never moved to another. Clusters
-leaving their Situation, archival of an emptied Situation, and the decline log
-arrive with #61.
+Membership is recomputed every pass (#61). A Situation keeps the largest part
+of its clusters that still bind together, and its id with them. A cluster no
+longer bound to that part leaves, and is filed like an unfiled one: into the
+Situation leading the group it now binds into, or into a new Situation when no
+Situation leads that group. A Situation whose clusters have all been archived
+is archived rather than deleted, so its id still resolves for anything that
+references it, and its membership rows stay as the record of what it held.
+
+Splitting and merging whole Situations, with what that means for a name, is
+deliberately not designed yet (ADR 0008). So two Situations whose clusters
+come to bind each other stay two, and a departing cluster only ever joins a
+Situation or starts one; it never carries a Situation's identity with it.
+
+A candidate pair, two clusters sharing an identifier, that scores below the
+threshold and ends up in different Situations is logged at INFO with its
+score, so an unexpected split can be traced to the identifiers behind it.
 """
 
 from __future__ import annotations
@@ -66,10 +78,13 @@ SQL_CLUSTER_IDENTIFIERS = """
       AND COALESCE(ci.content_quality, 'good') != 'low_quality'
 """
 
+# An archived cluster stays filed as the record of what its Situation held,
+# but takes no part in deciding where anything goes.
 SQL_ACTIVE_MEMBERSHIP = """
     SELECT sc.situation_id, sc.cluster_id
     FROM situation_clusters sc
     JOIN situations s ON s.id = sc.situation_id
+    JOIN narrative_clusters nc ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
     WHERE s.topic_id = $1 AND s.archived_at IS NULL
     ORDER BY s.created_at, s.id
 """
@@ -85,15 +100,36 @@ SQL_INSERT_SITUATION = """
     VALUES ($1, $2, $3, $4, $4, $5::jsonb)
 """
 
-# Callers pass only clusters unfiled or already filed here. The WHERE is the
-# backstop: a cluster filed under another Situation is never moved by this
-# statement, because moving it is #61's decision, not this one's.
+# A cluster belongs to one Situation, so filing it here moves it from any
+# other. bound_at is when it joined this Situation, so it changes only on a
+# move, while the score is refreshed every pass.
 SQL_UPSERT_MEMBER = """
     INSERT INTO situation_clusters (situation_id, cluster_id, binding_score, bound_at)
     VALUES ($1, $2, $3, $4)
     ON CONFLICT (cluster_id) DO UPDATE
-        SET binding_score = EXCLUDED.binding_score
-        WHERE situation_clusters.situation_id = EXCLUDED.situation_id
+        SET situation_id = EXCLUDED.situation_id,
+            binding_score = EXCLUDED.binding_score,
+            bound_at = CASE
+                WHEN situation_clusters.situation_id = EXCLUDED.situation_id
+                THEN situation_clusters.bound_at
+                ELSE EXCLUDED.bound_at
+            END
+"""
+
+# archived_at is set once, so it records when the story fell away.
+SQL_ARCHIVE_EMPTIED = """
+    UPDATE situations s
+    SET archived_at = $2, updated_at = $2
+    WHERE s.topic_id = $1
+      AND s.archived_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM situation_clusters sc
+          JOIN narrative_clusters nc
+            ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
+          WHERE sc.situation_id = s.id
+      )
+    RETURNING s.id
 """
 
 SQL_TOUCH_SITUATION = """
@@ -106,6 +142,15 @@ SQL_TOUCH_SITUATION = """
 # ---------------------------------------------------------------------------
 
 Identifier = tuple[str, str]  # (entity_type, entity_text)
+ClusterPair = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class PairScore:
+    """What two clusters share, and what it is worth."""
+
+    score: float
+    shared_types: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -123,7 +168,7 @@ class BoundGroup:
 def score_pairs(
     identifiers: Mapping[str, set[Identifier]],
     weights: Mapping[str, float],
-) -> dict[tuple[str, str], float]:
+) -> dict[ClusterPair, PairScore]:
     """Score every cluster pair that shares at least one identifier.
 
     Each shared identifier type contributes its weight once, however many
@@ -134,21 +179,24 @@ def score_pairs(
         for identifier in identifiers[cluster_id]:
             holders[identifier].append(cluster_id)
 
-    shared_types: dict[tuple[str, str], set[str]] = defaultdict(set)
+    shared_types: dict[ClusterPair, set[str]] = defaultdict(set)
     for (entity_type, _), cluster_ids in holders.items():
         for i, a in enumerate(cluster_ids):
             for b in cluster_ids[i + 1 :]:
                 shared_types[(a, b)].add(entity_type)
 
     return {
-        pair: sum(weights.get(entity_type, 0.0) for entity_type in types)
+        pair: PairScore(
+            score=sum(weights.get(entity_type, 0.0) for entity_type in types),
+            shared_types=tuple(sorted(types)),
+        )
         for pair, types in shared_types.items()
     }
 
 
 def group_clusters(
     cluster_ids: list[str],
-    pair_scores: Mapping[tuple[str, str], float],
+    pair_scores: Mapping[ClusterPair, PairScore],
     threshold: float,
 ) -> list[BoundGroup]:
     """Join clusters into groups over every pair scoring at the threshold.
@@ -165,7 +213,8 @@ def group_clusters(
         return x
 
     best: dict[str, float] = {}
-    for (a, b), score in pair_scores.items():
+    for (a, b), pair_score in pair_scores.items():
+        score = pair_score.score
         if score < threshold or a not in parent or b not in parent:
             continue
         parent[find(a)] = find(b)
@@ -185,33 +234,83 @@ def group_clusters(
     ]
 
 
+def declined_pairs(
+    pair_scores: Mapping[ClusterPair, PairScore],
+    groups: list[BoundGroup],
+    threshold: float,
+) -> list[tuple[ClusterPair, PairScore]]:
+    """Candidate pairs below the threshold that end up in different groups.
+
+    A pair below the threshold whose clusters join through a third is not a
+    split, so it is not reported. Sorted, so the log reads the same each pass.
+    """
+    group_of = {c: i for i, group in enumerate(groups) for c in group.cluster_ids}
+    return sorted(
+        (pair, pair_score)
+        for pair, pair_score in pair_scores.items()
+        if pair_score.score < threshold
+        and pair[0] in group_of
+        and pair[1] in group_of
+        and group_of[pair[0]] != group_of[pair[1]]
+    )
+
+
+@dataclass(frozen=True)
+class Filing:
+    """Clusters to file under one Situation. situation_id None means new."""
+
+    situation_id: str | None
+    cluster_ids: tuple[str, ...]
+
+
 def assign_situations(
     groups: list[BoundGroup],
     membership: Mapping[str, str],
-) -> list[tuple[str | None, BoundGroup]]:
-    """Pair each group with the existing Situation it continues, if any.
+) -> list[Filing]:
+    """Decide which Situation each cluster is filed under this pass.
 
-    A group continues the Situation holding most of its clusters. Each
-    Situation is continued by one group at most, so a group whose Situation
-    another group already claimed starts a new one. None means new.
+    Each Situation keeps the largest part of its clusters that fall in one
+    group; a tie goes to the earlier group. Its other clusters leave and are
+    filed with the unfiled ones: into the Situation keeping the largest part
+    of their group, or into a new Situation when no Situation keeps a part
+    there. Situations keeping parts of the same group stay separate, because
+    merging whole Situations is not designed (ADR 0008).
+
+    The same input always produces the same output.
     """
-    claimed: set[str] = set()
-    assigned: list[tuple[str | None, BoundGroup]] = []
-    for group in groups:
-        overlap: dict[str, int] = defaultdict(int)
+    parts: dict[str, dict[int, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for g, group in enumerate(groups):
         for cluster_id in group.cluster_ids:
             situation_id = membership.get(cluster_id)
-            if situation_id is not None and situation_id not in claimed:
-                overlap[situation_id] += 1
-        if overlap:
-            # max() keeps the first of equals, and overlap is filled in group
-            # order, so ties resolve the same way every pass.
-            chosen = max(overlap, key=lambda s: overlap[s])
-            claimed.add(chosen)
-            assigned.append((chosen, group))
-        else:
-            assigned.append((None, group))
-    return assigned
+            if situation_id is not None:
+                parts[situation_id][g].append(cluster_id)
+
+    kept: dict[int, list[tuple[str, list[str]]]] = defaultdict(list)
+    staying: set[str] = set()
+    for situation_id, by_group in parts.items():
+        g = max(by_group, key=lambda i: (len(by_group[i]), -i))
+        kept[g].append((situation_id, by_group[g]))
+        staying.update(by_group[g])
+
+    filings: list[Filing] = []
+    for g, group in enumerate(groups):
+        joining = [c for c in group.cluster_ids if c not in staying]
+        # Largest kept part first, then the one whose first cluster comes
+        # first in the group, so the lead is stable across passes.
+        held = sorted(kept[g], key=lambda k: (-len(k[1]), group.cluster_ids.index(k[1][0])))
+        if not held:
+            if joining:
+                filings.append(Filing(situation_id=None, cluster_ids=tuple(joining)))
+            continue
+        for i, (situation_id, members) in enumerate(held):
+            filed = set(members) | (set(joining) if i == 0 else set())
+            filings.append(
+                Filing(
+                    situation_id=situation_id,
+                    cluster_ids=tuple(c for c in group.cluster_ids if c in filed),
+                )
+            )
+    return filings
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +356,13 @@ async def bind_situations(
 
             cluster_ids = [r["id"] for r in await conn.fetch(SQL_ACTIVE_CLUSTERS, topic_id)]
             if not cluster_ids:
-                log.info("situations.bind.skipped", topic_id=topic_id, reason="no active clusters")
-                return []
+                # Not a skip: a Situation whose clusters have all since been
+                # archived must still be archived by this pass.
+                log.info(
+                    "situations.bind.no_active_clusters",
+                    topic_id=topic_id,
+                    reason="every cluster archived or none yet",
+                )
 
             identifiers: dict[str, set[Identifier]] = defaultdict(set)
             for row in await conn.fetch(SQL_CLUSTER_IDENTIFIERS, topic_id, list(weights)):
@@ -269,20 +373,27 @@ async def bind_situations(
                 for r in await conn.fetch(SQL_ACTIVE_MEMBERSHIP, topic_id)
             }
 
-            groups = group_clusters(cluster_ids, score_pairs(identifiers, weights), threshold)
+            pair_scores = score_pairs(identifiers, weights)
+            groups = group_clusters(cluster_ids, pair_scores, threshold)
+            for (a, b), pair_score in declined_pairs(pair_scores, groups, threshold):
+                log.info(
+                    "situations.bind.declined",
+                    topic_id=topic_id,
+                    cluster_a=a,
+                    cluster_b=b,
+                    score=pair_score.score,
+                    threshold=threshold,
+                    shared_types=list(pair_score.shared_types),
+                    reason="score below threshold",
+                )
             labels = _situation_labels(topic_id, topic["labels"])
 
+            scores = {c: score for group in groups for c, score in group.binding_scores.items()}
             situation_ids: list[str] = []
             created = 0
-            for situation_id, group in assign_situations(groups, membership):
-                # A cluster already filed under another Situation stays there,
-                # so a group made only of such clusters has nothing to write.
-                # Creating a Situation for it would leave one with no members.
-                filed_here = [
-                    c for c in group.cluster_ids if membership.get(c) in (None, situation_id)
-                ]
-                if not filed_here:
-                    continue
+            moved = 0
+            for filing in assign_situations(groups, membership):
+                situation_id = filing.situation_id
                 if situation_id is None:
                     situation = Situation(
                         org_id=topic["org_id"],
@@ -303,15 +414,36 @@ async def bind_situations(
                     created += 1
                 else:
                     await conn.execute(SQL_TOUCH_SITUATION, situation_id, now)
-                for cluster_id in filed_here:
+                for cluster_id in filing.cluster_ids:
+                    previous = membership.get(cluster_id)
+                    if previous is not None and previous != situation_id:
+                        moved += 1
+                        log.info(
+                            "situations.bind.cluster_left",
+                            topic_id=topic_id,
+                            cluster_id=cluster_id,
+                            left_situation_id=previous,
+                            joined_situation_id=situation_id,
+                            joined_binding_score=scores[cluster_id],
+                            threshold=threshold,
+                        )
                     await conn.execute(
                         SQL_UPSERT_MEMBER,
                         situation_id,
                         cluster_id,
-                        group.binding_scores[cluster_id],
+                        scores[cluster_id],
                         now,
                     )
                 situation_ids.append(situation_id)
+
+            archived = [r["id"] for r in await conn.fetch(SQL_ARCHIVE_EMPTIED, topic_id, now)]
+            for situation_id in archived:
+                log.info(
+                    "situations.bind.archived",
+                    topic_id=topic_id,
+                    situation_id=situation_id,
+                    reason="every member cluster archived",
+                )
 
     log.info(
         "situations.bind.done",
@@ -319,6 +451,8 @@ async def bind_situations(
         clusters=len(cluster_ids),
         situations=len(situation_ids),
         created=created,
+        moved=moved,
+        archived=len(archived),
         threshold=threshold,
     )
     return situation_ids

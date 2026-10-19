@@ -1,4 +1,4 @@
-"""Situation Binding, from seeded clusters to the list route - issue #60.
+"""Situation Binding, from seeded clusters to the list route - issues #60, #61.
 
 Seam 1 of the Situation spec: seed a real database with sources, dated
 content, Narrative Clusters and the identifiers extracted from their items;
@@ -24,11 +24,13 @@ import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Iterator
 
 import asyncpg
 import httpx
 import pytest
+import structlog
+import structlog.testing
 from anveshak.api.auth.jwt import create_access_token
 from anveshak.api.db.pool import get_db
 from anveshak.api.main import app
@@ -598,3 +600,281 @@ class TestListedFigures:
                 "UPDATE situations SET org_id = $2 WHERE topic_id = $1", topic_id, TEST_ORG_ID
             )
         assert listed == []
+
+
+# ---------------------------------------------------------------------------
+# Membership across passes - issue #61
+# ---------------------------------------------------------------------------
+
+
+async def _situation_of(db_pool: asyncpg.Pool, cluster_id: str) -> str | None:
+    async with db_pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT situation_id FROM situation_clusters WHERE cluster_id = $1", cluster_id
+        )
+
+
+async def _situation_row(db_pool: asyncpg.Pool, situation_id: str) -> asyncpg.Record | None:
+    async with db_pool.acquire() as conn:
+        return await conn.fetchrow(
+            "SELECT id, archived_at FROM situations WHERE id = $1", situation_id
+        )
+
+
+async def _cluster_by_label(db_pool: asyncpg.Pool, topic_id: str, label: str) -> str:
+    async with db_pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT id FROM narrative_clusters WHERE topic_id = $1 AND label = $2",
+            topic_id,
+            label,
+        )
+
+
+async def _drop_identifier(db_pool: asyncpg.Pool, cluster_id: str, entity_text: str) -> None:
+    """Re-extraction no longer finds the identifier in this cluster's items."""
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """
+            DELETE FROM extracted_entities ee
+            USING content_items ci
+            WHERE ee.content_item_id = ci.id
+              AND ci.narrative_cluster_id = $1
+              AND ee.entity_text = $2
+            """,
+            cluster_id,
+            entity_text,
+        )
+
+
+async def _add_identifier(
+    db_pool: asyncpg.Pool, cluster_id: str, entity_type: str, entity_text: str
+) -> None:
+    async with db_pool.acquire() as conn:
+        item_id = await conn.fetchval(
+            "SELECT id FROM content_items WHERE narrative_cluster_id = $1 ORDER BY id LIMIT 1",
+            cluster_id,
+        )
+        await conn.execute(
+            "INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, "
+            "labels) VALUES ($1, $2, $3, $4, $5::jsonb)",
+            str(uuid.uuid4()),
+            item_id,
+            entity_type,
+            entity_text,
+            LABELS_JSON,
+        )
+
+
+class TestMembershipIsRecomputedEachPass:
+    async def test_a_cluster_that_no_longer_meets_threshold_leaves_its_situation(
+        self, db_pool, client, youth_grievance
+    ):
+        """C was bound to B by a Telegram handle and a phone. Both are gone."""
+        topic_id = youth_grievance["topic_id"]
+        await _bind(db_pool, topic_id)
+        (situation,) = (await _list(client, topic_id)).json()
+        c = await _cluster_by_label(db_pool, topic_id, "Protests against education policy reforms")
+        await _drop_identifier(db_pool, c, "@cjp_official_updates")
+        await _drop_identifier(db_pool, c, "+919876543210")
+
+        await _bind(db_pool, topic_id)
+
+        assert await _members(db_pool, situation["id"]) == youth_grievance["clusters"] - {c}
+        assert await _situation_of(db_pool, c) not in (None, situation["id"])
+        listed = {s["id"]: s["cluster_count"] for s in (await _list(client, topic_id)).json()}
+        assert listed[situation["id"]] == 2
+        assert sorted(listed.values()) == [1, 2]
+
+    async def test_a_situation_that_keeps_members_keeps_its_id(
+        self, db_pool, client, youth_grievance
+    ):
+        topic_id = youth_grievance["topic_id"]
+        await _bind(db_pool, topic_id)
+        (before,) = (await _list(client, topic_id)).json()
+        a = await _cluster_by_label(db_pool, topic_id, "Youth Grievance: cjp")
+        await _drop_identifier(db_pool, a, "cjpfund@okaxis")
+
+        await _bind(db_pool, topic_id)
+
+        assert a not in await _members(db_pool, before["id"])
+        assert len(await _members(db_pool, before["id"])) == 2
+        assert before["id"] in {s["id"] for s in (await _list(client, topic_id)).json()}
+
+    async def test_a_situation_whose_membership_empties_is_archived_not_deleted(
+        self, db_pool, client, make_topic, sources
+    ):
+        topic_id = await make_topic(name="Integration Test Topic situation emptied")
+        async with db_pool.acquire() as conn:
+            clusters = [
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[("UPI", "emptied@okaxis")],
+                )
+                for label, chunk in (("first", sources[0:3]), ("second", sources[3:6]))
+            ]
+        await _bind(db_pool, topic_id)
+        (situation,) = (await _list(client, topic_id)).json()
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE narrative_clusters SET archived_at = NOW() WHERE id = ANY($1::text[])",
+                clusters,
+            )
+
+        await _bind(db_pool, topic_id)
+
+        row = await _situation_row(db_pool, situation["id"])
+        assert row is not None
+        assert row["archived_at"] is not None
+        # The rows stay as the record of what the archived story held.
+        assert await _members(db_pool, situation["id"]) == set(clusters)
+        assert (await _list(client, topic_id)).json() == []
+
+    async def test_two_situations_whose_clusters_come_to_bind_stay_two(
+        self, db_pool, client, make_topic, sources
+    ):
+        """Two one-cluster Situations whose clusters come to share a UPI ID.
+
+        Joining them would merge whole Situations and decide whose name wins,
+        which ADR 0008 leaves undesigned. Neither cluster's score fell, so
+        neither leaves, and both Situations keep their ids.
+        """
+        topic_id = await make_topic(name="Integration Test Topic situation joined")
+        async with db_pool.acquire() as conn:
+            first, second = [
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[],
+                )
+                for label, chunk in (("first", sources[0:3]), ("second", sources[3:6]))
+            ]
+        await _bind(db_pool, topic_id)
+        before = {await _situation_of(db_pool, first), await _situation_of(db_pool, second)}
+        for cluster_id in (first, second):
+            await _add_identifier(db_pool, cluster_id, "UPI", "joined@okaxis")
+
+        await _bind(db_pool, topic_id)
+
+        assert {s["id"] for s in (await _list(client, topic_id)).json()} == before
+
+    async def test_a_departing_cluster_joins_the_situation_it_now_binds_to(
+        self, db_pool, client, make_topic, sources
+    ):
+        """C leaves A's Situation and binds to D, which already has one."""
+        topic_id = await make_topic(name="Integration Test Topic situation rejoin")
+        async with db_pool.acquire() as conn:
+            a, c, d = [
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=ids,
+                )
+                for label, chunk, ids in (
+                    ("a", sources[0:3], [("UPI", "left@okaxis")]),
+                    ("c", sources[3:6], [("UPI", "left@okaxis")]),
+                    ("d", sources[6:9], []),
+                )
+            ]
+        await _bind(db_pool, topic_id)
+        original, other = await _situation_of(db_pool, a), await _situation_of(db_pool, d)
+        await _drop_identifier(db_pool, c, "left@okaxis")
+        await _add_identifier(db_pool, c, "PHONE_IN", "+919800000000")
+        await _add_identifier(db_pool, d, "PHONE_IN", "+919800000000")
+
+        await _bind(db_pool, topic_id)
+
+        assert await _members(db_pool, original) == {a}
+        assert await _members(db_pool, other) == {c, d}
+
+    async def test_an_archived_situation_stays_archived_on_later_passes(
+        self, db_pool, client, make_topic, sources
+    ):
+        """archived_at is set once, so the date a story fell away is kept."""
+        topic_id = await make_topic(name="Integration Test Topic situation rearchive")
+        async with db_pool.acquire() as conn:
+            cluster = await _make_cluster(
+                conn,
+                topic_id,
+                label="only",
+                source_ids=sources[0:3],
+                published_at=_MAY,
+                identifiers=[],
+            )
+        await _bind(db_pool, topic_id)
+        situation_id = await _situation_of(db_pool, cluster)
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE narrative_clusters SET archived_at = NOW() WHERE id = $1", cluster
+            )
+        await _bind(db_pool, topic_id)
+        first = (await _situation_row(db_pool, situation_id))["archived_at"]
+        assert first is not None
+
+        await _bind(db_pool, topic_id)
+
+        assert (await _situation_row(db_pool, situation_id))["archived_at"] == first
+
+
+@pytest.fixture
+def bind_logs(monkeypatch) -> Iterator[list[dict[str, Any]]]:
+    """Events the binding pass logs, whatever configured logging before.
+
+    configure_logging() caches each logger on first use, so once any earlier
+    test has logged through the module logger, capture_logs() alone no longer
+    sees it. A fresh logger bound inside the capture does.
+    """
+    from anveshak.analyst import situations
+
+    with structlog.testing.capture_logs() as logs:
+        monkeypatch.setattr(situations, "log", structlog.get_logger(situations.__name__))
+        yield logs
+
+
+class TestDeclineLog:
+    async def test_a_declined_pair_is_logged_with_its_score_against_threshold(
+        self, db_pool, make_topic, sources, bind_logs
+    ):
+        """A shared domain is a candidate pair that cannot bind on its own."""
+        topic_id = await make_topic(name="Integration Test Topic situation decline")
+        async with db_pool.acquire() as conn:
+            first, second = [
+                await _make_cluster(
+                    conn,
+                    topic_id,
+                    label=label,
+                    source_ids=chunk,
+                    published_at=_MAY,
+                    identifiers=[("URL_DOMAIN", "thehindu.com")],
+                )
+                for label, chunk in (("first", sources[0:3]), ("second", sources[3:6]))
+            ]
+
+        await _bind(db_pool, topic_id)
+
+        declined = [e for e in bind_logs if e["event"] == "situations.bind.declined"]
+        assert len(declined) == 1
+        entry = declined[0]
+        assert entry["log_level"] == "info"
+        assert entry["topic_id"] == topic_id
+        assert {entry["cluster_a"], entry["cluster_b"]} == {first, second}
+        assert entry["shared_types"] == ["URL_DOMAIN"]
+        assert entry["score"] < entry["threshold"]
+
+    async def test_a_bound_pair_is_not_logged_as_declined(
+        self, db_pool, youth_grievance, bind_logs
+    ):
+        """A-C share only a domain, yet bind through B. That is no split."""
+        await _bind(db_pool, youth_grievance["topic_id"])
+
+        assert [e for e in bind_logs if e["event"] == "situations.bind.declined"] == []
+        assert [e["event"] for e in bind_logs][-1] == "situations.bind.done"
