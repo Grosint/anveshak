@@ -1,0 +1,133 @@
+{
+  "binding_identifiers": [
+    {
+      "binds_alone": true,
+      "cluster_count": 2,
+      "entity_text": "+919876543210",
+      "entity_type": "PHONE_IN"
+    },
+    {
+      "binds_alone": true,
+      "cluster_count": 2,
+      "entity_text": "@cjp_official_updates",
+      "entity_type": "TELEGRAM_HANDLE"
+    },
+    {
+      "binds_alone": true,
+      "cluster_count": 2,
+      "entity_text": "cjpfund@okaxis",
+      "entity_type": "UPI"
+    },
+    {
+      "binds_alone": false,
+      "cluster_count": 3,
+      "entity_text": "thehindu.com",
+      "entity_type": "URL_DOMAIN"
+    }
+  ],
+  "cluster_count": 3,
+  "created_at": "2026-07-30T09:00:00Z",
+  "former_names": [],
+  "id": "situation-1",
+  "independent_source_count": 12,
+  "labels": {
+    "classification": "OPEN",
+    "domain": "osint",
+    "owner_org": "anveshak",
+    "source_id": null,
+    "topic_id": "topic-youth-grievance"
+  },
+  "name": null,
+  "named_at": null,
+  "narratives": [
+    {
+      "id": "narrative-1",
+      "label": "Youth Grievance: cjp"
+    },
+    {
+      "id": "narrative-2",
+      "label": "Student Grievance Movement Expansion"
+    },
+    {
+      "id": "narrative-3",
+      "label": "Protests against education policy reforms"
+    }
+  ],
+  "timeline": [
+    {
+      "cluster_id": "narrative-1",
+      "description": "3 independent sources carrying one narrative",
+      "earliest_published_at": "2026-05-19T09:00:00Z",
+      "evidence_item_count": 3,
+      "published_at": "2026-05-19T09:00:00Z",
+      "signal_id": "signal-1",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-1",
+      "description": "5 independent sources carrying one narrative",
+      "earliest_published_at": "2026-05-19T09:00:00Z",
+      "evidence_item_count": 5,
+      "published_at": "2026-05-26T09:00:00Z",
+      "signal_id": "signal-2",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-1",
+      "description": "10 independent sources carrying one narrative",
+      "earliest_published_at": "2026-05-19T09:00:00Z",
+      "evidence_item_count": 5,
+      "published_at": "2026-05-26T09:00:00Z",
+      "signal_id": "signal-3",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-2",
+      "description": "6 independent sources carrying one narrative",
+      "earliest_published_at": "2026-06-14T09:00:00Z",
+      "evidence_item_count": 6,
+      "published_at": "2026-06-21T09:00:00Z",
+      "signal_id": "signal-4",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-2",
+      "description": "10 independent sources carrying one narrative",
+      "earliest_published_at": "2026-06-14T09:00:00Z",
+      "evidence_item_count": 6,
+      "published_at": "2026-06-21T09:00:00Z",
+      "signal_id": "signal-5",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-3",
+      "description": "A public call names 2026-07-20",
+      "earliest_published_at": "2026-07-10T09:00:00Z",
+      "evidence_item_count": 2,
+      "published_at": "2026-07-10T09:00:00Z",
+      "signal_id": "signal-6",
+      "signal_type": "mobilization_call"
+    },
+    {
+      "cluster_id": "narrative-3",
+      "description": "4 independent sources carrying one narrative",
+      "earliest_published_at": "2026-07-10T09:00:00Z",
+      "evidence_item_count": 4,
+      "published_at": "2026-07-30T09:00:00Z",
+      "signal_id": "signal-7",
+      "signal_type": "multi_source_convergence"
+    },
+    {
+      "cluster_id": "narrative-3",
+      "description": "10 independent sources carrying one narrative",
+      "earliest_published_at": "2026-07-10T09:00:00Z",
+      "evidence_item_count": 4,
+      "published_at": "2026-07-30T09:00:00Z",
+      "signal_id": "signal-8",
+      "signal_type": "multi_source_convergence"
+    }
+  ],
+  "topic_id": "topic-youth-grievance",
+  "undated_item_count": 2,
+  "undated_signal_count": 0
+}

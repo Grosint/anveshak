@@ -583,6 +583,252 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "SituationDetail": {
+        "description": "A Situation's arc, assembled from signals and content items on read (#63).\n\nThe timeline holds only signals with dated evidence, oldest first.\nundated_item_count is the member items with no Publication Time, and\nundated_signal_count the signals whose evidence has none, both reported\nrather than silently dropped. binding_identifiers is None when the\nidentifier detail could not be read: it is enrichment, and the arc is\nvalid without it.",
+        "properties": {
+          "binding_identifiers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SituationIdentifier"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Identifiers"
+          },
+          "cluster_count": {
+            "title": "Cluster Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "former_names": {
+            "items": {
+              "$ref": "#/components/schemas/SituationFormerName"
+            },
+            "title": "Former Names",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "independent_source_count": {
+            "title": "Independent Source Count",
+            "type": "integer"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "named_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Named At"
+          },
+          "narratives": {
+            "items": {
+              "$ref": "#/components/schemas/SituationNarrative"
+            },
+            "title": "Narratives",
+            "type": "array"
+          },
+          "timeline": {
+            "items": {
+              "$ref": "#/components/schemas/SituationTimelineEntry"
+            },
+            "title": "Timeline",
+            "type": "array"
+          },
+          "topic_id": {
+            "title": "Topic Id",
+            "type": "string"
+          },
+          "undated_item_count": {
+            "title": "Undated Item Count",
+            "type": "integer"
+          },
+          "undated_signal_count": {
+            "title": "Undated Signal Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "topic_id",
+          "name",
+          "named_at",
+          "former_names",
+          "cluster_count",
+          "independent_source_count",
+          "created_at",
+          "narratives",
+          "labels",
+          "timeline",
+          "undated_item_count",
+          "undated_signal_count",
+          "binding_identifiers"
+        ],
+        "title": "SituationDetail",
+        "type": "object"
+      },
+      "SituationEvidence": {
+        "description": "The evidence behind one entry on a Situation's timeline (#63).\n\nThe window runs from earliest_published_at to published_at, over the\ndated items only, and is None at both ends when no item is dated.",
+        "properties": {
+          "earliest_published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliest Published At"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SituationEvidenceItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/Labels"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "signal_id": {
+            "title": "Signal Id",
+            "type": "string"
+          },
+          "signal_type": {
+            "title": "Signal Type",
+            "type": "string"
+          },
+          "situation_id": {
+            "title": "Situation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "situation_id",
+          "signal_id",
+          "signal_type",
+          "published_at",
+          "earliest_published_at",
+          "items",
+          "labels"
+        ],
+        "title": "SituationEvidence",
+        "type": "object"
+      },
+      "SituationEvidenceItem": {
+        "description": "A content item behind a timeline entry, with its source (#63).\n\npublished_at is None for an item with no Publication Time; it is listed\nso the evidence stays traceable, but it never dates the entry.\nsource_credibility is the source's current credibility score.\nExists only inside SituationEvidence and inherits its labels.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "source_credibility": {
+            "title": "Source Credibility",
+            "type": "number"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_name": {
+            "title": "Source Name",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "url",
+          "published_at",
+          "source_id",
+          "source_name",
+          "platform",
+          "source_credibility"
+        ],
+        "title": "SituationEvidenceItem",
+        "type": "object"
+      },
       "SituationFormerName": {
         "description": "A name a Situation carried before it was named again (#62).\n\nKept so an analyst can reconcile notes written under an older name.\nExists only inside Situation.name_history and SituationSummary, and\ninherits their labels.",
         "properties": {
@@ -607,6 +853,35 @@
           "superseded_at"
         ],
         "title": "SituationFormerName",
+        "type": "object"
+      },
+      "SituationIdentifier": {
+        "description": "An identifier shared by two or more of a Situation's clusters (#63).\n\nThe set an analyst judges the join by. binds_alone is whether its type\nreaches the binding threshold on its own, as a UPI ID or a phone number\ndoes: those are the connected set an analyst takes into an FIR. A type\nthat does not, such as a news domain, only adds to a join, and is shown\nso the analyst sees everything the score was built from.\nExists only inside SituationDetail and inherits its labels.",
+        "properties": {
+          "binds_alone": {
+            "title": "Binds Alone",
+            "type": "boolean"
+          },
+          "cluster_count": {
+            "title": "Cluster Count",
+            "type": "integer"
+          },
+          "entity_text": {
+            "title": "Entity Text",
+            "type": "string"
+          },
+          "entity_type": {
+            "title": "Entity Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_type",
+          "entity_text",
+          "cluster_count",
+          "binds_alone"
+        ],
+        "title": "SituationIdentifier",
         "type": "object"
       },
       "SituationNarrative": {
@@ -706,6 +981,52 @@
           "labels"
         ],
         "title": "SituationSummary",
+        "type": "object"
+      },
+      "SituationTimelineEntry": {
+        "description": "One signal on a Situation's timeline, dated on Publication Time (#63).\n\npublished_at is the latest Publication Time among the signal's evidence\nitems: the defensible claim that by that date the evidence had been\npublished. earliest_published_at opens the evidence window. Neither is\never the signal's creation time, which is when a detection pass ran and\nis what once placed a resurgence in a month with no new content.\nExists only inside SituationDetail and inherits its labels.",
+        "properties": {
+          "cluster_id": {
+            "title": "Cluster Id",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "earliest_published_at": {
+            "format": "date-time",
+            "title": "Earliest Published At",
+            "type": "string"
+          },
+          "evidence_item_count": {
+            "title": "Evidence Item Count",
+            "type": "integer"
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "signal_id": {
+            "title": "Signal Id",
+            "type": "string"
+          },
+          "signal_type": {
+            "title": "Signal Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "signal_id",
+          "signal_type",
+          "description",
+          "cluster_id",
+          "published_at",
+          "earliest_published_at",
+          "evidence_item_count"
+        ],
+        "title": "SituationTimelineEntry",
         "type": "object"
       },
       "TiplineIngestRequest": {
@@ -7361,6 +7682,63 @@
         ]
       }
     },
+    "/api/v1/topics/{topic_id}/situations/{situation_id}": {
+      "get": {
+        "description": "A Situation's arc: its timeline on Publication Time and what bound it.\n\nEach signal sits at the latest Publication Time among its evidence items,\nnever at the time detection fired it. A signal with no dated evidence is\nleft off the timeline and counted in undated_signal_count, and member\nitems with no Publication Time are counted in undated_item_count.",
+        "operationId": "get_situation_api_v1_topics__topic_id__situations__situation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic_id",
+            "required": true,
+            "schema": {
+              "title": "Topic Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "situation_id",
+            "required": true,
+            "schema": {
+              "title": "Situation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SituationDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Situation",
+        "tags": [
+          "situations"
+        ]
+      }
+    },
     "/api/v1/topics/{topic_id}/situations/{situation_id}/rename": {
       "post": {
         "description": "Ask the worker to name a Situation again over its current membership.\n\nAnswers 202 once the job is queued. The current name moves into the\nSituation's former names when the new one is stored, and stays in place\nif the model call fails.",
@@ -7411,6 +7789,72 @@
           }
         ],
         "summary": "Rename Situation",
+        "tags": [
+          "situations"
+        ]
+      }
+    },
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/timeline/{signal_id}/evidence": {
+      "get": {
+        "description": "The content items behind one timeline entry, with their sources.\n\nThe window runs over the dated items. An item with no Publication Time is\nlisted last so the evidence stays traceable, but it never dates the entry.",
+        "operationId": "get_timeline_evidence_api_v1_topics__topic_id__situations__situation_id__timeline__signal_id__evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "topic_id",
+            "required": true,
+            "schema": {
+              "title": "Topic Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "situation_id",
+            "required": true,
+            "schema": {
+              "title": "Situation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "signal_id",
+            "required": true,
+            "schema": {
+              "title": "Signal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SituationEvidence"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Timeline Evidence",
         "tags": [
           "situations"
         ]

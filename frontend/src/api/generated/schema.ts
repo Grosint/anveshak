@@ -1968,6 +1968,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/topics/{topic_id}/situations/{situation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Situation
+         * @description A Situation's arc: its timeline on Publication Time and what bound it.
+         *
+         *     Each signal sits at the latest Publication Time among its evidence items,
+         *     never at the time detection fired it. A signal with no dated evidence is
+         *     left off the timeline and counted in undated_signal_count, and member
+         *     items with no Publication Time are counted in undated_item_count.
+         */
+        get: operations["get_situation_api_v1_topics__topic_id__situations__situation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/topics/{topic_id}/situations/{situation_id}/rename": {
         parameters: {
             query?: never;
@@ -1986,6 +2011,29 @@ export interface paths {
          *     if the model call fails.
          */
         post: operations["rename_situation_api_v1_topics__topic_id__situations__situation_id__rename_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/topics/{topic_id}/situations/{situation_id}/timeline/{signal_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Evidence
+         * @description The content items behind one timeline entry, with their sources.
+         *
+         *     The window runs over the dated items. An item with no Publication Time is
+         *     listed last so the evidence stays traceable, but it never dates the entry.
+         */
+        get: operations["get_timeline_evidence_api_v1_topics__topic_id__situations__situation_id__timeline__signal_id__evidence_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3046,6 +3094,98 @@ export interface components {
             username: string;
         };
         /**
+         * SituationDetail
+         * @description A Situation's arc, assembled from signals and content items on read (#63).
+         *
+         *     The timeline holds only signals with dated evidence, oldest first.
+         *     undated_item_count is the member items with no Publication Time, and
+         *     undated_signal_count the signals whose evidence has none, both reported
+         *     rather than silently dropped. binding_identifiers is None when the
+         *     identifier detail could not be read: it is enrichment, and the arc is
+         *     valid without it.
+         */
+        SituationDetail: {
+            /** Binding Identifiers */
+            binding_identifiers: components["schemas"]["SituationIdentifier"][] | null;
+            /** Cluster Count */
+            cluster_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Former Names */
+            former_names: components["schemas"]["SituationFormerName"][];
+            /** Id */
+            id: string;
+            /** Independent Source Count */
+            independent_source_count: number;
+            labels: components["schemas"]["Labels"];
+            /** Name */
+            name: string | null;
+            /** Named At */
+            named_at: string | null;
+            /** Narratives */
+            narratives: components["schemas"]["SituationNarrative"][];
+            /** Timeline */
+            timeline: components["schemas"]["SituationTimelineEntry"][];
+            /** Topic Id */
+            topic_id: string;
+            /** Undated Item Count */
+            undated_item_count: number;
+            /** Undated Signal Count */
+            undated_signal_count: number;
+        };
+        /**
+         * SituationEvidence
+         * @description The evidence behind one entry on a Situation's timeline (#63).
+         *
+         *     The window runs from earliest_published_at to published_at, over the
+         *     dated items only, and is None at both ends when no item is dated.
+         */
+        SituationEvidence: {
+            /** Earliest Published At */
+            earliest_published_at: string | null;
+            /** Items */
+            items: components["schemas"]["SituationEvidenceItem"][];
+            labels: components["schemas"]["Labels"];
+            /** Published At */
+            published_at: string | null;
+            /** Signal Id */
+            signal_id: string;
+            /** Signal Type */
+            signal_type: string;
+            /** Situation Id */
+            situation_id: string;
+        };
+        /**
+         * SituationEvidenceItem
+         * @description A content item behind a timeline entry, with its source (#63).
+         *
+         *     published_at is None for an item with no Publication Time; it is listed
+         *     so the evidence stays traceable, but it never dates the entry.
+         *     source_credibility is the source's current credibility score.
+         *     Exists only inside SituationEvidence and inherits its labels.
+         */
+        SituationEvidenceItem: {
+            /** Id */
+            id: string;
+            /** Platform */
+            platform: string;
+            /** Published At */
+            published_at: string | null;
+            /** Source Credibility */
+            source_credibility: number;
+            /** Source Id */
+            source_id: string;
+            /** Source Name */
+            source_name: string;
+            /** Title */
+            title: string | null;
+            /** Url */
+            url: string | null;
+        };
+        /**
          * SituationFormerName
          * @description A name a Situation carried before it was named again (#62).
          *
@@ -3066,6 +3206,27 @@ export interface components {
              * Format: date-time
              */
             superseded_at: string;
+        };
+        /**
+         * SituationIdentifier
+         * @description An identifier shared by two or more of a Situation's clusters (#63).
+         *
+         *     The set an analyst judges the join by. binds_alone is whether its type
+         *     reaches the binding threshold on its own, as a UPI ID or a phone number
+         *     does: those are the connected set an analyst takes into an FIR. A type
+         *     that does not, such as a news domain, only adds to a join, and is shown
+         *     so the analyst sees everything the score was built from.
+         *     Exists only inside SituationDetail and inherits its labels.
+         */
+        SituationIdentifier: {
+            /** Binds Alone */
+            binds_alone: boolean;
+            /** Cluster Count */
+            cluster_count: number;
+            /** Entity Text */
+            entity_text: string;
+            /** Entity Type */
+            entity_type: string;
         };
         /**
          * SituationNarrative
@@ -3113,6 +3274,39 @@ export interface components {
             narratives: components["schemas"]["SituationNarrative"][];
             /** Topic Id */
             topic_id: string;
+        };
+        /**
+         * SituationTimelineEntry
+         * @description One signal on a Situation's timeline, dated on Publication Time (#63).
+         *
+         *     published_at is the latest Publication Time among the signal's evidence
+         *     items: the defensible claim that by that date the evidence had been
+         *     published. earliest_published_at opens the evidence window. Neither is
+         *     ever the signal's creation time, which is when a detection pass ran and
+         *     is what once placed a resurgence in a month with no new content.
+         *     Exists only inside SituationDetail and inherits its labels.
+         */
+        SituationTimelineEntry: {
+            /** Cluster Id */
+            cluster_id: string;
+            /** Description */
+            description: string;
+            /**
+             * Earliest Published At
+             * Format: date-time
+             */
+            earliest_published_at: string;
+            /** Evidence Item Count */
+            evidence_item_count: number;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Signal Id */
+            signal_id: string;
+            /** Signal Type */
+            signal_type: string;
         };
         /**
          * TiplineIngestRequest
@@ -6726,6 +6920,38 @@ export interface operations {
             };
         };
     };
+    get_situation_api_v1_topics__topic_id__situations__situation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic_id: string;
+                situation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SituationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     rename_situation_api_v1_topics__topic_id__situations__situation_id__rename_post: {
         parameters: {
             query?: never;
@@ -6745,6 +6971,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_evidence_api_v1_topics__topic_id__situations__situation_id__timeline__signal_id__evidence_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topic_id: string;
+                situation_id: string;
+                signal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SituationEvidence"];
                 };
             };
             /** @description Validation Error */

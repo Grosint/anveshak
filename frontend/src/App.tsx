@@ -13,6 +13,7 @@ import CandidateInbox from './pages/CandidateInbox'
 import Settings from './pages/Settings'
 import Cases from './pages/Trackers'
 import CaseDetail from './pages/TrackerDetail'
+import SituationDetail from './pages/SituationDetail'
 
 // ── Error boundary — catches unhandled render errors so the page never
 // goes silently blank. Shows the error message + a reload button.
@@ -94,6 +95,7 @@ export default function App() {
           <Route path="/topics/:topicId" element={<TopicWorkspace />} />
           <Route path="/topics/:topicId/content" element={<TopicWorkspace />} />
           <Route path="/topics/:topicId/map" element={<TopicWorkspace />} />
+          <Route path="/topics/:topicId/situations/:situationId" element={<SituationDetail />} />
           <Route path="/vision" element={<ImageAnalysis />} />
           <Route path="/signals" element={<SignalsInbox />} />
           {/* Triage is a different task from monitoring, so the inbox is

@@ -88,3 +88,100 @@ class SituationSummary(BaseModel):
     created_at: datetime
     narratives: list[SituationNarrative]
     labels: Labels
+
+
+class SituationTimelineEntry(BaseModel):
+    """One signal on a Situation's timeline, dated on Publication Time (#63).
+
+    published_at is the latest Publication Time among the signal's evidence
+    items: the defensible claim that by that date the evidence had been
+    published. earliest_published_at opens the evidence window. Neither is
+    ever the signal's creation time, which is when a detection pass ran and
+    is what once placed a resurgence in a month with no new content.
+    Exists only inside SituationDetail and inherits its labels.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    signal_id: str
+    signal_type: str
+    description: str
+    cluster_id: str
+    published_at: datetime
+    earliest_published_at: datetime
+    evidence_item_count: int
+
+
+class SituationIdentifier(BaseModel):
+    """An identifier shared by two or more of a Situation's clusters (#63).
+
+    The set an analyst judges the join by. binds_alone is whether its type
+    reaches the binding threshold on its own, as a UPI ID or a phone number
+    does: those are the connected set an analyst takes into an FIR. A type
+    that does not, such as a news domain, only adds to a join, and is shown
+    so the analyst sees everything the score was built from.
+    Exists only inside SituationDetail and inherits its labels.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    entity_type: str
+    entity_text: str
+    cluster_count: int
+    binds_alone: bool
+
+
+class SituationDetail(SituationSummary):
+    """A Situation's arc, assembled from signals and content items on read (#63).
+
+    The timeline holds only signals with dated evidence, oldest first.
+    undated_item_count is the member items with no Publication Time, and
+    undated_signal_count the signals whose evidence has none, both reported
+    rather than silently dropped. binding_identifiers is None when the
+    identifier detail could not be read: it is enrichment, and the arc is
+    valid without it.
+    """
+
+    timeline: list[SituationTimelineEntry]
+    undated_item_count: int
+    undated_signal_count: int
+    binding_identifiers: Optional[list[SituationIdentifier]]
+
+
+class SituationEvidenceItem(BaseModel):
+    """A content item behind a timeline entry, with its source (#63).
+
+    published_at is None for an item with no Publication Time; it is listed
+    so the evidence stays traceable, but it never dates the entry.
+    source_credibility is the source's current credibility score.
+    Exists only inside SituationEvidence and inherits its labels.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    id: str
+    title: Optional[str]
+    url: Optional[str]
+    published_at: Optional[datetime]
+    source_id: str
+    source_name: str
+    platform: str
+    source_credibility: float
+
+
+class SituationEvidence(BaseModel):
+    """The evidence behind one entry on a Situation's timeline (#63).
+
+    The window runs from earliest_published_at to published_at, over the
+    dated items only, and is None at both ends when no item is dated.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    situation_id: str
+    signal_id: str
+    signal_type: str
+    published_at: Optional[datetime]
+    earliest_published_at: Optional[datetime]
+    items: list[SituationEvidenceItem]
+    labels: Labels

@@ -1,4 +1,4 @@
-"""Situation queries - issues #60, #62. See ADR 0008.
+"""Situation queries - issues #60, #62, #63. See ADR 0008.
 
 Every figure here is computed from the member clusters on read, never stored,
 so a Situation can never disagree with the rows beneath it.
@@ -22,6 +22,9 @@ from anveshak.db import DBConnection
 # An archived cluster has left the story, so neither it nor its items count,
 # and a Situation with no live cluster left is not listed. The member
 # clusters come back as drill-down detail, oldest first.
+#
+# $3 narrows the list to one Situation for the detail route, so the detail
+# header and the list row can never count by different rules.
 SQL_LIST_SITUATIONS = """
     WITH members AS (
         SELECT s.id AS situation_id,
@@ -40,6 +43,7 @@ SQL_LIST_SITUATIONS = """
         WHERE s.topic_id = $1
           AND s.org_id = $2
           AND s.archived_at IS NULL
+          AND ($3::text IS NULL OR s.id = $3)
     ),
     independent AS (
         SELECT m.situation_id, m.source_id
@@ -86,14 +90,26 @@ async def list_situations(
     org_id: str,
 ) -> list[dict[str, Any]]:
     """A Topic's live Situations, broadest first."""
-    rows = await conn.fetch(SQL_LIST_SITUATIONS, topic_id, org_id)
+    rows = await conn.fetch(SQL_LIST_SITUATIONS, topic_id, org_id, None)
     return [dict(r) for r in rows]
+
+
+async def get_situation(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> dict[str, Any] | None:
+    """One live Situation of this Topic and organisation, as the list shows it."""
+    row = await conn.fetchrow(SQL_LIST_SITUATIONS, topic_id, org_id, situation_id)
+    return dict(row) if row is not None else None
 
 
 # A Situation is reached by its own UUID here, so the Topic and organisation
 # are both checked on the row, not only on the route.
 SQL_GET_LIVE_SITUATION = """
-    SELECT s.id
+    SELECT s.labels
     FROM situations s
     JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
     WHERE s.id = $1
@@ -111,4 +127,228 @@ async def live_situation_exists(
     org_id: str,
 ) -> bool:
     """Whether the Situation is live, in this Topic, and in this organisation."""
-    return await conn.fetchval(SQL_GET_LIVE_SITUATION, situation_id, topic_id, org_id) is not None
+    return await live_situation_labels(conn, situation_id, topic_id, org_id=org_id) is not None
+
+
+async def live_situation_labels(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> Any:
+    """The labels of a live Situation in this Topic and organisation, else None."""
+    return await conn.fetchval(SQL_GET_LIVE_SITUATION, situation_id, topic_id, org_id)
+
+
+# ---------------------------------------------------------------------------
+# The dated arc - issue #63
+# ---------------------------------------------------------------------------
+
+# Every query below reads the same members: the live clusters of one live
+# Situation, in this Topic and organisation. $1 Situation, $2 Topic,
+# $3 organisation, unlike the list's $1 Topic, $2 organisation.
+_SQL_MEMBER_CLUSTERS = """
+    WITH member_clusters AS (
+        SELECT nc.id
+        FROM situations s
+        JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
+        JOIN situation_clusters sc ON sc.situation_id = s.id
+        JOIN narrative_clusters nc
+          ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
+        WHERE s.id = $1
+          AND s.topic_id = $2
+          AND s.org_id = $3
+          AND s.archived_at IS NULL
+    )
+"""
+
+# A Situation's signals and the content items behind each, shared by the
+# timeline, its footnote and its drill-down, so an entry's date and its
+# listed evidence come from one rule. $4 narrows to one signal, or is NULL.
+#
+# A signal's evidence is the items it names, when it names them: a
+# mobilisation call lists its content_item_ids, a template match its single
+# content_item_id. A convergence names none, so its evidence is what its
+# cluster holds that was published by the Reference Time the pass ran at.
+# That bound selects evidence and never dates it, so a convergence re-fired
+# months later on the same items still lands on the date those items were
+# published. Captured Time cannot bound it, because a Replay captures a whole
+# Backfill on one day, after every pass it replays.
+#
+# Membership is read as it is now, not as it was when the signal fired, since
+# no history of it is kept. An item that joined the cluster later but was
+# published before the pass counts as evidence. It can only move an entry
+# earlier than the pass, never past it, so no entry ever lands after the
+# evidence a pass could have seen.
+#
+# Only signals on a live member cluster belong to the Situation. Low-quality
+# items are never evidence, the same gate clustering applies.
+_SQL_SITUATION_EVIDENCE = _SQL_MEMBER_CLUSTERS + """
+    , situation_signals AS (
+        SELECT sg.id, sg.signal_type, sg.description, sg.cluster_id,
+               sg.evidence, sg.created_at
+        FROM signals sg
+        JOIN member_clusters mc ON mc.id = sg.cluster_id
+        WHERE sg.topic_id = $2
+          AND ($4::text IS NULL OR sg.id = $4)
+    ),
+    evidence AS (
+        SELECT sg.id AS signal_id, ci.id AS item_id
+        FROM situation_signals sg
+        CROSS JOIN LATERAL jsonb_array_elements_text(sg.evidence->'content_item_ids') named(id)
+        JOIN content_items ci ON ci.id = named.id
+        WHERE jsonb_typeof(sg.evidence->'content_item_ids') = 'array'
+          AND ci.org_id = $3
+          AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+        UNION
+        SELECT sg.id, ci.id
+        FROM situation_signals sg
+        JOIN content_items ci ON ci.id = sg.evidence->>'content_item_id'
+        WHERE jsonb_typeof(sg.evidence->'content_item_ids') IS DISTINCT FROM 'array'
+          AND ci.org_id = $3
+          AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+        UNION
+        SELECT sg.id, ci.id
+        FROM situation_signals sg
+        JOIN content_items ci
+          ON ci.narrative_cluster_id = sg.cluster_id
+         AND ci.published_at <= sg.created_at
+        WHERE jsonb_typeof(sg.evidence->'content_item_ids') IS DISTINCT FROM 'array'
+          AND NOT (sg.evidence ? 'content_item_id')
+          AND ci.org_id = $3
+          AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+    )
+"""
+
+# Each signal at the latest Publication Time among its evidence. A signal with
+# no dated evidence comes back with published_at NULL, for the caller to count
+# rather than drop. Signals sharing a date keep the order detection fired
+# them in; created_at orders a tie and is never read as a date.
+SQL_SITUATION_TIMELINE = _SQL_SITUATION_EVIDENCE + """
+    SELECT sg.id AS signal_id,
+           sg.signal_type,
+           sg.description,
+           sg.cluster_id,
+           MAX(ci.published_at) AS published_at,
+           MIN(ci.published_at) AS earliest_published_at,
+           COUNT(ci.published_at) AS evidence_item_count
+    FROM situation_signals sg
+    LEFT JOIN evidence e ON e.signal_id = sg.id
+    LEFT JOIN content_items ci ON ci.id = e.item_id
+    GROUP BY sg.id, sg.signal_type, sg.description, sg.cluster_id, sg.created_at
+    ORDER BY MAX(ci.published_at) NULLS LAST, sg.created_at, sg.id
+"""
+
+# The footnote: items of the Situation that cannot be placed on a timeline.
+# Its member items, and any item a signal names as evidence, which can sit
+# outside the member clusters.
+SQL_SITUATION_UNDATED_ITEMS = _SQL_SITUATION_EVIDENCE + """
+    SELECT COUNT(*)
+    FROM (
+        SELECT ci.id
+        FROM member_clusters mc
+        JOIN content_items ci ON ci.narrative_cluster_id = mc.id
+        WHERE ci.org_id = $3
+          AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+          AND ci.published_at IS NULL
+        UNION
+        SELECT ci.id
+        FROM evidence e
+        JOIN content_items ci ON ci.id = e.item_id
+        WHERE ci.published_at IS NULL
+    ) undated
+"""
+
+# The items behind one entry, dated ones first and oldest first, then by
+# source. Sources are global, so the organisation is checked on the item.
+SQL_SITUATION_SIGNAL_EVIDENCE = _SQL_SITUATION_EVIDENCE + """
+    SELECT sg.signal_type,
+           ci.id,
+           ci.title,
+           ci.url,
+           ci.published_at,
+           so.id AS source_id,
+           so.name AS source_name,
+           so.platform,
+           so.credibility_score AS source_credibility
+    FROM situation_signals sg
+    LEFT JOIN evidence e ON e.signal_id = sg.id
+    LEFT JOIN content_items ci ON ci.id = e.item_id
+    LEFT JOIN sources so ON so.id = ci.source_id
+    ORDER BY ci.published_at NULLS LAST, so.name, ci.id
+"""
+
+# Identifiers carried by two or more live member clusters, the same way
+# binding reads them: case folded, quality gated, of a type that has a weight.
+# $4 is the weighted types.
+SQL_SITUATION_BINDING_IDENTIFIERS = _SQL_MEMBER_CLUSTERS + """
+    SELECT ee.entity_type,
+           MIN(ee.entity_text) AS entity_text,
+           COUNT(DISTINCT mc.id) AS cluster_count
+    FROM member_clusters mc
+    JOIN content_items ci ON ci.narrative_cluster_id = mc.id
+    JOIN extracted_entities ee ON ee.content_item_id = ci.id
+    WHERE ci.org_id = $3
+      AND ee.entity_type = ANY($4::text[])
+      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+    GROUP BY ee.entity_type, lower(ee.entity_text)
+    HAVING COUNT(DISTINCT mc.id) >= 2
+"""
+
+
+async def list_timeline(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> list[dict[str, Any]]:
+    """Every signal of the Situation, dated by its evidence, undated last."""
+    rows = await conn.fetch(SQL_SITUATION_TIMELINE, situation_id, topic_id, org_id, None)
+    return [dict(r) for r in rows]
+
+
+async def count_undated_items(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+) -> int:
+    """The Situation's items with no Publication Time."""
+    return await conn.fetchval(SQL_SITUATION_UNDATED_ITEMS, situation_id, topic_id, org_id, None)
+
+
+async def list_signal_evidence(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    signal_id: str,
+    *,
+    org_id: str,
+) -> list[dict[str, Any]]:
+    """The items behind one of the Situation's signals.
+
+    Empty when the signal is not the Situation's. A signal of the Situation
+    with no evidence comes back as one row whose item columns are NULL.
+    """
+    rows = await conn.fetch(
+        SQL_SITUATION_SIGNAL_EVIDENCE, situation_id, topic_id, org_id, signal_id
+    )
+    return [dict(r) for r in rows]
+
+
+async def list_binding_identifiers(
+    conn: DBConnection,
+    situation_id: str,
+    topic_id: str,
+    *,
+    org_id: str,
+    entity_types: list[str],
+) -> list[dict[str, Any]]:
+    """Identifiers of the given types shared by two or more member clusters."""
+    rows = await conn.fetch(
+        SQL_SITUATION_BINDING_IDENTIFIERS, situation_id, topic_id, org_id, entity_types
+    )
+    return [dict(r) for r in rows]

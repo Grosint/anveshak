@@ -29,6 +29,34 @@ class Settings(BaseSettings):
     # rather than silence, and the chart says so.
     timeline_constrained_platforms: list[str] = ["twitter", "instagram"]
 
+    # Situation detail - issue #63, ADR 0008. The same SITUATION_BINDING_WEIGHTS
+    # and SITUATION_BINDING_THRESHOLD the analyst worker binds on, read here to
+    # show which shared identifiers took part in the join, and which of them
+    # bind on their own. A type with no weight, such as a spaCy PERSON, never
+    # binds, so it is never shown. The defaults must match the analyst's; a
+    # unit test holds them equal.
+    situation_binding_threshold: float = 1.0
+    situation_binding_weights: dict[str, float] = {
+        "UPI": 1.0,
+        "PHONE_IN": 1.0,
+        "PHONE_INTL": 1.0,
+        "CRYPTO_BTC": 1.0,
+        "CRYPTO_ETH": 1.0,
+        "CRYPTO_TRC20": 1.0,
+        "TELEGRAM_HANDLE": 1.0,
+        "BANK_ACCOUNT": 1.0,
+        "EMAIL": 0.6,
+        "PAN": 0.6,
+        "GSTIN": 0.6,
+        "UDYAM": 0.6,
+        "SEBI_REG": 0.6,
+        "X_HANDLE": 0.15,
+        "INSTAGRAM_HANDLE": 0.15,
+        "FACEBOOK_HANDLE": 0.15,
+        "URL_DOMAIN": 0.2,
+        "IFSC": 0.15,
+    }
+
     # JWT Auth
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

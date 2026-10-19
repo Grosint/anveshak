@@ -7,6 +7,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { IntelligenceView } from '../../components/intelligence/IntelligenceView'
 import situationsFixture from '../fixtures/situations.json'
 
@@ -44,7 +45,9 @@ describe('IntelligenceView', () => {
 
     render(
       <QueryClientProvider client={client}>
-        <IntelligenceView topicId="topic-youth-grievance" />
+        <MemoryRouter>
+          <IntelligenceView topicId="topic-youth-grievance" />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
 

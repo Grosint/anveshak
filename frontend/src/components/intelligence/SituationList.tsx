@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   situationKeys,
   situationsApi,
@@ -11,7 +12,7 @@ import { Button } from '../ui/Button'
 import { Spinner } from '../ui/Spinner'
 
 /**
- * Situations in a Topic - issues #60, #62. See ADR 0008.
+ * Situations in a Topic - issues #60, #62, #63. See ADR 0008.
  *
  * Sits beside the narrative cards rather than replacing them, so there is a
  * fallback while binding proves out on real data. A Situation without a name
@@ -22,6 +23,8 @@ import { Spinner } from '../ui/Spinner'
  * A name is chosen once by the analyst worker and only changes when the
  * membership turns over or an analyst asks. Former names stay visible, so
  * notes written under an older name can still be matched to the Situation.
+ *
+ * Each Situation's heading opens its own page, with the dated arc (#63).
  */
 
 /** How often the list is re-read while a requested name is being chosen. */
@@ -111,19 +114,22 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  {situation.name ? (
-                    <h3 className="text-sm font-semibold text-text-primary leading-snug">
-                      {situation.name}
-                    </h3>
-                  ) : (
-                    <>
-                      <h3 className="text-sm font-semibold text-text-secondary italic leading-snug">
-                        Unnamed Situation
-                      </h3>
-                      <p className="text-[11px] text-text-muted mt-0.5">
-                        Not named yet. A name is chosen once over the whole story.
-                      </p>
-                    </>
+                  <h3
+                    className={`text-sm font-semibold leading-snug ${
+                      situation.name ? 'text-text-primary' : 'text-text-secondary italic'
+                    }`}
+                  >
+                    <Link
+                      to={`/topics/${topicId}/situations/${situation.id}`}
+                      className="hover:text-anveshak-accent transition-colors"
+                    >
+                      {situation.name ?? 'Unnamed Situation'}
+                    </Link>
+                  </h3>
+                  {!situation.name && (
+                    <p className="text-[11px] text-text-muted mt-0.5">
+                      Not named yet. A name is chosen once over the whole story.
+                    </p>
                   )}
                   {situation.former_names.length > 0 && (
                     <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-text-muted">

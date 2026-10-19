@@ -1,4 +1,4 @@
-"""Situation endpoints - issues #60, #62. See ADR 0008.
+"""Situation endpoints - issues #60, #62, #63. See ADR 0008.
 
 A Situation is one developing story inside a Topic, assembled from every
 Narrative Cluster bound to it. The list lives in the Topic workspace's
@@ -7,6 +7,12 @@ intelligence view beside the narrative cards it will eventually replace.
 A Situation's name is chosen by the analyst worker, never here: an analyst
 asking for a new name queues the naming job (rule 5) and the list shows the
 result once the worker has stored it.
+
+The detail is the Situation's arc as one dated story, computed from signals
+and content items on every request, never stored. Every date on it is a
+Publication Time. Membership and the dated timeline are what the page is, so
+a failure reading them fails the request; the identifiers that bound the
+clusters are enrichment and fail open.
 """
 
 from __future__ import annotations
@@ -16,7 +22,17 @@ from typing import Any
 
 import structlog
 from anveshak.db import DBConnection
-from anveshak.models import Labels, SituationFormerName, SituationNarrative, SituationSummary
+from anveshak.models import (
+    Labels,
+    SituationDetail,
+    SituationEvidence,
+    SituationEvidenceItem,
+    SituationFormerName,
+    SituationIdentifier,
+    SituationNarrative,
+    SituationSummary,
+    SituationTimelineEntry,
+)
 from arq.connections import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import TypeAdapter
@@ -25,6 +41,7 @@ from ..auth.rbac import get_user_org, is_super_admin, require_role
 from ..db import situations as situations_db
 from ..db import topics as topics_db
 from ..db.pool import get_db
+from ..settings import settings
 
 log = structlog.get_logger(__name__)
 
@@ -85,21 +102,158 @@ async def list_situations(
     """
     org_id = await _caller_org(db, topic_id, user)
     rows = await situations_db.list_situations(db, topic_id, org_id=org_id)
-    return [
-        SituationSummary(
-            id=row["id"],
-            topic_id=row["topic_id"],
-            name=row["name"],
-            named_at=row["named_at"],
-            former_names=_former_names(row["name_history"]),
+    return [SituationSummary(**_summary_fields(row)) for row in rows]
+
+
+def _summary_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """The fields a list row and the detail header share."""
+    return {
+        "id": row["id"],
+        "topic_id": row["topic_id"],
+        "name": row["name"],
+        "named_at": row["named_at"],
+        "former_names": _former_names(row["name_history"]),
+        "cluster_count": row["cluster_count"],
+        "independent_source_count": row["independent_source_count"],
+        "created_at": row["created_at"],
+        "narratives": [SituationNarrative(**n) for n in _json(row["narratives"]) or []],
+        "labels": Labels.model_validate(_json(row["labels"])),
+    }
+
+
+async def _binding_identifiers(
+    db: DBConnection, situation_id: str, topic_id: str, org_id: str
+) -> list[SituationIdentifier] | None:
+    """The shared identifiers, those binding alone first, or None when unreadable.
+
+    Enrichment, so it fails open: the arc is valid without it, and the page
+    says the detail is unavailable rather than showing an empty set.
+    """
+    weights = settings.situation_binding_weights
+    try:
+        rows = await situations_db.list_binding_identifiers(
+            db,
+            situation_id,
+            topic_id,
+            org_id=org_id,
+            entity_types=[t for t, w in weights.items() if w > 0],
+        )
+    except Exception:
+        log.warning(
+            "situations.detail.enrichment_failed",
+            step="binding_identifiers",
+            topic_id=topic_id,
+            situation_id=situation_id,
+            exc_info=True,
+        )
+        return None
+    identifiers = [
+        SituationIdentifier(
+            entity_type=row["entity_type"],
+            entity_text=row["entity_text"],
             cluster_count=row["cluster_count"],
-            independent_source_count=row["independent_source_count"],
-            created_at=row["created_at"],
-            narratives=[SituationNarrative(**n) for n in _json(row["narratives"]) or []],
-            labels=Labels.model_validate(_json(row["labels"])),
+            binds_alone=weights[row["entity_type"]] >= settings.situation_binding_threshold,
         )
         for row in rows
     ]
+    identifiers.sort(
+        key=lambda i: (not i.binds_alone, -i.cluster_count, i.entity_type, i.entity_text)
+    )
+    return identifiers
+
+
+@router.get("/{topic_id}/situations/{situation_id}", response_model=SituationDetail)
+async def get_situation(
+    topic_id: str,
+    situation_id: str,
+    db: DBConnection = Depends(get_db),
+    user: dict = Depends(require_role("analyst", "admin", "viewer")),
+) -> SituationDetail:
+    """A Situation's arc: its timeline on Publication Time and what bound it.
+
+    Each signal sits at the latest Publication Time among its evidence items,
+    never at the time detection fired it. A signal with no dated evidence is
+    left off the timeline and counted in undated_signal_count, and member
+    items with no Publication Time are counted in undated_item_count.
+    """
+    org_id = await _caller_org(db, topic_id, user)
+    row = await situations_db.get_situation(db, situation_id, topic_id, org_id=org_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Situation not found")
+
+    entries = await situations_db.list_timeline(db, situation_id, topic_id, org_id=org_id)
+    dated = [e for e in entries if e["published_at"] is not None]
+    undated_items = await situations_db.count_undated_items(
+        db, situation_id, topic_id, org_id=org_id
+    )
+    if len(dated) < len(entries):
+        log.info(
+            "situations.detail.undated_signals",
+            topic_id=topic_id,
+            situation_id=situation_id,
+            count=len(entries) - len(dated),
+        )
+
+    return SituationDetail(
+        **_summary_fields(row),
+        timeline=[SituationTimelineEntry(**e) for e in dated],
+        undated_item_count=undated_items,
+        undated_signal_count=len(entries) - len(dated),
+        binding_identifiers=await _binding_identifiers(db, situation_id, topic_id, org_id),
+    )
+
+
+@router.get(
+    "/{topic_id}/situations/{situation_id}/timeline/{signal_id}/evidence",
+    response_model=SituationEvidence,
+)
+async def get_timeline_evidence(
+    topic_id: str,
+    situation_id: str,
+    signal_id: str,
+    db: DBConnection = Depends(get_db),
+    user: dict = Depends(require_role("analyst", "admin", "viewer")),
+) -> SituationEvidence:
+    """The content items behind one timeline entry, with their sources.
+
+    The window runs over the dated items. An item with no Publication Time is
+    listed last so the evidence stays traceable, but it never dates the entry.
+    """
+    org_id = await _caller_org(db, topic_id, user)
+    labels = await situations_db.live_situation_labels(db, situation_id, topic_id, org_id=org_id)
+    if labels is None:
+        raise HTTPException(status_code=404, detail="Situation not found")
+
+    rows = await situations_db.list_signal_evidence(
+        db, situation_id, topic_id, signal_id, org_id=org_id
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Timeline entry not found")
+
+    items = [
+        SituationEvidenceItem(
+            id=r["id"],
+            title=r["title"],
+            url=r["url"],
+            published_at=r["published_at"],
+            source_id=r["source_id"],
+            source_name=r["source_name"],
+            platform=r["platform"],
+            source_credibility=r["source_credibility"],
+        )
+        for r in rows
+        if r["id"] is not None
+    ]
+    dates = [i.published_at for i in items if i.published_at is not None]
+    return SituationEvidence(
+        situation_id=situation_id,
+        signal_id=signal_id,
+        signal_type=rows[0]["signal_type"],
+        published_at=max(dates, default=None),
+        earliest_published_at=min(dates, default=None),
+        items=items,
+        labels=Labels.model_validate(_json(labels)),
+    )
 
 
 @router.post("/{topic_id}/situations/{situation_id}/rename", status_code=202)

@@ -1,0 +1,786 @@
+"""A Situation's dated arc, from seeded signals to the detail route - issue #63.
+
+Seam 1 of the Situation spec, for the detail page: seed a real database with
+dated content, the Narrative Clusters it fell into, the identifiers extracted
+from it and the signals detection fired; run the binding job; then ask the API
+for the Situation's arc and for the evidence behind one entry.
+
+Every date an analyst reads is a Publication Time. The Youth Grievance arc
+ended on 2026-07-30, yet a clustering run under the real clock re-fired
+convergence on the same items on 2026-09-16. Dated by signal creation time,
+that run reads as a September resurgence that never happened. Placed at the
+latest Publication Time among its evidence, it lands back inside the arc.
+
+After asserting, both responses are written to committed fixtures that the
+frontend component test renders, so a renamed field fails the frontend suite
+rather than leaving it green against a payload the server no longer produces.
+
+Requires: Docker Compose (PostgreSQL). Run: make test-integration
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import asyncpg
+import httpx
+import pytest
+import structlog.testing
+from anveshak.api.auth.jwt import create_access_token
+from anveshak.api.db.pool import get_db
+from anveshak.api.main import app
+from anveshak.db import DBConnection
+
+from tests.conftest import TEST_ORG_ID
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+OTHER_ORG_ID = "org-situation-detail-other"
+
+FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "fixtures"
+DETAIL_FIXTURE = FIXTURES / "situation_detail.json"
+EVIDENCE_FIXTURE = FIXTURES / "situation_evidence.json"
+
+
+def _at(month: int, day: int) -> datetime:
+    return datetime(2026, month, day, 9, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------------------
+# Seeding
+# ---------------------------------------------------------------------------
+
+
+async def _add_items(
+    conn: DBConnection,
+    topic_id: str,
+    cluster_id: str | None,
+    *,
+    source_ids: list[str],
+    published_at: datetime | None,
+    content_quality: str = "good",
+    org_id: str = TEST_ORG_ID,
+) -> list[str]:
+    """One item per source, all published at the same moment, or undated."""
+    item_ids = []
+    for source_id in source_ids:
+        item_id = str(uuid.uuid4())
+        text = f"situation detail item {item_id}"
+        await conn.execute(
+            """
+            INSERT INTO content_items (
+                id, topic_id, source_id, narrative_cluster_id, org_id,
+                raw_text, clean_text, content_hash, url, title, captured_at,
+                published_at, labels, content_quality
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, NOW(), $10, $11::jsonb, $12)
+            """,
+            item_id,
+            topic_id,
+            source_id,
+            cluster_id,
+            org_id,
+            text,
+            hashlib.sha256(text.encode()).hexdigest(),
+            f"https://example.com/{item_id[:8]}",
+            f"Post {item_id[:8]}",
+            published_at,
+            LABELS_JSON,
+            content_quality,
+        )
+        item_ids.append(item_id)
+    return item_ids
+
+
+async def _add_cluster(conn: DBConnection, topic_id: str, label: str) -> str:
+    cluster_id = str(uuid.uuid4())
+    await conn.execute(
+        """
+        INSERT INTO narrative_clusters (
+            id, topic_id, label, item_count, independent_source_count,
+            created_at, updated_at, labels
+        )
+        VALUES ($1, $2, $3, 0, 0, NOW(), NOW(), $4::jsonb)
+        """,
+        cluster_id,
+        topic_id,
+        label,
+        LABELS_JSON,
+    )
+    return cluster_id
+
+
+async def _add_identifiers(
+    conn: DBConnection, item_id: str, identifiers: list[tuple[str, str]]
+) -> None:
+    for entity_type, entity_text in identifiers:
+        await conn.execute(
+            """
+            INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, labels)
+            VALUES ($1, $2, $3, $4, $5::jsonb)
+            """,
+            str(uuid.uuid4()),
+            item_id,
+            entity_type,
+            entity_text,
+            LABELS_JSON,
+        )
+
+
+async def _add_signal(
+    conn: DBConnection,
+    topic_id: str,
+    cluster_id: str | None,
+    signal_type: str,
+    *,
+    created_at: datetime,
+    evidence: dict[str, Any],
+    description: str,
+) -> str:
+    """A signal row as detection writes it: stamped with the pass's Reference Time."""
+    signal_id = str(uuid.uuid4())
+    await conn.execute(
+        """
+        INSERT INTO signals (
+            id, topic_id, cluster_id, signal_type, description, evidence,
+            status, created_at, updated_at, labels
+        )
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'new', $7, $7, $8::jsonb)
+        """,
+        signal_id,
+        topic_id,
+        cluster_id,
+        signal_type,
+        description,
+        json.dumps(evidence),
+        created_at,
+        LABELS_JSON,
+    )
+    return signal_id
+
+
+@pytest.fixture
+async def sources(make_source) -> list[str]:
+    return [
+        await make_source(name=f"Test Source situation detail {i:02d}", credibility_score=40.0 + i)
+        for i in range(12)
+    ]
+
+
+@pytest.fixture
+async def youth_grievance(db_pool, make_topic, sources) -> dict[str, Any]:
+    """The recorded arc: convergence in May, spread in June, a public call in July.
+
+    Each signal is stamped with the Replay stage it fired in, a few days after
+    the content it counted. The September signals are the real-clock run that
+    re-fired on the same items. Two items carry no Publication Time.
+    """
+    topic_id = await make_topic(name="Integration Test Topic situation detail")
+    async with db_pool.acquire() as conn:
+        circles = await _add_cluster(conn, topic_id, "Youth Grievance: cjp")
+        spread = await _add_cluster(conn, topic_id, "Student Grievance Movement Expansion")
+        call = await _add_cluster(conn, topic_id, "Protests against education policy reforms")
+
+        may_19 = await _add_items(
+            conn, topic_id, circles, source_ids=sources[0:3], published_at=_at(5, 19)
+        )
+        await _add_items(conn, topic_id, circles, source_ids=sources[3:5], published_at=_at(5, 26))
+        june = await _add_items(
+            conn, topic_id, spread, source_ids=sources[3:7], published_at=_at(6, 14)
+        )
+        await _add_items(conn, topic_id, spread, source_ids=sources[7:9], published_at=_at(6, 21))
+        await _add_items(conn, topic_id, spread, source_ids=sources[9:10], published_at=None)
+        stating = await _add_items(
+            conn, topic_id, call, source_ids=sources[8:11], published_at=_at(7, 10)
+        )
+        await _add_items(conn, topic_id, call, source_ids=sources[11:12], published_at=_at(7, 30))
+        undated_call = await _add_items(
+            conn, topic_id, call, source_ids=sources[0:1], published_at=None
+        )
+        # Too poor to cluster, so too poor to stand as evidence.
+        await _add_items(
+            conn,
+            topic_id,
+            call,
+            source_ids=sources[1:2],
+            published_at=_at(8, 2),
+            content_quality="low_quality",
+        )
+
+        await _add_identifiers(
+            conn, may_19[0], [("UPI", "cjpfund@okaxis"), ("URL_DOMAIN", "thehindu.com")]
+        )
+        await _add_identifiers(
+            conn,
+            june[0],
+            [
+                ("UPI", "cjpfund@okaxis"),
+                ("TELEGRAM_HANDLE", "@CJP_Official_Updates"),
+                ("PHONE_IN", "+919876543210"),
+                ("URL_DOMAIN", "thehindu.com"),
+                ("PERSON", "Ravi Kumar"),
+            ],
+        )
+        await _add_identifiers(
+            conn,
+            stating[0],
+            [
+                ("TELEGRAM_HANDLE", "@cjp_official_updates"),
+                ("PHONE_IN", "+919876543210"),
+                ("URL_DOMAIN", "thehindu.com"),
+                ("PERSON", "Ravi Kumar"),
+            ],
+        )
+
+        def convergence(isc: int) -> dict[str, Any]:
+            return {"independent_source_count": isc}
+
+        signals = {
+            "circles_may": await _add_signal(
+                conn,
+                topic_id,
+                circles,
+                "multi_source_convergence",
+                created_at=_at(5, 22),
+                evidence=convergence(3),
+                description="3 independent sources carrying one narrative",
+            ),
+            "circles_june": await _add_signal(
+                conn,
+                topic_id,
+                circles,
+                "multi_source_convergence",
+                created_at=_at(6, 1),
+                evidence=convergence(5),
+                description="5 independent sources carrying one narrative",
+            ),
+            "spread": await _add_signal(
+                conn,
+                topic_id,
+                spread,
+                "multi_source_convergence",
+                created_at=_at(6, 24),
+                evidence=convergence(6),
+                description="6 independent sources carrying one narrative",
+            ),
+            "call": await _add_signal(
+                conn,
+                topic_id,
+                call,
+                "mobilization_call",
+                created_at=_at(7, 12),
+                evidence={
+                    "cluster_id": call,
+                    "content_item_ids": [stating[0], stating[1], undated_call[0]],
+                    "extracted_date": "2026-07-20",
+                },
+                description="A public call names 2026-07-20",
+            ),
+            "call_converges": await _add_signal(
+                conn,
+                topic_id,
+                call,
+                "multi_source_convergence",
+                created_at=_at(7, 31),
+                evidence=convergence(4),
+                description="4 independent sources carrying one narrative",
+            ),
+        }
+        # The real-clock run, re-firing on items published months earlier.
+        for name, cluster_id in (("circles", circles), ("spread", spread), ("call", call)):
+            signals[f"phantom_{name}"] = await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "multi_source_convergence",
+                created_at=_at(9, 16),
+                evidence=convergence(10),
+                description="10 independent sources carrying one narrative",
+            )
+        # Fired by the identifier engine on no cluster, so it belongs to no Situation.
+        await _add_signal(
+            conn,
+            topic_id,
+            None,
+            "identifier_convergence",
+            created_at=_at(9, 16),
+            evidence={"identifier_type": "UPI_ID"},
+            description="One UPI ID across 3 sources",
+        )
+    return {
+        "topic_id": topic_id,
+        "clusters": {"circles": circles, "spread": spread, "call": call},
+        "signals": signals,
+        "items": {"stating": stating, "undated_call": undated_call[0]},
+        "sources": sources,
+    }
+
+
+@pytest.fixture
+async def other_org(db_pool) -> AsyncIterator[str]:
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO organizations (id, name, slug, is_active, created_at, "
+            "updated_at, labels) VALUES ($1, $1, $1, true, NOW(), NOW(), $2::jsonb) "
+            "ON CONFLICT (id) DO NOTHING",
+            OTHER_ORG_ID,
+            LABELS_JSON,
+        )
+    yield OTHER_ORG_ID
+    async with db_pool.acquire() as conn:
+        await conn.execute("DELETE FROM organizations WHERE id = $1", OTHER_ORG_ID)
+
+
+@pytest.fixture
+async def client(db_pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
+    """The real application against the test database, lifespan not run."""
+
+    async def _override_get_db() -> AsyncIterator[DBConnection]:
+        async with db_pool.acquire() as conn:
+            yield conn
+
+    app.dependency_overrides[get_db] = _override_get_db
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://seam") as http:
+        yield http
+    app.dependency_overrides.pop(get_db, None)
+
+
+def _auth(org_id: str) -> dict[str, str]:
+    token = create_access_token(
+        subject=f"user-{org_id}", username=f"analyst@{org_id}", role="analyst", org_id=org_id
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+async def situation_id(db_pool, youth_grievance) -> str:
+    from anveshak.analyst.jobs import bind_situations_job
+
+    class _Queue:
+        async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+    await bind_situations_job({"db_pool": db_pool, "redis": _Queue()}, youth_grievance["topic_id"])
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id FROM situations WHERE topic_id = $1", youth_grievance["topic_id"]
+        )
+    assert len(rows) == 1, "the three clusters should bind into one Situation"
+    return rows[0]["id"]
+
+
+async def _detail(
+    client: httpx.AsyncClient, topic_id: str, situation_id: str, org_id: str = TEST_ORG_ID
+) -> httpx.Response:
+    return await client.get(
+        f"/api/v1/topics/{topic_id}/situations/{situation_id}", headers=_auth(org_id)
+    )
+
+
+async def _evidence(
+    client: httpx.AsyncClient,
+    topic_id: str,
+    situation_id: str,
+    signal_id: str,
+    org_id: str = TEST_ORG_ID,
+) -> httpx.Response:
+    return await client.get(
+        f"/api/v1/topics/{topic_id}/situations/{situation_id}/timeline/{signal_id}/evidence",
+        headers=_auth(org_id),
+    )
+
+
+def _day(iso: str) -> str:
+    return iso[:10]
+
+
+# ---------------------------------------------------------------------------
+# The timeline
+# ---------------------------------------------------------------------------
+
+
+class TestTimelineIsOnPublicationTime:
+    async def test_the_timeline_spans_the_arc_with_no_september_entry(
+        self, client, youth_grievance, situation_id
+    ):
+        response = await _detail(client, youth_grievance["topic_id"], situation_id)
+
+        assert response.status_code == 200
+        days = [_day(e["published_at"]) for e in response.json()["timeline"]]
+        assert days[0] == "2026-05-19"
+        assert days[-1] == "2026-07-30"
+        assert not [d for d in days if d.startswith("2026-09")]
+
+    async def test_entries_are_in_date_order(self, client, youth_grievance, situation_id):
+        timeline = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "timeline"
+        ]
+
+        dates = [e["published_at"] for e in timeline]
+        assert dates == sorted(dates)
+
+    async def test_a_signal_sits_at_the_latest_publication_among_its_evidence(
+        self, client, youth_grievance, situation_id
+    ):
+        """Convergence counted on 2026-06-01 had seen the May 19 and May 26 items."""
+        timeline = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "timeline"
+        ]
+        by_signal = {e["signal_id"]: e for e in timeline}
+        signals = youth_grievance["signals"]
+
+        assert _day(by_signal[signals["circles_may"]]["published_at"]) == "2026-05-19"
+        june = by_signal[signals["circles_june"]]
+        assert _day(june["earliest_published_at"]) == "2026-05-19"
+        assert _day(june["published_at"]) == "2026-05-26"
+        assert june["evidence_item_count"] == 5
+
+    async def test_the_september_run_lands_on_the_dates_its_items_were_published(
+        self, client, youth_grievance, situation_id
+    ):
+        timeline = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "timeline"
+        ]
+        by_signal = {e["signal_id"]: e for e in timeline}
+        signals = youth_grievance["signals"]
+
+        assert _day(by_signal[signals["phantom_circles"]]["published_at"]) == "2026-05-26"
+        assert _day(by_signal[signals["phantom_spread"]]["published_at"]) == "2026-06-21"
+        assert _day(by_signal[signals["phantom_call"]]["published_at"]) == "2026-07-30"
+
+    async def test_each_entry_names_the_signal_type_that_produced_it(
+        self, client, youth_grievance, situation_id
+    ):
+        timeline = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "timeline"
+        ]
+        by_signal = {e["signal_id"]: e for e in timeline}
+
+        assert by_signal[youth_grievance["signals"]["call"]]["signal_type"] == "mobilization_call"
+        assert by_signal[youth_grievance["signals"]["spread"]]["signal_type"] == (
+            "multi_source_convergence"
+        )
+
+    async def test_a_signal_on_no_member_cluster_is_not_on_the_timeline(
+        self, client, youth_grievance, situation_id
+    ):
+        timeline = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "timeline"
+        ]
+
+        assert {e["signal_type"] for e in timeline} == {
+            "multi_source_convergence",
+            "mobilization_call",
+        }
+        assert len(timeline) == len(youth_grievance["signals"])
+
+    async def test_items_lacking_a_publication_time_are_a_footnote_count(
+        self, client, youth_grievance, situation_id
+    ):
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["undated_item_count"] == 2
+        assert detail["undated_signal_count"] == 0
+
+    async def test_a_signal_with_only_undated_evidence_is_counted_not_dated(
+        self, db_pool, client, youth_grievance, situation_id
+    ):
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                youth_grievance["topic_id"],
+                youth_grievance["clusters"]["call"],
+                "mobilization_call",
+                created_at=_at(9, 16),
+                evidence={"content_item_ids": [youth_grievance["items"]["undated_call"]]},
+                description="A public call with no date of its own",
+            )
+
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["undated_signal_count"] == 1
+        assert len(detail["timeline"]) == len(youth_grievance["signals"])
+
+    async def test_undated_evidence_outside_the_member_clusters_is_counted(
+        self, db_pool, client, make_topic, sources, youth_grievance, situation_id
+    ):
+        """A signal can name an item that clustering left out of the cluster."""
+        topic_id = youth_grievance["topic_id"]
+        async with db_pool.acquire() as conn:
+            unclustered = await _add_items(
+                conn, topic_id, None, source_ids=sources[2:3], published_at=None
+            )
+            await _add_signal(
+                conn,
+                topic_id,
+                youth_grievance["clusters"]["call"],
+                "mobilization_call",
+                created_at=_at(7, 14),
+                evidence={
+                    "content_item_ids": [youth_grievance["items"]["stating"][2], unclustered[0]]
+                },
+                description="A public call repeated",
+            )
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["undated_item_count"] == 3
+
+    async def test_the_detail_carries_the_listed_figures_and_labels(
+        self, client, youth_grievance, situation_id
+    ):
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["id"] == situation_id
+        assert detail["cluster_count"] == 3
+        assert detail["independent_source_count"] == 12
+        assert {n["id"] for n in detail["narratives"]} == set(youth_grievance["clusters"].values())
+        assert detail["labels"]["classification"] == "OPEN"
+        assert detail["labels"]["topic_id"] == youth_grievance["topic_id"]
+
+
+# ---------------------------------------------------------------------------
+# Binding identifiers
+# ---------------------------------------------------------------------------
+
+
+class TestBindingIdentifiers:
+    async def test_the_identifiers_shared_across_member_clusters_are_one_set(
+        self, client, youth_grievance, situation_id
+    ):
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        shown = {
+            (i["entity_type"], i["entity_text"].lower(), i["cluster_count"])
+            for i in detail["binding_identifiers"]
+        }
+        assert shown == {
+            ("UPI", "cjpfund@okaxis", 2),
+            ("TELEGRAM_HANDLE", "@cjp_official_updates", 2),
+            ("PHONE_IN", "+919876543210", 2),
+            ("URL_DOMAIN", "thehindu.com", 3),
+        }
+
+    async def test_a_news_domain_is_shown_but_not_as_binding_on_its_own(
+        self, client, youth_grievance, situation_id
+    ):
+        """Every cluster cites the same news sites; that is not FIR material."""
+        identifiers = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "binding_identifiers"
+        ]
+
+        alone = {i["entity_type"]: i["binds_alone"] for i in identifiers}
+        assert alone == {
+            "UPI": True,
+            "TELEGRAM_HANDLE": True,
+            "PHONE_IN": True,
+            "URL_DOMAIN": False,
+        }
+        assert identifiers[-1]["entity_type"] == "URL_DOMAIN"
+
+    async def test_identifier_detail_fails_open_with_a_log(
+        self, client, youth_grievance, situation_id, monkeypatch
+    ):
+        from anveshak.api.db import situations as situations_db
+
+        async def _broken(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            raise asyncpg.PostgresError("identifier lookup failed")
+
+        monkeypatch.setattr(situations_db, "list_binding_identifiers", _broken)
+
+        with structlog.testing.capture_logs() as logs:
+            response = await _detail(client, youth_grievance["topic_id"], situation_id)
+
+        assert response.status_code == 200
+        detail = response.json()
+        assert detail["binding_identifiers"] is None
+        assert len(detail["timeline"]) == len(youth_grievance["signals"])
+        assert any(
+            entry["event"] == "situations.detail.enrichment_failed"
+            and entry["step"] == "binding_identifiers"
+            and entry["log_level"] == "warning"
+            for entry in logs
+        )
+
+
+# ---------------------------------------------------------------------------
+# Drill-down
+# ---------------------------------------------------------------------------
+
+
+class TestEvidenceDrillDown:
+    async def test_an_entry_shows_its_content_items_with_source_and_credibility(
+        self, client, youth_grievance, situation_id
+    ):
+        signals = youth_grievance["signals"]
+        response = await _evidence(
+            client, youth_grievance["topic_id"], situation_id, signals["call"]
+        )
+
+        assert response.status_code == 200
+        evidence = response.json()
+        assert evidence["signal_type"] == "mobilization_call"
+        items = evidence["items"]
+        # Dated first, oldest first, then by source; the undated item last.
+        assert [i["id"] for i in items] == [
+            *youth_grievance["items"]["stating"][0:2],
+            youth_grievance["items"]["undated_call"],
+        ]
+        assert items[0]["source_name"].startswith("Test Source situation detail")
+        assert isinstance(items[0]["source_credibility"], float)
+        assert items[-1]["published_at"] is None
+
+    async def test_the_evidence_window_runs_from_earliest_to_latest(
+        self, client, youth_grievance, situation_id
+    ):
+        evidence = (
+            await _evidence(
+                client,
+                youth_grievance["topic_id"],
+                situation_id,
+                youth_grievance["signals"]["circles_june"],
+            )
+        ).json()
+
+        assert _day(evidence["earliest_published_at"]) == "2026-05-19"
+        assert _day(evidence["published_at"]) == "2026-05-26"
+        assert len(evidence["items"]) == 5
+
+    async def test_evidence_counted_by_a_pass_excludes_what_was_published_after_it(
+        self, client, youth_grievance, situation_id
+    ):
+        evidence = (
+            await _evidence(
+                client,
+                youth_grievance["topic_id"],
+                situation_id,
+                youth_grievance["signals"]["circles_may"],
+            )
+        ).json()
+
+        assert {_day(i["published_at"]) for i in evidence["items"]} == {"2026-05-19"}
+
+    async def test_low_quality_items_are_not_evidence(self, client, youth_grievance, situation_id):
+        evidence = (
+            await _evidence(
+                client,
+                youth_grievance["topic_id"],
+                situation_id,
+                youth_grievance["signals"]["phantom_call"],
+            )
+        ).json()
+
+        assert "2026-08-02" not in {_day(i["published_at"]) for i in evidence["items"]}
+        assert len(evidence["items"]) == 4
+
+    async def test_a_signal_outside_the_situation_is_not_found(
+        self, client, youth_grievance, situation_id
+    ):
+        response = await _evidence(
+            client, youth_grievance["topic_id"], situation_id, str(uuid.uuid4())
+        )
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Timeline entry not found"}
+
+
+# ---------------------------------------------------------------------------
+# Access
+# ---------------------------------------------------------------------------
+
+
+class TestAccess:
+    async def test_another_organisation_is_refused_the_situation(
+        self, client, youth_grievance, situation_id, other_org
+    ):
+        response = await _detail(client, youth_grievance["topic_id"], situation_id, other_org)
+
+        assert response.status_code == 404
+
+    async def test_another_organisation_is_refused_the_evidence(
+        self, client, youth_grievance, situation_id, other_org
+    ):
+        response = await _evidence(
+            client,
+            youth_grievance["topic_id"],
+            situation_id,
+            youth_grievance["signals"]["call"],
+            other_org,
+        )
+
+        assert response.status_code == 404
+
+    async def test_a_situation_is_not_found_under_another_topic(
+        self, client, make_topic, youth_grievance, situation_id
+    ):
+        elsewhere = await make_topic(name="Integration Test Topic situation detail elsewhere")
+
+        response = await _detail(client, elsewhere, situation_id)
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Situation not found"}
+
+    async def test_an_unknown_situation_is_not_found(self, client, youth_grievance, situation_id):
+        response = await _detail(client, youth_grievance["topic_id"], str(uuid.uuid4()))
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Situation not found"}
+
+
+# ---------------------------------------------------------------------------
+# Frontend fixtures
+# ---------------------------------------------------------------------------
+
+
+class TestFrontendFixtures:
+    async def test_the_responses_are_written_for_the_frontend_test(
+        self, client, youth_grievance, situation_id
+    ):
+        """The frontend renders the payloads these routes really produce.
+
+        Values that change per run are replaced with stable ones, so the
+        committed files only change when the contract does.
+        """
+        topic_id = youth_grievance["topic_id"]
+        detail = (await _detail(client, topic_id, situation_id)).json()
+        call = youth_grievance["signals"]["call"]
+        evidence = (await _evidence(client, topic_id, situation_id, call)).json()
+
+        ids: dict[str, str] = {situation_id: "situation-1", topic_id: "topic-youth-grievance"}
+        for i, narrative in enumerate(detail["narratives"], start=1):
+            ids[narrative["id"]] = f"narrative-{i}"
+        for i, entry in enumerate(detail["timeline"], start=1):
+            ids[entry["signal_id"]] = f"signal-{i}"
+        for i, source_id in enumerate(youth_grievance["sources"], start=1):
+            ids[source_id] = f"source-{i}"
+        for i, item in enumerate(evidence["items"], start=1):
+            ids[item["id"]] = f"item-{i}"
+
+        def stable(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: stable(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [stable(v) for v in value]
+            if isinstance(value, str):
+                for real, pinned in ids.items():
+                    value = value.replace(real, pinned)
+                return value
+            return value
+
+        detail = stable(detail)
+        detail["created_at"] = "2026-07-30T09:00:00Z"
+        evidence = stable(evidence)
+        for item in evidence["items"]:
+            item["url"] = f"https://example.com/{item['id']}"
+            item["title"] = f"Post {item['id']}"
+
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        DETAIL_FIXTURE.write_text(json.dumps(detail, indent=2, sort_keys=True) + "\n")
+        EVIDENCE_FIXTURE.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")

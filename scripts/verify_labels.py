@@ -90,6 +90,18 @@ EXEMPT_MODELS: dict[str, str] = {
         "SituationSummary.former_names, never persisted or transmitted on its own, "
         "so it inherits its parent's labels."
     ),
+    "anveshak.models.situation.SituationTimelineEntry": (
+        "Nested value object, only ever a list on SituationDetail.timeline, "
+        "never persisted or transmitted on its own, so it inherits SituationDetail's labels."
+    ),
+    "anveshak.models.situation.SituationIdentifier": (
+        "Nested value object, only ever a list on SituationDetail.binding_identifiers, "
+        "never persisted or transmitted on its own, so it inherits SituationDetail's labels."
+    ),
+    "anveshak.models.situation.SituationEvidenceItem": (
+        "Nested value object, only ever a list on SituationEvidence.items, "
+        "never persisted or transmitted on its own, so it inherits SituationEvidence's labels."
+    ),
 }
 
 

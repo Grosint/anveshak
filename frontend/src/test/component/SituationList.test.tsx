@@ -1,5 +1,5 @@
 /**
- * Situation list - issues #60, #62.
+ * Situation list - issues #60, #62, #63.
  *
  * Rendered against the list route's real response: both fixtures are written
  * by tests/integration/test_situation_binding_pipeline.py, one after it binds
@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { SituationList } from '../../components/intelligence/SituationList'
 import situationsFixture from '../fixtures/situations.json'
 import namedFixture from '../fixtures/situations_named.json'
@@ -30,7 +31,9 @@ function renderList(topicId = 'topic-youth-grievance', onSelectNarrative?: (n: u
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <SituationList topicId={topicId} onSelectNarrative={onSelectNarrative} />
+      <MemoryRouter>
+        <SituationList topicId={topicId} onSelectNarrative={onSelectNarrative} />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
@@ -150,6 +153,26 @@ describe('SituationList', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
 
     expect(await screen.findByText(/Could not request a new name/)).toBeInTheDocument()
+  })
+
+  it('links each Situation to its own page under the Topic', async () => {
+    mockList.mockResolvedValue(namedFixture)
+    renderList('topic-youth-grievance')
+
+    const link = await screen.findByRole('link', {
+      name: 'Campus reading circles harden into a dated public call',
+    })
+    expect(link).toHaveAttribute('href', '/topics/topic-youth-grievance/situations/situation-1')
+  })
+
+  it('links an unnamed Situation to its page too', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    renderList('topic-youth-grievance')
+
+    expect(await screen.findByRole('link', { name: 'Unnamed Situation' })).toHaveAttribute(
+      'href',
+      '/topics/topic-youth-grievance/situations/situation-1',
+    )
   })
 
   it('renders an explicit empty state for a Topic with no Situations', async () => {

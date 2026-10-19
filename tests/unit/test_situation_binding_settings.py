@@ -90,3 +90,29 @@ class TestSituationBindingInvariants:
         s = AnalystSettings()
         assert s.situation_binding_weights == {"UPI": 2.5}
         assert s.situation_binding_threshold == 2.0
+
+
+@pytest.mark.unit
+class TestTheApiReadsTheSameWeights:
+    """The detail page shows which identifiers bound a Situation (#63).
+
+    It reads the weights and threshold the binder used. Defaults that drift
+    apart would show an analyst a type as binding that the binder ignores, or
+    hide one it used.
+    """
+
+    def test_the_api_default_matches_the_analyst_default(self):
+        from anveshak.api.settings import Settings as ApiSettings
+
+        api, analyst = ApiSettings(), AnalystSettings()
+        assert api.situation_binding_weights == analyst.situation_binding_weights
+        assert api.situation_binding_threshold == analyst.situation_binding_threshold
+
+    def test_both_read_the_same_environment_variable(self, monkeypatch):
+        from anveshak.api.settings import Settings as ApiSettings
+
+        monkeypatch.setenv("SITUATION_BINDING_WEIGHTS", '{"UPI": 2.5}')
+        monkeypatch.setenv("SITUATION_BINDING_THRESHOLD", "2.0")
+        for s in (ApiSettings(), AnalystSettings()):
+            assert s.situation_binding_weights == {"UPI": 2.5}
+            assert s.situation_binding_threshold == 2.0
