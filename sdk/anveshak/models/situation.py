@@ -5,7 +5,8 @@ the binding job writes; SituationSummary is what the API hands an analyst,
 with figures computed from the member clusters on every read.
 """
 
-from datetime import datetime
+from datetime import date, datetime
+from enum import Enum
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -64,6 +65,50 @@ class SituationNarrative(BaseModel):
     label: str
 
 
+class SituationPhase(str, Enum):
+    """Where a Situation stands in its own life (#64), derived on read.
+
+    Every date it is derived from is a Publication Time. There is
+    deliberately no event phase: Anveshak observes that a date was stated,
+    never that an event occurred.
+    """
+
+    # Activity inside the quiet window, and neither of the phases below.
+    FORMING = "forming"
+    # A mobilisation call whose stated date is still ahead of Reference Time,
+    # or which was published inside the quiet window.
+    MOBILISING = "mobilising"
+    # No signal and no member content published inside the quiet window.
+    QUIET = "quiet"
+    # New convergence after a silence longer than the resurgent window.
+    RESURGENT = "resurgent"
+
+
+class SituationWarning(BaseModel):
+    """How early a stated date was knowable, and how long it was watched (#64).
+
+    warning_time_days is stated_date minus first_stated_at, the earliest
+    Publication Time of an item stating that date: the lead time a reader of
+    the open source had. observed_for_days is stated_date minus the
+    Situation's earliest signal date: how long the Situation was visible
+    before it. They are different claims and never substituted for each
+    other. observed_for_days is None when no signal is dated before the
+    stated date, since a negative figure would be detection lag, which is
+    not analyst-facing.
+
+    Absent from a Situation with no mobilisation call stating a future date,
+    rather than reported as zero. Exists only inside SituationSummary and
+    inherits its labels.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+    stated_date: date
+    first_stated_at: datetime
+    warning_time_days: int
+    observed_for_days: Optional[int]
+
+
 class SituationSummary(BaseModel):
     """One row of a Topic's Situation list.
 
@@ -71,6 +116,11 @@ class SituationSummary(BaseModel):
     clusters, counted rather than summed, so a source reporting in two member
     clusters counts once. former_names lists the names the Situation carried
     before its current one, most recent first.
+
+    unacknowledged_signal_count is the Situation's signals still in status
+    new, so an analyst sees what changed since they last looked without
+    anything tracking their reading. warning is None when no mobilisation
+    call states a future date.
     """
 
     model_config = ConfigDict(strict=True)
@@ -85,6 +135,9 @@ class SituationSummary(BaseModel):
     former_names: list[SituationFormerName]
     cluster_count: int
     independent_source_count: int
+    phase: SituationPhase
+    unacknowledged_signal_count: int
+    warning: Optional[SituationWarning]
     created_at: datetime
     narratives: list[SituationNarrative]
     labels: Labels

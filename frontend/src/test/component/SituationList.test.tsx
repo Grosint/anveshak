@@ -1,5 +1,5 @@
 /**
- * Situation list - issues #60, #62, #63.
+ * Situation list - issues #60, #62, #63, #64.
  *
  * Rendered against the list route's real response: both fixtures are written
  * by tests/integration/test_situation_binding_pipeline.py, one after it binds
@@ -13,6 +13,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { SituationList } from '../../components/intelligence/SituationList'
 import situationsFixture from '../fixtures/situations.json'
 import namedFixture from '../fixtures/situations_named.json'
+import signalledFixture from '../fixtures/situations_signalled.json'
 
 const mockList = vi.fn()
 const mockRename = vi.fn()
@@ -187,5 +188,42 @@ describe('SituationList', () => {
     renderList()
 
     expect(await screen.findByText(/Could not load Situations/)).toBeInTheDocument()
+  })
+
+  it('shows each Situation\'s phase as a badge', async () => {
+    mockList.mockResolvedValue(signalledFixture)
+    renderList()
+
+    const [item] = await screen.findAllByRole('listitem', { name: /Situation/ })
+    expect(within(item).getByLabelText('Situation phase')).toHaveTextContent('Quiet')
+  })
+
+  it('shows how many of a Situation\'s signals are still unacknowledged', async () => {
+    mockList.mockResolvedValue(signalledFixture)
+    renderList()
+
+    expect(await screen.findByText('7 new signals')).toBeInTheDocument()
+  })
+
+  it('says a Situation has no new signals rather than showing nothing', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    renderList()
+
+    expect(await screen.findByText('No new signals')).toBeInTheDocument()
+  })
+
+  it('shows the Warning Time only where a date was stated', async () => {
+    mockList.mockResolvedValue(signalledFixture)
+    renderList()
+
+    expect(await screen.findByText(/10 days of warning before 20 Jul 2026/)).toBeInTheDocument()
+  })
+
+  it('shows no Warning Time for a Situation with no mobilisation call', async () => {
+    mockList.mockResolvedValue(situationsFixture)
+    renderList()
+
+    await screen.findByText('Unnamed Situation')
+    expect(screen.queryByText(/warning/i)).not.toBeInTheDocument()
   })
 })

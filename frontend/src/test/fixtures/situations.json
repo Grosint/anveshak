@@ -28,6 +28,9 @@
         "label": "Protests against education policy reforms"
       }
     ],
-    "topic_id": "topic-youth-grievance"
+    "phase": "quiet",
+    "topic_id": "topic-youth-grievance",
+    "unacknowledged_signal_count": 0,
+    "warning": null
   }
 ]

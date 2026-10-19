@@ -13,8 +13,10 @@ from .situation import (
     SituationFormerName,
     SituationIdentifier,
     SituationNarrative,
+    SituationPhase,
     SituationSummary,
     SituationTimelineEntry,
+    SituationWarning,
 )
 from .source import CredibilityAuditLog, Source
 from .topic import Topic, TopicStatus
@@ -38,8 +40,10 @@ __all__ = [
     "SituationFormerName",
     "SituationIdentifier",
     "SituationNarrative",
+    "SituationPhase",
     "SituationSummary",
     "SituationTimelineEntry",
+    "SituationWarning",
     "Report",
     "ReportType",
     "ReportSourceWarning",

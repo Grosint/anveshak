@@ -657,6 +657,9 @@
             "title": "Narratives",
             "type": "array"
           },
+          "phase": {
+            "$ref": "#/components/schemas/SituationPhase"
+          },
           "timeline": {
             "items": {
               "$ref": "#/components/schemas/SituationTimelineEntry"
@@ -668,6 +671,10 @@
             "title": "Topic Id",
             "type": "string"
           },
+          "unacknowledged_signal_count": {
+            "title": "Unacknowledged Signal Count",
+            "type": "integer"
+          },
           "undated_item_count": {
             "title": "Undated Item Count",
             "type": "integer"
@@ -675,6 +682,16 @@
           "undated_signal_count": {
             "title": "Undated Signal Count",
             "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SituationWarning"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -685,6 +702,9 @@
           "former_names",
           "cluster_count",
           "independent_source_count",
+          "phase",
+          "unacknowledged_signal_count",
+          "warning",
           "created_at",
           "narratives",
           "labels",
@@ -903,8 +923,19 @@
         "title": "SituationNarrative",
         "type": "object"
       },
+      "SituationPhase": {
+        "description": "Where a Situation stands in its own life (#64), derived on read.\n\nEvery date it is derived from is a Publication Time. There is\ndeliberately no event phase: Anveshak observes that a date was stated,\nnever that an event occurred.",
+        "enum": [
+          "forming",
+          "mobilising",
+          "quiet",
+          "resurgent"
+        ],
+        "title": "SituationPhase",
+        "type": "string"
+      },
       "SituationSummary": {
-        "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once. former_names lists the names the Situation carried\nbefore its current one, most recent first.",
+        "description": "One row of a Topic's Situation list.\n\nindependent_source_count is distinct sources across the union of member\nclusters, counted rather than summed, so a source reporting in two member\nclusters counts once. former_names lists the names the Situation carried\nbefore its current one, most recent first.\n\nunacknowledged_signal_count is the Situation's signals still in status\nnew, so an analyst sees what changed since they last looked without\nanything tracking their reading. warning is None when no mobilisation\ncall states a future date.",
         "properties": {
           "cluster_count": {
             "title": "Cluster Count",
@@ -963,9 +994,26 @@
             "title": "Narratives",
             "type": "array"
           },
+          "phase": {
+            "$ref": "#/components/schemas/SituationPhase"
+          },
           "topic_id": {
             "title": "Topic Id",
             "type": "string"
+          },
+          "unacknowledged_signal_count": {
+            "title": "Unacknowledged Signal Count",
+            "type": "integer"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SituationWarning"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -976,6 +1024,9 @@
           "former_names",
           "cluster_count",
           "independent_source_count",
+          "phase",
+          "unacknowledged_signal_count",
+          "warning",
           "created_at",
           "narratives",
           "labels"
@@ -1027,6 +1078,44 @@
           "evidence_item_count"
         ],
         "title": "SituationTimelineEntry",
+        "type": "object"
+      },
+      "SituationWarning": {
+        "description": "How early a stated date was knowable, and how long it was watched (#64).\n\nwarning_time_days is stated_date minus first_stated_at, the earliest\nPublication Time of an item stating that date: the lead time a reader of\nthe open source had. observed_for_days is stated_date minus the\nSituation's earliest signal date: how long the Situation was visible\nbefore it. They are different claims and never substituted for each\nother. observed_for_days is None when no signal is dated before the\nstated date, since a negative figure would be detection lag, which is\nnot analyst-facing.\n\nAbsent from a Situation with no mobilisation call stating a future date,\nrather than reported as zero. Exists only inside SituationSummary and\ninherits its labels.",
+        "properties": {
+          "first_stated_at": {
+            "format": "date-time",
+            "title": "First Stated At",
+            "type": "string"
+          },
+          "observed_for_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed For Days"
+          },
+          "stated_date": {
+            "format": "date",
+            "title": "Stated Date",
+            "type": "string"
+          },
+          "warning_time_days": {
+            "title": "Warning Time Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stated_date",
+          "first_stated_at",
+          "warning_time_days",
+          "observed_for_days"
+        ],
+        "title": "SituationWarning",
         "type": "object"
       },
       "TiplineIngestRequest": {

@@ -7,12 +7,15 @@ import { useProvenance } from '../contexts/provenance'
 import { ProvenancePanel } from '../components/provenance/ProvenancePanel'
 import { SituationTimeline } from '../components/situations/SituationTimeline'
 import { SituationEvidencePanel } from '../components/situations/SituationEvidencePanel'
+import { SituationPhaseBadge } from '../components/situations/SituationPhaseBadge'
+import { UnacknowledgedSignals } from '../components/situations/UnacknowledgedSignals'
+import { SituationWarningPanel } from '../components/situations/SituationWarningPanel'
 import { spacedName } from '../components/situations/format'
 import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
 
 /**
- * A Situation's own page - issue #63. See ADR 0008.
+ * A Situation's own page - issues #63, #64. See ADR 0008.
  *
  * The arc of one developing story as a single dated line: every date is a
  * Publication Time, every entry names the signal type behind it and opens
@@ -20,6 +23,10 @@ import { Spinner } from '../components/ui/Spinner'
  * that bound the Situation's narratives are shown together, so the analyst
  * can judge the join before relying on it, and take them into an FIR as one
  * connected set.
+ *
+ * The header carries the phase and how many signals are unacknowledged, and
+ * Warning Time sits apart from Observed For, with no field at all for a
+ * Situation whose content stated no future date (#64).
  */
 export default function SituationDetail() {
   const { topicId = '', situationId = '' } = useParams<{ topicId: string; situationId: string }>()
@@ -91,6 +98,7 @@ export default function SituationDetail() {
           </p>
         )}
         <div className="flex items-center gap-2 mt-2 flex-wrap">
+          <SituationPhaseBadge phase={situation.phase} />
           <Badge variant="accent">
             {situation.cluster_count} {situation.cluster_count === 1 ? 'narrative' : 'narratives'}
           </Badge>
@@ -98,10 +106,15 @@ export default function SituationDetail() {
             {situation.independent_source_count} independent{' '}
             {situation.independent_source_count === 1 ? 'source' : 'sources'}
           </span>
+          <span aria-hidden="true" className="text-xs text-text-muted">·</span>
+          <span className="text-xs">
+            <UnacknowledgedSignals count={situation.unacknowledged_signal_count} />
+          </span>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <SituationWarningPanel warning={situation.warning} />
         <section aria-label="Binding identifiers">
           <h2 className="text-[11px] font-bold text-text-muted uppercase tracking-widest mb-1">
             Binding identifiers

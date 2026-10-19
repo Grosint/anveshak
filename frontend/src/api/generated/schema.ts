@@ -3127,14 +3127,18 @@ export interface components {
             named_at: string | null;
             /** Narratives */
             narratives: components["schemas"]["SituationNarrative"][];
+            phase: components["schemas"]["SituationPhase"];
             /** Timeline */
             timeline: components["schemas"]["SituationTimelineEntry"][];
             /** Topic Id */
             topic_id: string;
+            /** Unacknowledged Signal Count */
+            unacknowledged_signal_count: number;
             /** Undated Item Count */
             undated_item_count: number;
             /** Undated Signal Count */
             undated_signal_count: number;
+            warning: components["schemas"]["SituationWarning"] | null;
         };
         /**
          * SituationEvidence
@@ -3243,6 +3247,16 @@ export interface components {
             label: string;
         };
         /**
+         * SituationPhase
+         * @description Where a Situation stands in its own life (#64), derived on read.
+         *
+         *     Every date it is derived from is a Publication Time. There is
+         *     deliberately no event phase: Anveshak observes that a date was stated,
+         *     never that an event occurred.
+         * @enum {string}
+         */
+        SituationPhase: "forming" | "mobilising" | "quiet" | "resurgent";
+        /**
          * SituationSummary
          * @description One row of a Topic's Situation list.
          *
@@ -3250,6 +3264,11 @@ export interface components {
          *     clusters, counted rather than summed, so a source reporting in two member
          *     clusters counts once. former_names lists the names the Situation carried
          *     before its current one, most recent first.
+         *
+         *     unacknowledged_signal_count is the Situation's signals still in status
+         *     new, so an analyst sees what changed since they last looked without
+         *     anything tracking their reading. warning is None when no mobilisation
+         *     call states a future date.
          */
         SituationSummary: {
             /** Cluster Count */
@@ -3272,8 +3291,12 @@ export interface components {
             named_at: string | null;
             /** Narratives */
             narratives: components["schemas"]["SituationNarrative"][];
+            phase: components["schemas"]["SituationPhase"];
             /** Topic Id */
             topic_id: string;
+            /** Unacknowledged Signal Count */
+            unacknowledged_signal_count: number;
+            warning: components["schemas"]["SituationWarning"] | null;
         };
         /**
          * SituationTimelineEntry
@@ -3307,6 +3330,39 @@ export interface components {
             signal_id: string;
             /** Signal Type */
             signal_type: string;
+        };
+        /**
+         * SituationWarning
+         * @description How early a stated date was knowable, and how long it was watched (#64).
+         *
+         *     warning_time_days is stated_date minus first_stated_at, the earliest
+         *     Publication Time of an item stating that date: the lead time a reader of
+         *     the open source had. observed_for_days is stated_date minus the
+         *     Situation's earliest signal date: how long the Situation was visible
+         *     before it. They are different claims and never substituted for each
+         *     other. observed_for_days is None when no signal is dated before the
+         *     stated date, since a negative figure would be detection lag, which is
+         *     not analyst-facing.
+         *
+         *     Absent from a Situation with no mobilisation call stating a future date,
+         *     rather than reported as zero. Exists only inside SituationSummary and
+         *     inherits its labels.
+         */
+        SituationWarning: {
+            /**
+             * First Stated At
+             * Format: date-time
+             */
+            first_stated_at: string;
+            /** Observed For Days */
+            observed_for_days: number | null;
+            /**
+             * Stated Date
+             * Format: date
+             */
+            stated_date: string;
+            /** Warning Time Days */
+            warning_time_days: number;
         };
         /**
          * TiplineIngestRequest

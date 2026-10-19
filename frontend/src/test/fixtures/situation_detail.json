@@ -53,6 +53,7 @@
       "label": "Protests against education policy reforms"
     }
   ],
+  "phase": "quiet",
   "timeline": [
     {
       "cluster_id": "narrative-1",
@@ -128,6 +129,13 @@
     }
   ],
   "topic_id": "topic-youth-grievance",
+  "unacknowledged_signal_count": 7,
   "undated_item_count": 2,
-  "undated_signal_count": 0
+  "undated_signal_count": 0,
+  "warning": {
+    "first_stated_at": "2026-07-10T09:00:00Z",
+    "observed_for_days": 62,
+    "stated_date": "2026-07-20",
+    "warning_time_days": 10
+  }
 }

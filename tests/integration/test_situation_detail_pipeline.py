@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -45,11 +45,18 @@ OTHER_ORG_ID = "org-situation-detail-other"
 
 FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "fixtures"
 DETAIL_FIXTURE = FIXTURES / "situation_detail.json"
+NO_CALL_DETAIL_FIXTURE = FIXTURES / "situation_detail_no_call.json"
+SIGNALLED_LIST_FIXTURE = FIXTURES / "situations_signalled.json"
 EVIDENCE_FIXTURE = FIXTURES / "situation_evidence.json"
 
 
 def _at(month: int, day: int) -> datetime:
     return datetime(2026, month, day, 9, 0, tzinfo=UTC)
+
+
+def _days_ago(days: int) -> datetime:
+    """Relative to the wall clock, which is the Reference Time a read uses."""
+    return datetime.now(UTC) - timedelta(days=days)
 
 
 # ---------------------------------------------------------------------------
@@ -359,21 +366,76 @@ def _auth(org_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest.fixture
-async def situation_id(db_pool, youth_grievance) -> str:
+async def _bind_one(db_pool: asyncpg.Pool, topic_id: str) -> str:
+    """Run the binding job and return the Topic's one Situation."""
     from anveshak.analyst.jobs import bind_situations_job
 
     class _Queue:
         async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-    await bind_situations_job({"db_pool": db_pool, "redis": _Queue()}, youth_grievance["topic_id"])
+    await bind_situations_job({"db_pool": db_pool, "redis": _Queue()}, topic_id)
     async with db_pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT id FROM situations WHERE topic_id = $1", youth_grievance["topic_id"]
-        )
-    assert len(rows) == 1, "the three clusters should bind into one Situation"
+        rows = await conn.fetch("SELECT id FROM situations WHERE topic_id = $1", topic_id)
+    assert len(rows) == 1, "the Topic's clusters should bind into one Situation"
     return rows[0]["id"]
+
+
+@pytest.fixture
+async def situation_id(db_pool, youth_grievance) -> str:
+    return await _bind_one(db_pool, youth_grievance["topic_id"])
+
+
+@pytest.fixture
+def lone_cluster(db_pool, make_topic, sources):
+    """A Topic with one Narrative Cluster, its items published on the given dates.
+
+    Returns the Topic, the cluster and the item ids by date, for a test to
+    add the signals it needs before binding.
+    """
+
+    async def _seed(
+        name: str, published: list[datetime]
+    ) -> tuple[str, str, dict[datetime, list[str]]]:
+        topic_id = await make_topic(name=f"Integration Test Topic situation phase {name}")
+        async with db_pool.acquire() as conn:
+            cluster_id = await _add_cluster(conn, topic_id, name)
+            items = {
+                when: await _add_items(
+                    conn, topic_id, cluster_id, source_ids=sources[0:3], published_at=when
+                )
+                for when in published
+            }
+        return topic_id, cluster_id, items
+
+    return _seed
+
+
+def _convergence(isc: int = 3) -> dict[str, Any]:
+    return {"independent_source_count": isc}
+
+
+@pytest.fixture
+async def no_call_situation(db_pool, lone_cluster) -> dict[str, Any]:
+    """Convergence and no mobilisation call, on fixed dates so its fixture is stable."""
+    published = _at(5, 19)
+    topic_id, cluster_id, _ = await lone_cluster("no call", [published])
+    async with db_pool.acquire() as conn:
+        signal_id = await _add_signal(
+            conn,
+            topic_id,
+            cluster_id,
+            "multi_source_convergence",
+            created_at=_at(5, 22),
+            evidence=_convergence(),
+            description="3 independent sources carrying one narrative",
+        )
+    return {
+        "topic_id": topic_id,
+        "cluster_id": cluster_id,
+        "signal_id": signal_id,
+        "situation_id": await _bind_one(db_pool, topic_id),
+    }
 
 
 async def _detail(
@@ -611,6 +673,393 @@ class TestBindingIdentifiers:
 
 
 # ---------------------------------------------------------------------------
+# Situation Phase - issue #64
+# ---------------------------------------------------------------------------
+
+
+class TestSituationPhase:
+    async def test_the_youth_grievance_arc_resolves_to_quiet(
+        self, client, youth_grievance, situation_id
+    ):
+        """The arc ended on 2026-07-30; the September re-fire is not new activity."""
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["phase"] == "quiet"
+
+    async def test_a_call_stating_a_date_still_ahead_is_mobilising(
+        self, db_pool, client, lone_cluster
+    ):
+        """The content went silent weeks ago, but the date it named has not come."""
+        published = _days_ago(60)
+        topic_id, cluster_id, items = await lone_cluster("future call", [published])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(58),
+                evidence={
+                    "content_item_ids": items[published],
+                    "extracted_date": (datetime.now(UTC) + timedelta(days=10)).date().isoformat(),
+                },
+                description="A public call names a date ten days from now",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "mobilising"
+
+    async def test_a_call_published_inside_the_quiet_window_is_mobilising(
+        self, db_pool, client, lone_cluster
+    ):
+        """The date it named has passed, but the call itself is recent."""
+        published = _days_ago(4)
+        topic_id, cluster_id, items = await lone_cluster("recent call", [published])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(3),
+                evidence={
+                    "content_item_ids": items[published],
+                    "extracted_date": _days_ago(1).date().isoformat(),
+                },
+                description="A public call names yesterday",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "mobilising"
+
+    async def test_recent_convergence_with_no_call_is_forming(self, db_pool, client, lone_cluster):
+        topic_id, cluster_id, _ = await lone_cluster("forming", [_days_ago(3)])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "multi_source_convergence",
+                created_at=_days_ago(2),
+                evidence=_convergence(),
+                description="3 independent sources carrying one narrative",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "forming"
+
+    async def test_new_convergence_after_a_quiet_stretch_is_resurgent(
+        self, db_pool, client, lone_cluster
+    ):
+        topic_id, cluster_id, _ = await lone_cluster("resurgent", [_days_ago(90), _days_ago(3)])
+        async with db_pool.acquire() as conn:
+            for created in (_days_ago(88), _days_ago(1)):
+                await _add_signal(
+                    conn,
+                    topic_id,
+                    cluster_id,
+                    "multi_source_convergence",
+                    created_at=created,
+                    evidence=_convergence(),
+                    description="3 independent sources carrying one narrative",
+                )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "resurgent"
+
+    async def test_new_content_after_a_quiet_stretch_without_convergence_is_not_resurgent(
+        self, db_pool, client, lone_cluster
+    ):
+        """Resurgence is new convergence, not one more item."""
+        topic_id, cluster_id, _ = await lone_cluster("trickle", [_days_ago(90), _days_ago(3)])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "multi_source_convergence",
+                created_at=_days_ago(88),
+                evidence=_convergence(),
+                description="3 independent sources carrying one narrative",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "forming"
+
+    async def test_a_return_long_past_followed_by_steady_activity_is_not_resurgent(
+        self, db_pool, client, lone_cluster
+    ):
+        """The silence that counts is the one directly before the current run.
+
+        Silent from day 200 to day 150, then steady every ten days since: the
+        story came back months ago, so new convergence now is forming.
+        """
+        topic_id, cluster_id, _ = await lone_cluster(
+            "steady return", [_days_ago(d) for d in (200, *range(150, 2, -10))]
+        )
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "multi_source_convergence",
+                created_at=_days_ago(1),
+                evidence=_convergence(),
+                description="3 independent sources carrying one narrative",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["phase"] == "forming"
+
+    async def test_the_quiet_window_comes_from_settings(
+        self, client, youth_grievance, situation_id, monkeypatch
+    ):
+        """Ten years wide, the July call is still inside the quiet window."""
+        from anveshak.api.settings import settings
+
+        monkeypatch.setattr(settings, "situation_quiet_window_days", 3650)
+        monkeypatch.setattr(settings, "situation_resurgent_window_days", 3650)
+
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["phase"] == "mobilising"
+
+    async def test_the_list_carries_the_phase(self, client, youth_grievance, situation_id):
+        situations = (
+            await client.get(
+                f"/api/v1/topics/{youth_grievance['topic_id']}/situations",
+                headers=_auth(TEST_ORG_ID),
+            )
+        ).json()
+
+        assert [(s["id"], s["phase"]) for s in situations] == [(situation_id, "quiet")]
+
+
+# ---------------------------------------------------------------------------
+# Warning Time and Observed For - issue #64
+# ---------------------------------------------------------------------------
+
+
+class TestWarningTime:
+    async def test_warning_time_runs_from_the_first_publication_stating_the_date(
+        self, client, youth_grievance, situation_id
+    ):
+        """The call published 2026-07-10 named 2026-07-20: ten days of warning."""
+        warning = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "warning"
+        ]
+
+        assert warning["stated_date"] == "2026-07-20"
+        assert _day(warning["first_stated_at"]) == "2026-07-10"
+        assert warning["warning_time_days"] == 10
+
+    async def test_observed_for_runs_from_the_earliest_signal_and_is_reported_separately(
+        self, client, youth_grievance, situation_id
+    ):
+        """The earliest signal sits on 2026-05-19, sixty-two days before the date."""
+        warning = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "warning"
+        ]
+
+        assert warning["observed_for_days"] == 62
+        assert warning["warning_time_days"] != warning["observed_for_days"]
+
+    async def test_a_situation_with_no_mobilisation_call_has_no_warning_time(
+        self, client, no_call_situation
+    ):
+        detail = (
+            await _detail(client, no_call_situation["topic_id"], no_call_situation["situation_id"])
+        ).json()
+
+        assert detail["warning"] is None
+
+    async def test_a_call_with_no_extracted_date_gives_no_warning_time(
+        self, db_pool, client, lone_cluster
+    ):
+        published = _days_ago(4)
+        topic_id, cluster_id, items = await lone_cluster("dateless call", [published])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(3),
+                evidence={"content_item_ids": items[published], "extracted_date": None},
+                description="A public call that names no date",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["warning"] is None
+        assert detail["phase"] == "mobilising"
+
+    async def test_a_date_stated_after_it_passed_gives_no_warning_time(
+        self, db_pool, client, lone_cluster
+    ):
+        """Content naming a date already gone stated no future date."""
+        published = _days_ago(4)
+        topic_id, cluster_id, items = await lone_cluster("past date", [published])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(3),
+                evidence={
+                    "content_item_ids": items[published],
+                    "extracted_date": _days_ago(20).date().isoformat(),
+                },
+                description="A call recalling a date twenty days ago",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["warning"] is None
+
+    async def test_observed_for_is_absent_when_nothing_was_signalled_before_the_date(
+        self, db_pool, client, lone_cluster
+    ):
+        """First stated 20 days ago for 10 days ago, but only signalled 5 days ago.
+
+        The Warning Time stands; a negative Observed For would be detection
+        lag, which is not analyst-facing.
+        """
+        before, after = _days_ago(20), _days_ago(5)
+        topic_id, cluster_id, items = await lone_cluster("late signal", [before, after])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(4),
+                evidence={
+                    "content_item_ids": [items[before][0], items[after][0]],
+                    "extracted_date": _days_ago(10).date().isoformat(),
+                },
+                description="A public call names a date ten days ago",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        warning = (await _detail(client, topic_id, situation_id)).json()["warning"]
+
+        assert warning["warning_time_days"] == 10
+        assert warning["observed_for_days"] is None
+
+    async def test_an_unreadable_stated_date_gives_no_warning_time_and_is_logged(
+        self, db_pool, client, lone_cluster
+    ):
+        published = _days_ago(4)
+        topic_id, cluster_id, items = await lone_cluster("unreadable date", [published])
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                topic_id,
+                cluster_id,
+                "mobilization_call",
+                created_at=_days_ago(3),
+                evidence={"content_item_ids": items[published], "extracted_date": "next tuesday"},
+                description="A public call with a date nobody parsed",
+            )
+        situation_id = await _bind_one(db_pool, topic_id)
+
+        with structlog.testing.capture_logs() as logs:
+            detail = (await _detail(client, topic_id, situation_id)).json()
+
+        assert detail["warning"] is None
+        assert any(
+            entry["event"] == "situations.phase.unreadable_stated_date"
+            and entry["log_level"] == "warning"
+            for entry in logs
+        )
+
+    async def test_the_latest_stated_date_is_the_one_reported(
+        self, db_pool, client, youth_grievance, situation_id
+    ):
+        """A second call naming a later date is the date still to watch for."""
+        async with db_pool.acquire() as conn:
+            await _add_signal(
+                conn,
+                youth_grievance["topic_id"],
+                youth_grievance["clusters"]["call"],
+                "mobilization_call",
+                created_at=_at(7, 31),
+                evidence={
+                    "content_item_ids": [youth_grievance["items"]["stating"][2]],
+                    "extracted_date": "2026-08-15",
+                },
+                description="A public call names 2026-08-15",
+            )
+
+        warning = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()[
+            "warning"
+        ]
+
+        assert warning["stated_date"] == "2026-08-15"
+        assert warning["warning_time_days"] == 36
+        assert warning["observed_for_days"] == 88
+
+
+# ---------------------------------------------------------------------------
+# Unacknowledged signals - issue #64
+# ---------------------------------------------------------------------------
+
+
+async def _set_status(db_pool: asyncpg.Pool, signal_id: str, status: str) -> None:
+    async with db_pool.acquire() as conn:
+        await conn.execute("UPDATE signals SET status = $2 WHERE id = $1", signal_id, status)
+
+
+class TestUnacknowledgedSignals:
+    async def test_every_new_signal_of_the_situation_is_counted(
+        self, client, youth_grievance, situation_id
+    ):
+        """The identifier signal on no cluster belongs to no Situation."""
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["unacknowledged_signal_count"] == len(youth_grievance["signals"])
+
+    async def test_acknowledged_and_dismissed_signals_are_not_counted(
+        self, db_pool, client, youth_grievance, situation_id
+    ):
+        signals = youth_grievance["signals"]
+        await _set_status(db_pool, signals["circles_may"], "acknowledged")
+        await _set_status(db_pool, signals["spread"], "dismissed")
+
+        detail = (await _detail(client, youth_grievance["topic_id"], situation_id)).json()
+
+        assert detail["unacknowledged_signal_count"] == len(signals) - 2
+
+    async def test_the_list_carries_the_count(self, db_pool, client, youth_grievance, situation_id):
+        await _set_status(db_pool, youth_grievance["signals"]["call"], "acknowledged")
+
+        situations = (
+            await client.get(
+                f"/api/v1/topics/{youth_grievance['topic_id']}/situations",
+                headers=_auth(TEST_ORG_ID),
+            )
+        ).json()
+
+        assert situations[0]["unacknowledged_signal_count"] == len(youth_grievance["signals"]) - 1
+
+
+# ---------------------------------------------------------------------------
 # Drill-down
 # ---------------------------------------------------------------------------
 
@@ -741,7 +1190,7 @@ class TestAccess:
 
 class TestFrontendFixtures:
     async def test_the_responses_are_written_for_the_frontend_test(
-        self, client, youth_grievance, situation_id
+        self, db_pool, client, youth_grievance, situation_id
     ):
         """The frontend renders the payloads these routes really produce.
 
@@ -749,7 +1198,12 @@ class TestFrontendFixtures:
         committed files only change when the contract does.
         """
         topic_id = youth_grievance["topic_id"]
+        # One acknowledged, so the list shows a count that is not every signal.
+        await _set_status(db_pool, youth_grievance["signals"]["circles_may"], "acknowledged")
         detail = (await _detail(client, topic_id, situation_id)).json()
+        situations = (
+            await client.get(f"/api/v1/topics/{topic_id}/situations", headers=_auth(TEST_ORG_ID))
+        ).json()
         call = youth_grievance["signals"]["call"]
         evidence = (await _evidence(client, topic_id, situation_id, call)).json()
 
@@ -776,6 +1230,9 @@ class TestFrontendFixtures:
 
         detail = stable(detail)
         detail["created_at"] = "2026-07-30T09:00:00Z"
+        situations = stable(situations)
+        for situation in situations:
+            situation["created_at"] = "2026-07-30T09:00:00Z"
         evidence = stable(evidence)
         for item in evidence["items"]:
             item["url"] = f"https://example.com/{item['id']}"
@@ -784,3 +1241,28 @@ class TestFrontendFixtures:
         FIXTURES.mkdir(parents=True, exist_ok=True)
         DETAIL_FIXTURE.write_text(json.dumps(detail, indent=2, sort_keys=True) + "\n")
         EVIDENCE_FIXTURE.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+        SIGNALLED_LIST_FIXTURE.write_text(json.dumps(situations, indent=2, sort_keys=True) + "\n")
+
+    async def test_a_situation_with_no_call_is_written_for_the_frontend_test(
+        self, client, sources, no_call_situation
+    ):
+        """The page renders no Warning Time field for this one, not a zero."""
+        topic_id = no_call_situation["topic_id"]
+        situation_id = no_call_situation["situation_id"]
+        detail = (await _detail(client, topic_id, situation_id)).json()
+        assert detail["warning"] is None
+
+        ids = {
+            situation_id: "situation-no-call",
+            topic_id: "topic-no-call",
+            no_call_situation["cluster_id"]: "narrative-1",
+            no_call_situation["signal_id"]: "signal-1",
+        }
+        text = json.dumps(detail, indent=2, sort_keys=True)
+        for real, pinned in ids.items():
+            text = text.replace(real, pinned)
+        detail = json.loads(text)
+        detail["created_at"] = "2026-05-22T09:00:00Z"
+
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        NO_CALL_DETAIL_FIXTURE.write_text(json.dumps(detail, indent=2, sort_keys=True) + "\n")

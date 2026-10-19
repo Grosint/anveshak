@@ -1,0 +1,40 @@
+{
+  "binding_identifiers": [],
+  "cluster_count": 1,
+  "created_at": "2026-05-22T09:00:00Z",
+  "former_names": [],
+  "id": "situation-no-call",
+  "independent_source_count": 3,
+  "labels": {
+    "classification": "OPEN",
+    "domain": "osint",
+    "owner_org": "anveshak",
+    "source_id": null,
+    "topic_id": "topic-no-call"
+  },
+  "name": null,
+  "named_at": null,
+  "narratives": [
+    {
+      "id": "narrative-1",
+      "label": "no call"
+    }
+  ],
+  "phase": "quiet",
+  "timeline": [
+    {
+      "cluster_id": "narrative-1",
+      "description": "3 independent sources carrying one narrative",
+      "earliest_published_at": "2026-05-19T09:00:00Z",
+      "evidence_item_count": 3,
+      "published_at": "2026-05-19T09:00:00Z",
+      "signal_id": "signal-1",
+      "signal_type": "multi_source_convergence"
+    }
+  ],
+  "topic_id": "topic-no-call",
+  "unacknowledged_signal_count": 1,
+  "undated_item_count": 0,
+  "undated_signal_count": 0,
+  "warning": null
+}

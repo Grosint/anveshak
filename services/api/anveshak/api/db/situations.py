@@ -1,4 +1,4 @@
-"""Situation queries - issues #60, #62, #63. See ADR 0008.
+"""Situation queries - issues #60, #62, #63, #64. See ADR 0008.
 
 Every figure here is computed from the member clusters on read, never stored,
 so a Situation can never disagree with the rows beneath it.
@@ -9,6 +9,7 @@ on the Situation and again on the Topic and content it reaches.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from anveshak.db import DBConnection
@@ -22,6 +23,9 @@ from anveshak.db import DBConnection
 # An archived cluster has left the story, so neither it nor its items count,
 # and a Situation with no live cluster left is not listed. The member
 # clusters come back as drill-down detail, oldest first.
+#
+# unacknowledged_signal_count is the signals on live member clusters still in
+# status new, the same signals the timeline reads, dated or not (#64).
 #
 # $3 narrows the list to one Situation for the detail route, so the detail
 # header and the list row can never count by different rules.
@@ -69,6 +73,14 @@ SQL_LIST_SITUATIONS = """
            (SELECT COUNT(DISTINCT i.source_id)
               FROM independent i
              WHERE i.situation_id = s.id) AS independent_source_count,
+           (SELECT COUNT(*)
+              FROM situation_clusters sc
+              JOIN narrative_clusters nc
+                ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
+              JOIN signals sg
+                ON sg.cluster_id = nc.id AND sg.topic_id = s.topic_id
+             WHERE sc.situation_id = s.id
+               AND sg.status = 'new') AS unacknowledged_signal_count,
            (SELECT json_agg(json_build_object('id', nc.id, 'label', nc.label)
                             ORDER BY nc.created_at, nc.id)
               FROM situation_clusters sc
@@ -145,18 +157,20 @@ async def live_situation_labels(
 # The dated arc - issue #63
 # ---------------------------------------------------------------------------
 
-# Every query below reads the same members: the live clusters of one live
-# Situation, in this Topic and organisation. $1 Situation, $2 Topic,
-# $3 organisation, unlike the list's $1 Topic, $2 organisation.
+# Every query below reads the same members: the live clusters of live
+# Situations, in this Topic and organisation. $1 Situation, $2 Topic,
+# $3 organisation, unlike the list's $1 Topic, $2 organisation. $1 is NULL
+# only for the timeline and activity, which the list reads for every
+# Situation of the Topic at once to derive each one's phase (#64).
 _SQL_MEMBER_CLUSTERS = """
     WITH member_clusters AS (
-        SELECT nc.id
+        SELECT s.id AS situation_id, nc.id
         FROM situations s
         JOIN topics t ON t.id = s.topic_id AND t.org_id = $3
         JOIN situation_clusters sc ON sc.situation_id = s.id
         JOIN narrative_clusters nc
           ON nc.id = sc.cluster_id AND nc.archived_at IS NULL
-        WHERE s.id = $1
+        WHERE ($1::text IS NULL OR s.id = $1)
           AND s.topic_id = $2
           AND s.org_id = $3
           AND s.archived_at IS NULL
@@ -186,8 +200,8 @@ _SQL_MEMBER_CLUSTERS = """
 # items are never evidence, the same gate clustering applies.
 _SQL_SITUATION_EVIDENCE = _SQL_MEMBER_CLUSTERS + """
     , situation_signals AS (
-        SELECT sg.id, sg.signal_type, sg.description, sg.cluster_id,
-               sg.evidence, sg.created_at
+        SELECT mc.situation_id, sg.id, sg.signal_type, sg.description,
+               sg.cluster_id, sg.evidence, sg.created_at
         FROM signals sg
         JOIN member_clusters mc ON mc.id = sg.cluster_id
         WHERE sg.topic_id = $2
@@ -225,19 +239,42 @@ _SQL_SITUATION_EVIDENCE = _SQL_MEMBER_CLUSTERS + """
 # no dated evidence comes back with published_at NULL, for the caller to count
 # rather than drop. Signals sharing a date keep the order detection fired
 # them in; created_at orders a tie and is never read as a date.
+#
+# stated_date is the date a mobilisation call extracted from what it quotes,
+# as text, or NULL. For a call, earliest_published_at is then the earliest
+# Publication Time of an item stating that date, which Warning Time runs
+# from (#64).
 SQL_SITUATION_TIMELINE = _SQL_SITUATION_EVIDENCE + """
-    SELECT sg.id AS signal_id,
+    SELECT sg.situation_id,
+           sg.id AS signal_id,
            sg.signal_type,
            sg.description,
            sg.cluster_id,
+           sg.evidence->>'extracted_date' AS stated_date,
            MAX(ci.published_at) AS published_at,
            MIN(ci.published_at) AS earliest_published_at,
            COUNT(ci.published_at) AS evidence_item_count
     FROM situation_signals sg
     LEFT JOIN evidence e ON e.signal_id = sg.id
     LEFT JOIN content_items ci ON ci.id = e.item_id
-    GROUP BY sg.id, sg.signal_type, sg.description, sg.cluster_id, sg.created_at
+    GROUP BY sg.situation_id, sg.id, sg.signal_type, sg.description,
+             sg.cluster_id, sg.evidence, sg.created_at
     ORDER BY MAX(ci.published_at) NULLS LAST, sg.created_at, sg.id
+"""
+
+# The UTC days on which member content was published, up to the Reference
+# Time ($4), quality gated as clustering is. With the timeline's dates, this
+# is all the activity a Situation Phase is derived from (#64).
+SQL_SITUATION_ACTIVITY_DAYS = _SQL_MEMBER_CLUSTERS + """
+    SELECT DISTINCT mc.situation_id,
+           (ci.published_at AT TIME ZONE 'UTC')::date AS day
+    FROM member_clusters mc
+    JOIN content_items ci ON ci.narrative_cluster_id = mc.id
+    WHERE ci.org_id = $3
+      AND ci.published_at IS NOT NULL
+      AND ci.published_at <= $4
+      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
+    ORDER BY mc.situation_id, day
 """
 
 # The footnote: items of the Situation that cannot be placed on a timeline.
@@ -299,13 +336,35 @@ SQL_SITUATION_BINDING_IDENTIFIERS = _SQL_MEMBER_CLUSTERS + """
 
 async def list_timeline(
     conn: DBConnection,
-    situation_id: str,
+    situation_id: str | None,
     topic_id: str,
     *,
     org_id: str,
 ) -> list[dict[str, Any]]:
-    """Every signal of the Situation, dated by its evidence, undated last."""
+    """Every signal of the Situation, dated by its evidence, undated last.
+
+    With situation_id None, the signals of every live Situation in the
+    Topic, each row carrying its situation_id.
+    """
     rows = await conn.fetch(SQL_SITUATION_TIMELINE, situation_id, topic_id, org_id, None)
+    return [dict(r) for r in rows]
+
+
+async def list_activity_days(
+    conn: DBConnection,
+    situation_id: str | None,
+    topic_id: str,
+    *,
+    org_id: str,
+    reference_time: datetime,
+) -> list[dict[str, Any]]:
+    """The UTC days member content was published on, up to reference_time.
+
+    With situation_id None, for every live Situation in the Topic.
+    """
+    rows = await conn.fetch(
+        SQL_SITUATION_ACTIVITY_DAYS, situation_id, topic_id, org_id, reference_time
+    )
     return [dict(r) for r in rows]
 
 
@@ -317,7 +376,11 @@ async def count_undated_items(
     org_id: str,
 ) -> int:
     """The Situation's items with no Publication Time."""
-    return await conn.fetchval(SQL_SITUATION_UNDATED_ITEMS, situation_id, topic_id, org_id, None)
+    count: int | None = await conn.fetchval(
+        SQL_SITUATION_UNDATED_ITEMS, situation_id, topic_id, org_id, None
+    )
+    # COUNT(*) is never NULL; the guard is for the driver's return type.
+    return count or 0
 
 
 async def list_signal_evidence(

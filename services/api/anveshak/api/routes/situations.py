@@ -1,4 +1,4 @@
-"""Situation endpoints - issues #60, #62, #63. See ADR 0008.
+"""Situation endpoints - issues #60, #62, #63, #64. See ADR 0008.
 
 A Situation is one developing story inside a Topic, assembled from every
 Narrative Cluster bound to it. The list lives in the Topic workspace's
@@ -13,14 +13,21 @@ and content items on every request, never stored. Every date on it is a
 Publication Time. Membership and the dated timeline are what the page is, so
 a failure reading them fails the request; the identifiers that bound the
 clusters are enrichment and fail open.
+
+The list and the detail both carry each Situation's phase, Warning Time and
+Observed For, derived from the same dated timeline at the wall clock's
+Reference Time (#64), and the count of its signals nobody has acknowledged.
 """
 
 from __future__ import annotations
 
 import json
+from collections import defaultdict
+from datetime import date, datetime
 from typing import Any
 
 import structlog
+from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 from anveshak.models import (
     Labels,
@@ -42,6 +49,7 @@ from ..db import situations as situations_db
 from ..db import topics as topics_db
 from ..db.pool import get_db
 from ..settings import settings
+from ..situation_phase import dated_signals, situation_phase, situation_warning
 
 log = structlog.get_logger(__name__)
 
@@ -102,11 +110,40 @@ async def list_situations(
     """
     org_id = await _caller_org(db, topic_id, user)
     rows = await situations_db.list_situations(db, topic_id, org_id=org_id)
-    return [SituationSummary(**_summary_fields(row)) for row in rows]
+    if not rows:
+        return []
+
+    reference_time = resolve_reference_time()
+    timelines: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for entry in await situations_db.list_timeline(db, None, topic_id, org_id=org_id):
+        timelines[entry["situation_id"]].append(entry)
+    activity: dict[str, list[date]] = defaultdict(list)
+    for day in await situations_db.list_activity_days(
+        db, None, topic_id, org_id=org_id, reference_time=reference_time
+    ):
+        activity[day["situation_id"]].append(day["day"])
+
+    return [
+        SituationSummary(
+            **_summary_fields(row, timelines[row["id"]], activity[row["id"]], reference_time)
+        )
+        for row in rows
+    ]
 
 
-def _summary_fields(row: dict[str, Any]) -> dict[str, Any]:
-    """The fields a list row and the detail header share."""
+def _summary_fields(
+    row: dict[str, Any],
+    timeline: list[dict[str, Any]],
+    activity_days: list[date],
+    reference_time: datetime,
+) -> dict[str, Any]:
+    """The fields a list row and the detail header share.
+
+    The phase and Warning Time are derived from the Situation's timeline rows
+    and the days its member content was published, so the list and the
+    detail can never disagree about them.
+    """
+    signals = dated_signals(timeline)
     return {
         "id": row["id"],
         "topic_id": row["topic_id"],
@@ -115,6 +152,15 @@ def _summary_fields(row: dict[str, Any]) -> dict[str, Any]:
         "former_names": _former_names(row["name_history"]),
         "cluster_count": row["cluster_count"],
         "independent_source_count": row["independent_source_count"],
+        "phase": situation_phase(
+            signals,
+            activity_days,
+            reference_time=reference_time,
+            quiet_window_days=settings.situation_quiet_window_days,
+            resurgent_window_days=settings.situation_resurgent_window_days,
+        ),
+        "unacknowledged_signal_count": row["unacknowledged_signal_count"],
+        "warning": situation_warning(signals),
         "created_at": row["created_at"],
         "narratives": [SituationNarrative(**n) for n in _json(row["narratives"]) or []],
         "labels": Labels.model_validate(_json(row["labels"])),
@@ -181,7 +227,11 @@ async def get_situation(
     if row is None:
         raise HTTPException(status_code=404, detail="Situation not found")
 
+    reference_time = resolve_reference_time()
     entries = await situations_db.list_timeline(db, situation_id, topic_id, org_id=org_id)
+    activity = await situations_db.list_activity_days(
+        db, situation_id, topic_id, org_id=org_id, reference_time=reference_time
+    )
     dated = [e for e in entries if e["published_at"] is not None]
     undated_items = await situations_db.count_undated_items(
         db, situation_id, topic_id, org_id=org_id
@@ -195,7 +245,7 @@ async def get_situation(
         )
 
     return SituationDetail(
-        **_summary_fields(row),
+        **_summary_fields(row, entries, [a["day"] for a in activity], reference_time),
         timeline=[SituationTimelineEntry(**e) for e in dated],
         undated_item_count=undated_items,
         undated_signal_count=len(entries) - len(dated),

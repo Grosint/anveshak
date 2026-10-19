@@ -1,0 +1,41 @@
+[
+  {
+    "cluster_count": 3,
+    "created_at": "2026-07-30T09:00:00Z",
+    "former_names": [],
+    "id": "situation-1",
+    "independent_source_count": 12,
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak",
+      "source_id": null,
+      "topic_id": "topic-youth-grievance"
+    },
+    "name": null,
+    "named_at": null,
+    "narratives": [
+      {
+        "id": "narrative-1",
+        "label": "Youth Grievance: cjp"
+      },
+      {
+        "id": "narrative-2",
+        "label": "Student Grievance Movement Expansion"
+      },
+      {
+        "id": "narrative-3",
+        "label": "Protests against education policy reforms"
+      }
+    ],
+    "phase": "quiet",
+    "topic_id": "topic-youth-grievance",
+    "unacknowledged_signal_count": 7,
+    "warning": {
+      "first_stated_at": "2026-07-10T09:00:00Z",
+      "observed_for_days": 62,
+      "stated_date": "2026-07-20",
+      "warning_time_days": 10
+    }
+  }
+]

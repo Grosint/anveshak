@@ -57,6 +57,15 @@ class Settings(BaseSettings):
         "IFSC": 0.15,
     }
 
+    # Situation Phase - issue #64. Two windows, never one, because a single
+    # window silently forces the smaller-delta direction. A Situation with no
+    # signal and no member content published inside the quiet window is
+    # quiet. It is resurgent when new convergence follows a silence longer
+    # than the resurgent window, which must be at least the quiet window, so
+    # nothing resurges that was never quiet; an invariant test holds this.
+    situation_quiet_window_days: int = 14
+    situation_resurgent_window_days: int = 28
+
     # JWT Auth
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

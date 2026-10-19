@@ -10,9 +10,12 @@ import {
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Spinner } from '../ui/Spinner'
+import { SituationPhaseBadge } from '../situations/SituationPhaseBadge'
+import { UnacknowledgedSignals } from '../situations/UnacknowledgedSignals'
+import { formatDays, formatPublicationDay } from '../situations/format'
 
 /**
- * Situations in a Topic - issues #60, #62, #63. See ADR 0008.
+ * Situations in a Topic - issues #60, #62, #63, #64. See ADR 0008.
  *
  * Sits beside the narrative cards rather than replacing them, so there is a
  * fallback while binding proves out on real data. A Situation without a name
@@ -25,6 +28,10 @@ import { Spinner } from '../ui/Spinner'
  * notes written under an older name can still be matched to the Situation.
  *
  * Each Situation's heading opens its own page, with the dated arc (#63).
+ *
+ * Each row carries the Situation's phase, how many of its signals nobody has
+ * acknowledged, and its Warning Time where content stated a future date, so
+ * an analyst can triage without opening every timeline (#64).
  */
 
 /** How often the list is re-read while a requested name is being chosen. */
@@ -110,6 +117,7 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
           {situations.map((situation) => (
             <li
               key={situation.id}
+              aria-label={situation.name ?? 'Unnamed Situation'}
               className="rounded-lg border border-anveshak-border bg-anveshak-card p-3"
             >
               <div className="flex items-start justify-between gap-3">
@@ -129,6 +137,12 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
                   {!situation.name && (
                     <p className="text-[11px] text-text-muted mt-0.5">
                       Not named yet. A name is chosen once over the whole story.
+                    </p>
+                  )}
+                  {situation.warning && (
+                    <p className="text-[11px] text-text-secondary mt-1">
+                      {formatDays(situation.warning.warning_time_days)} of warning before{' '}
+                      {formatPublicationDay(situation.warning.stated_date)}
                     </p>
                   )}
                   {situation.former_names.length > 0 && (
@@ -165,6 +179,7 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
                 </div>
                 <div className="flex flex-col items-end gap-1.5 shrink-0">
                   <div className="flex items-center gap-2">
+                    <SituationPhaseBadge phase={situation.phase} />
                     <Badge variant="accent">
                       {situation.cluster_count}{' '}
                       {situation.cluster_count === 1 ? 'narrative' : 'narratives'}
@@ -174,6 +189,9 @@ export function SituationList({ topicId, onSelectNarrative }: SituationListProps
                       {situation.independent_source_count === 1 ? 'source' : 'sources'}
                     </span>
                   </div>
+                  <span className="text-[10px]">
+                    <UnacknowledgedSignals count={situation.unacknowledged_signal_count} />
+                  </span>
                   {isAwaitingName(situation, requested) ? (
                     <p
                       role="status"

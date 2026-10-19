@@ -2,7 +2,7 @@ import api from './client'
 import type { components } from './generated/schema'
 
 /**
- * Situations - issues #60, #62, #63. See ADR 0008.
+ * Situations - issues #60, #62, #63, #64. See ADR 0008.
  *
  * One developing story inside a Topic, assembled from every narrative cluster
  * bound to it. Generated from the API's OpenAPI schema by `make gen-api-types`,
@@ -17,6 +17,8 @@ export type SituationTimelineEntry = components['schemas']['SituationTimelineEnt
 export type SituationIdentifier = components['schemas']['SituationIdentifier']
 export type SituationEvidence = components['schemas']['SituationEvidence']
 export type SituationEvidenceItem = components['schemas']['SituationEvidenceItem']
+export type SituationPhase = components['schemas']['SituationPhase']
+export type SituationWarning = components['schemas']['SituationWarning']
 
 /** Separate from the topic intelligence aggregate, so neither makes the other heavier. */
 export const situationKeys = {

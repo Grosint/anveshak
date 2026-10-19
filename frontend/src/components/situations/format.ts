@@ -25,3 +25,8 @@ export function formatPublicationWindow(earliest: string, latest: string): strin
 export function spacedName(typeName: string): string {
   return typeName.replace(/_/g, ' ')
 }
+
+/** "1 day" or "10 days": a Warning Time or an Observed For, in whole UTC days. */
+export function formatDays(days: number): string {
+  return `${days} ${days === 1 ? 'day' : 'days'}`
+}

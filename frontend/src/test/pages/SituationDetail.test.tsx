@@ -1,5 +1,5 @@
 /**
- * A Situation's own page - issue #63.
+ * A Situation's own page - issues #63, #64.
  *
  * Rendered against the detail and evidence routes' real responses: both
  * fixtures are written by tests/integration/test_situation_detail_pipeline.py
@@ -17,6 +17,7 @@ import type { ReactNode } from 'react'
 import App from '../../App'
 import detailFixture from '../fixtures/situation_detail.json'
 import evidenceFixture from '../fixtures/situation_evidence.json'
+import noCallFixture from '../fixtures/situation_detail_no_call.json'
 
 const DETAIL_PATH = '/topics/topic-youth-grievance/situations/situation-1'
 
@@ -207,5 +208,40 @@ describe('SituationDetail', () => {
     renderAt()
 
     expect(await screen.findByText(/This Situation was not found/)).toBeInTheDocument()
+  })
+
+  it('shows the Situation Phase as a badge', async () => {
+    mockDetail.mockResolvedValue(detailFixture)
+    renderAt()
+
+    expect(await screen.findByLabelText('Situation phase')).toHaveTextContent('Quiet')
+  })
+
+  it('shows how many of its signals are still unacknowledged', async () => {
+    mockDetail.mockResolvedValue(detailFixture)
+    renderAt()
+
+    expect(await screen.findByText('7 new signals')).toBeInTheDocument()
+  })
+
+  it('shows Warning Time and Observed For as separate figures against the stated date', async () => {
+    mockDetail.mockResolvedValue(detailFixture)
+    renderAt()
+
+    const warning = await screen.findByRole('region', { name: 'Warning Time' })
+    expect(within(warning).getByText('20 Jul 2026')).toBeInTheDocument()
+    expect(within(warning).getByText('10 days')).toBeInTheDocument()
+    expect(within(warning).getByText('62 days')).toBeInTheDocument()
+    expect(warning).toHaveTextContent('First stated 10 Jul 2026')
+  })
+
+  it('renders no Warning Time field for a Situation with no mobilisation call', async () => {
+    mockDetail.mockResolvedValue(noCallFixture)
+    renderAt('/topics/topic-no-call/situations/situation-no-call')
+
+    expect(await screen.findByLabelText('Situation phase')).toHaveTextContent('Quiet')
+    expect(screen.queryByRole('region', { name: 'Warning Time' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Warning Time/i)).not.toBeInTheDocument()
+    expect(screen.queryByText('0 days')).not.toBeInTheDocument()
   })
 })
