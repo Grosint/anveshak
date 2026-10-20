@@ -166,9 +166,9 @@ INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, c
 -- Drug trafficking entities
 ('nag-ent-012','nag-ci-13','GPE','Moreh',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
 ('nag-ent-013','nag-ci-13','ORG','NCB',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
-('nag-ent-014','nag-ci-14','PHONE_IN','+91-98765-43210',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
-('nag-ent-015','nag-ci-15','PHONE_IN','+91-98765-43210',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
-('nag-ent-016','nag-ci-16','PHONE_IN','+91-87654-32109',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
+('nag-ent-014','nag-ci-14','PHONE_IN','9876543210',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
+('nag-ent-015','nag-ci-15','PHONE_IN','9876543210',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
+('nag-ent-016','nag-ci-16','PHONE_IN','8765432109',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
 ('nag-ent-017','nag-ci-17','GPE','Imphal',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
 ('nag-ent-018','nag-ci-18','ORG','NSCN-K',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),
 ('nag-ent-019','nag-ci-19','ORG','NCB',NOW(),'{"classification":"OPEN","domain":"osint","owner_org":"cyber"}'::jsonb),

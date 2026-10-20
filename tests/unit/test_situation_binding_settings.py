@@ -11,38 +11,17 @@ See: .agents/skills/learned/references/threshold-and-setting-invariants.md
 from __future__ import annotations
 
 import pytest
+from anveshak.analyst.identifiers import IDENTIFIER_TYPES
 from anveshak.analyst.settings import AnalystSettings
-
-# The extractor's vocabulary, from identifiers.py. The binding weights are
-# keyed on this and nothing else.
-_EXTRACTED_IDENTIFIER_TYPES = {
-    "PHONE_IN",
-    "PHONE_INTL",
-    "UPI",
-    "EMAIL",
-    "CRYPTO_BTC",
-    "CRYPTO_ETH",
-    "CRYPTO_TRC20",
-    "TELEGRAM_HANDLE",
-    "INSTAGRAM_HANDLE",
-    "FACEBOOK_HANDLE",
-    "X_HANDLE",
-    "URL_DOMAIN",
-    "GSTIN",
-    "UDYAM",
-    "PAN",
-    "BANK_ACCOUNT",
-    "SEBI_REG",
-    "IFSC",
-}
 
 # Identifiers anyone can cite: a news domain, a bank branch code, the public
 # handle of an outlet. Shared by unrelated stories as a matter of course.
 _PUBLIC_TYPES = {"URL_DOMAIN", "IFSC", "X_HANDLE", "INSTAGRAM_HANDLE", "FACEBOOK_HANDLE"}
 
-# The identifier_convergence signal's display vocabulary. A weight keyed on
-# one of these matches no extracted_entities row.
-_DISPLAY_VOCABULARY = {"UPI_ID", "PHONE", "CRYPTO_WALLET"}
+# Spellings no extractor writes. A seed once used them (issue #67), and its
+# identifier_convergence signals repeated them, which made them look like a
+# vocabulary. A weight keyed on one matches no extracted_entities row.
+_ALIASES = {"UPI_ID", "PHONE", "CRYPTO_WALLET"}
 
 
 @pytest.mark.unit
@@ -78,8 +57,8 @@ class TestSituationBindingInvariants:
 
     def test_weights_are_keyed_on_the_extractor_vocabulary(self):
         keys = set(AnalystSettings().situation_binding_weights)
-        assert not keys & _DISPLAY_VOCABULARY
-        assert keys <= _EXTRACTED_IDENTIFIER_TYPES, keys - _EXTRACTED_IDENTIFIER_TYPES
+        assert not keys & _ALIASES
+        assert keys <= IDENTIFIER_TYPES, keys - IDENTIFIER_TYPES
 
     def test_no_weight_is_negative(self):
         assert all(w >= 0.0 for w in AnalystSettings().situation_binding_weights.values())

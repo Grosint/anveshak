@@ -154,10 +154,10 @@ class AnalystSettings(BaseSettings):
     # however many values of it the pair shares, so five shared news domains
     # weigh no more than one.
     #
-    # Keys are extracted_entities.entity_type, the extractor's vocabulary in
-    # identifiers.py. NEVER the identifier_convergence signal's display
-    # vocabulary (UPI_ID, PHONE, CRYPTO_WALLET): keyed on that, binding
-    # silently matches nothing. A type absent here weighs 0.0.
+    # Keys are extracted_entities.entity_type, identifiers.IDENTIFIER_TYPES.
+    # NEVER a spelling the extractor does not write (UPI_ID, PHONE,
+    # CRYPTO_WALLET): keyed on that, binding silently matches nothing.
+    # A type absent here weighs 0.0.
     #
     # Strong financial and messaging identifiers bind on their own. Weak types
     # (URL_DOMAIN, IFSC, public social handles) sit below the threshold,

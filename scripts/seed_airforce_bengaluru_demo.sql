@@ -304,7 +304,6 @@ INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, c
 ('iaf-ent-020','iaf-ci-26','PRODUCT','Tejas',NOW(),'{"classification":"RESTRICTED","domain":"info_warfare","owner_org":"iaf"}'::jsonb),
 ('iaf-ent-021','iaf-ci-28','ORG','IAF PRD',NOW(),'{"classification":"RESTRICTED","domain":"info_warfare","owner_org":"iaf"}'::jsonb),
 ('iaf-ent-022','iaf-ci-28','ORG','CERT-In',NOW(),'{"classification":"RESTRICTED","domain":"info_warfare","owner_org":"iaf"}'::jsonb),
-('iaf-ent-023','iaf-ci-29','PHONE_INTL','+852',NOW(),'{"classification":"RESTRICTED","domain":"info_warfare","owner_org":"iaf"}'::jsonb),
 -- PAF cluster entities
 ('iaf-ent-024','iaf-ci-31','GPE','Kamra',NOW(),'{"classification":"RESTRICTED","domain":"air_intelligence","owner_org":"iaf"}'::jsonb),
 ('iaf-ent-025','iaf-ci-31','PRODUCT','KLJ-7A',NOW(),'{"classification":"RESTRICTED","domain":"air_intelligence","owner_org":"iaf"}'::jsonb),

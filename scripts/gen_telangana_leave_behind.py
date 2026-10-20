@@ -438,8 +438,10 @@ async def main() -> None:
             "TELEGRAM_HANDLE",
             "PHONE_INTL",
             "PHONE_IN",
-            "UPI_ID",
-            "CRYPTO_WALLET",
+            "UPI",
+            "CRYPTO_BTC",
+            "CRYPTO_ETH",
+            "CRYPTO_TRC20",
         )
     ]
     multi_source_idents = [i for i in identifiers if i["source_count"] >= 2]

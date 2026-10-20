@@ -16,6 +16,8 @@ Three properties of the existing rows make the story unreadable even to someone 
 
 The same story is split across three clusters.
 Centroid cosine between them is 0.2756 to 0.5580, so no similarity threshold and no merge will join them, yet they share a UPI ID, two Telegram handles, a phone number, a crypto wallet and a domain.
+Note added later (issue #67): that overlap is synthetic, planted by `scripts/seed_youth_grievance_capabilities.sql`, and no collected item carries it.
+The decision does not rest on it, since binding is the mechanism and the seed only supplies evidence for a walkthrough.
 Their independent source counts of 10, 8 and 7 are reported separately, which understates the one thing the product exists to measure.
 
 Cluster labels are regenerated on every clustering pass and overwritten in place.

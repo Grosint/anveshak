@@ -316,14 +316,14 @@ INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, c
 ('ncb-ent-027','ncb-ci-52','GPE','Iran',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
 ('ncb-ent-028','ncb-ci-52','GPE','Pakistan',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
 -- Phone entities (cross-topic)
-('ncb-ent-029','ncb-ci-03','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-030','ncb-ci-15','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-031','ncb-ci-18','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-032','ncb-ci-25','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-033','ncb-ci-33','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-034','ncb-ci-41','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-035','ncb-ci-45','PHONE_IN','+91-98765-44444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
-('ncb-ent-036','ncb-ci-51','PHONE_IN','+91-98765-55555',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb)
+('ncb-ent-029','ncb-ci-03','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-030','ncb-ci-15','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-031','ncb-ci-18','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-032','ncb-ci-25','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-033','ncb-ci-33','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-034','ncb-ci-41','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-035','ncb-ci-45','PHONE_IN','9876544444',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+('ncb-ent-036','ncb-ci-51','PHONE_IN','9876555555',NOW(),'{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
 -- ==========================================================================
@@ -333,11 +333,11 @@ INSERT INTO identifier_clusters (id, topic_id, identifier_type, identifier_value
     -- Cross-topic phone — THE KILLER MOMENT
     ('ncb-ic-01', 'ncb-topic-01', 'PHONE_IN', '9876544444', 5, 7, NOW()-INTERVAL '42 days', NOW()-INTERVAL '8 days', NOW()-INTERVAL '42 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
     -- Crypto wallet — topics 1 & 2
-    ('ncb-ic-02', 'ncb-topic-01', 'CRYPTO_WALLET', 'bc1q7cgxhf2awzyjlkm6tqf4m3xnr0v', 3, 3, NOW()-INTERVAL '30 days', NOW()-INTERVAL '20 days', NOW()-INTERVAL '30 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+    ('ncb-ic-02', 'ncb-topic-01', 'CRYPTO_BTC', 'bc1q7cgxhf2awzyjlkm6tqf4m3xnr0v', 3, 3, NOW()-INTERVAL '30 days', NOW()-INTERVAL '20 days', NOW()-INTERVAL '30 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
     -- Telegram handle — topics 1 & 2
     ('ncb-ic-03', 'ncb-topic-02', 'TELEGRAM_HANDLE', 'maaldelivery_mum', 3, 4, NOW()-INTERVAL '28 days', NOW()-INTERVAL '8 days', NOW()-INTERVAL '28 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
     -- UPI — topic 2
-    ('ncb-ic-04', 'ncb-topic-02', 'UPI_ID', 'fastcash786@paytm', 2, 3, NOW()-INTERVAL '28 days', NOW()-INTERVAL '14 days', NOW()-INTERVAL '28 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
+    ('ncb-ic-04', 'ncb-topic-02', 'UPI', 'fastcash786@paytm', 2, 3, NOW()-INTERVAL '28 days', NOW()-INTERVAL '14 days', NOW()-INTERVAL '28 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb),
     -- Fishing vessel skipper phone — topic 3
     ('ncb-ic-05', 'ncb-topic-03', 'PHONE_IN', '9876555555', 2, 2, NOW()-INTERVAL '22 days', NOW()-INTERVAL '8 days', NOW()-INTERVAL '22 days', NOW(), '{"classification":"RESTRICTED","domain":"narcotics_intelligence","owner_org":"ncb"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
@@ -387,7 +387,7 @@ INSERT INTO signals (id, topic_id, cluster_id, signal_type, description, evidenc
      'new', NOW()-INTERVAL '22 days', NOW(), '{"classification":"RESTRICTED","domain":"signal","owner_org":"ncb"}'::jsonb),
     ('ncb-sig-04', 'ncb-topic-01', NULL, 'identifier_convergence',
      'Crypto wallet bc1q7cgxhf2awzyjlkm6tqf4m3xnr0v linked across Golden Crescent heroin and Synthetic Drug operations',
-     '{"independent_source_count":3,"severity":"HIGH","identifier_type":"CRYPTO_WALLET","identifier_value":"bc1q7cgxhf2awzyjlkm6tqf4m3xnr0v","cross_topic":true}'::jsonb,
+     '{"independent_source_count":3,"severity":"HIGH","identifier_type":"CRYPTO_BTC","identifier_value":"bc1q7cgxhf2awzyjlkm6tqf4m3xnr0v","cross_topic":true}'::jsonb,
      'new', NOW()-INTERVAL '20 days', NOW(), '{"classification":"RESTRICTED","domain":"signal","owner_org":"ncb"}'::jsonb),
     ('ncb-sig-05', 'ncb-topic-02', 'ncb-cl-05', 'multi_source_convergence',
      'Gujarat mephedrone lab network confirmed by 4 independent sources (NCB, Indian Express, Drug Intel, Instagram)',

@@ -442,8 +442,10 @@ class TestBindingWeights:
         assert situations[0]["cluster_count"] == 2
         assert situations[0]["independent_source_count"] == 6
 
-    async def test_display_vocabulary_does_not_bind(self, db_pool, client, make_topic, sources):
-        """UPI_ID is how a signal describes a UPI. The extractor never writes it."""
+    async def test_a_spelling_the_extractor_never_writes_does_not_bind(
+        self, db_pool, client, make_topic, sources
+    ):
+        """UPI_ID is a spelling no extractor writes, though a seed once did (#67)."""
         topic_id = await make_topic(name="Integration Test Topic situation vocabulary")
         async with db_pool.acquire() as conn:
             for label, chunk in (("first", sources[0:3]), ("second", sources[3:6])):

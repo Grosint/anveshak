@@ -8,7 +8,10 @@ Reading that arc today requires writing a JOIN from `signals` to `narrative_clus
 
 Three properties of the stored rows make the story unreadable even to someone willing to write the query.
 
-The same story is split across three Narrative Clusters whose centroid cosine ranges from 0.2756 to 0.5580, so no similarity threshold and no merge will ever join them. They share a UPI ID, two Telegram handles, a phone number, a crypto wallet and a domain. Their independent source counts of 10, 8 and 7 are reported separately, which understates the single thing the product measures.
+The same story is split across three Narrative Clusters whose centroid cosine ranges from 0.2756 to 0.5580, so no similarity threshold and no merge will ever join them.
+They share a UPI ID, two Telegram handles, a phone number, a crypto wallet and a domain.
+That overlap is synthetic: `scripts/seed_youth_grievance_capabilities.sql` plants it, no collected item carries any of those values, and only the UPI ID, one Telegram handle and the domain sit on clustered items in more than one cluster (issue #67).
+Their independent source counts of 10, 8 and 7 are reported separately, which understates the single thing the product measures.
 
 Cluster labels are regenerated on every clustering pass and overwritten in place. One cluster was successively `Youth Grievance: cjp`, then `Student Grievance Movement Expansion`, then `Student Union CJP Demands & Grievances`, then `Protests against education policy reforms`. An analyst cannot tell those are one story, and a timeline cannot be built on an identity that changes underneath it.
 
@@ -76,7 +79,12 @@ situation_clusters(situation_id, cluster_id, binding_score, bound_at,
 
 **Situation Binding joins clusters on shared identifiers weighted by type.** The binding path runs from `extracted_entities` through `content_items.narrative_cluster_id`, so a cluster's identifiers are those carried by its member items. Weights are keyed on `extracted_entities.entity_type` and read from settings per architectural rule 6, never hardcoded.
 
-A vocabulary trap must be avoided here. `extracted_entities.entity_type` uses values such as `UPI`, `PHONE_IN`, `PHONE_INTL`, `TELEGRAM_HANDLE`, `URL_DOMAIN` and `CRYPTO_TRC20`. The `identifier_convergence` signal's evidence JSONB uses a different vocabulary, including `CRYPTO_WALLET`, and its descriptions say `UPI_ID` and `PHONE`. The signal vocabulary is a display artifact. Keying binding weights on it silently matches nothing.
+A vocabulary trap must be avoided here.
+`extracted_entities.entity_type` uses values such as `UPI`, `PHONE_IN`, `PHONE_INTL`, `TELEGRAM_HANDLE`, `URL_DOMAIN` and `CRYPTO_TRC20`.
+The `identifier_convergence` signals on the Youth Grievance Topic said `CRYPTO_WALLET`, `UPI_ID` and `PHONE`.
+That was not a second vocabulary: the signal copies `identifier_clusters.identifier_type`, and a seed had written those spellings there (issue #67).
+No extractor writes them, so keying binding weights on them silently matches nothing.
+`identifiers.IDENTIFIER_TYPES` is the vocabulary, and `tests/unit/test_seed_identifier_vocabulary.py` rejects a seed that strays from it.
 
 Weak types such as `URL_DOMAIN` must not bind on their own, because every cluster in a Watch Space cites the same handful of news domains and a flat rule collapses a Topic into one meaningless Situation. Strong financial and messaging identifiers bind at low counts.
 

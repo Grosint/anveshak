@@ -201,13 +201,13 @@ INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, c
 ('hr-ent-024','hr-ci-43','ORG','Nasha Mukti Abhiyan',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
 ('hr-ent-025','hr-ci-44','GPE','Karnal',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
 -- Phone numbers as entities
-('hr-ent-026','hr-ci-03','PHONE_IN','+91-98765-11111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-027','hr-ci-09','PHONE_IN','+91-98765-11111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-028','hr-ci-36','PHONE_IN','+91-98765-11111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-029','hr-ci-06','PHONE_IN','+91-98765-22222',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-030','hr-ci-11','PHONE_IN','+91-98765-22222',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-031','hr-ci-31','PHONE_IN','+91-98765-33333',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
-('hr-ent-032','hr-ci-44','PHONE_IN','+91-98765-33333',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb)
+('hr-ent-026','hr-ci-03','PHONE_IN','9876511111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-027','hr-ci-09','PHONE_IN','9876511111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-028','hr-ci-36','PHONE_IN','9876511111',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-029','hr-ci-06','PHONE_IN','9876522222',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-030','hr-ci-11','PHONE_IN','9876522222',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-031','hr-ci-31','PHONE_IN','9876533333',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb),
+('hr-ent-032','hr-ci-44','PHONE_IN','9876533333',NOW(),'{"classification":"RESTRICTED","domain":"narcotics","owner_org":"cyber"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
 -- ==========================================================================

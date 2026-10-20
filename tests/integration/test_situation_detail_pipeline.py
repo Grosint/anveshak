@@ -319,7 +319,7 @@ async def youth_grievance(db_pool, make_topic, sources) -> dict[str, Any]:
             None,
             "identifier_convergence",
             created_at=_at(9, 16),
-            evidence={"identifier_type": "UPI_ID"},
+            evidence={"identifier_type": "UPI"},
             description="One UPI ID across 3 sources",
         )
     return {

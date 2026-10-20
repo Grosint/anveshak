@@ -10,7 +10,8 @@
 --   DELETE FROM <table> WHERE labels->>'synthetic' = 'true';
 --
 -- Properties:
---   - ADDITIVE. Never truncates. Existing data is untouched.
+--   - ADDITIVE. Never truncates. Collected data is untouched; the only
+--     DELETE is of this seed's own synthetic cap-ent- rows, rebuilt in section 3.
 --   - Idempotent. Fixed 'cap-' prefixed ids plus ON CONFLICT DO NOTHING.
 --
 -- Usage:
@@ -152,39 +153,59 @@ ON CONFLICT (id) DO NOTHING;
 -- on source_count and prints the source list beside it, so a hand-written
 -- count that disagreed with the membership produced a signal reading
 -- "across 3 independent sources" above a list of 2.
+--
+-- Types and values are spelled exactly as identifiers.py writes them: UPI, not
+-- UPI_ID; PHONE_IN '9876543210', not PHONE '+919876543210'; a Telegram handle
+-- without its '@'. Every consumer, Situation Binding and Engine C included,
+-- matches on that spelling, and a seed that used its own matched nothing
+-- (issue #67). tests/unit/test_seed_identifier_vocabulary.py enforces it.
+--
+-- The memberships deliberately put the same UPI ID, Telegram handle and
+-- domain on items in more than one Narrative Cluster. None of these values
+-- occurs in any collected item's text: the overlap is planted, and is what
+-- Situation Binding then detects, binding the three clusters into one
+-- Situation. The binder is never told the answer; only its evidence is
+-- synthetic, and every planted row says so in its labels.
 -- =============================================================================
 
 INSERT INTO identifier_clusters (id, topic_id, identifier_type, identifier_value, source_count, content_item_count, first_seen_at, last_seen_at, labels) VALUES
 -- Coordination number appearing across Telegram and an open web listing.
-('cap-ident-0001', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'PHONE', '+919876543210', 0, 0,
+('cap-ident-0001', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'PHONE_IN', '9876543210', 0, 0,
  '2026-06-28 07:14:00+00', '2026-07-18 19:02:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
-('cap-ident-0002', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'PHONE', '+918800112233', 0, 0,
+('cap-ident-0002', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'PHONE_IN', '8800112233', 0, 0,
  '2026-07-05 11:40:00+00', '2026-07-09 16:20:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 -- Collection UPI handle, the money question a commissioner asks first.
-('cap-ident-0003', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'UPI_ID', 'cjpfund@okaxis', 0, 0,
+('cap-ident-0003', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'UPI', 'cjpfund@okaxis', 0, 0,
  '2026-06-19 05:55:00+00', '2026-07-20 21:11:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
-('cap-ident-0004', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'UPI_ID', 'yuvamorcha.donate@ybl', 0, 0,
+('cap-ident-0004', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'UPI', 'yuvamorcha.donate@ybl', 0, 0,
  '2026-07-01 08:05:00+00', '2026-07-17 13:44:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 -- Telegram handles: the channel that took over after the main account went down.
-('cap-ident-0005', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'TELEGRAM_HANDLE', '@cjp_official_updates', 0, 0,
+('cap-ident-0005', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'TELEGRAM_HANDLE', 'cjp_official_updates', 0, 0,
  '2026-06-05 04:30:00+00', '2026-07-20 22:50:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
-('cap-ident-0006', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'TELEGRAM_HANDLE', '@cjp_backup_channel', 0, 0,
+('cap-ident-0006', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'TELEGRAM_HANDLE', 'cjp_backup_channel', 0, 0,
  '2026-07-08 17:25:00+00', '2026-07-21 06:12:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 -- Crypto wallet solicited alongside the UPI handle in the same posts.
-('cap-ident-0007', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'CRYPTO_WALLET', 'TQ5NMqJp8kR3vWxYzL7cGdHf2BnAe9Sut4', 0, 0,
+('cap-ident-0007', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'CRYPTO_TRC20', 'TQ5NMqJp8kR3vWxYzL7cGdHf2BnAe9Sut4', 0, 0,
  '2026-07-11 12:00:00+00', '2026-07-16 18:35:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 -- Domain hosting the recruitment-calendar PDF the edited image claims to quote.
 ('cap-ident-0008', '6917b8b2-9202-45ec-af1c-5d24b543095b', 'URL_DOMAIN', 'bharti-calendar-2026.in', 0, 0,
  '2026-07-14 09:10:00+00', '2026-07-19 20:05:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb)
-ON CONFLICT (id) DO NOTHING;
+-- DO UPDATE on the spelling only, so a database seeded by an earlier version
+-- of this file (UPI_ID, PHONE, '@' handles) converges on a re-run.
+ON CONFLICT (id) DO UPDATE SET
+    identifier_type = EXCLUDED.identifier_type,
+    identifier_value = EXCLUDED.identifier_value,
+    updated_at = NOW()
+WHERE (identifier_clusters.identifier_type, identifier_clusters.identifier_value)
+   IS DISTINCT FROM (EXCLUDED.identifier_type, EXCLUDED.identifier_value);
 
 -- Link each identifier cluster to the content items it was found in. source_id
 -- is read from content_items so every membership row points at the real source.
@@ -241,28 +262,44 @@ FROM (
 WHERE ic.id = sub.identifier_cluster_id
   AND (ic.source_count, ic.content_item_count) <> (sub.source_count, sub.content_item_count);
 
--- The same identifiers as extracted entities, so they also surface on the item
--- itself and in the entity graph, not only in the cluster view.
+-- The same identifiers as extracted entities, one row per membership above, so
+-- they also surface on the item itself and in the entity graph, and reach
+-- Situation Binding, which reads extracted_entities and nothing else.
+--
+-- Derived from the membership rows, never listed by hand. A hand-written list
+-- once covered 15 of the 29 memberships, and the 14 it missed were the ones
+-- that put an identifier in more than one Narrative Cluster, so binding saw
+-- nothing shared (issue #67). Type and value are read from the cluster row,
+-- so an entity row and its cluster cannot disagree on spelling, and Engine C
+-- finds every row already clustered and builds no duplicate.
+--
+-- This seed owns the cap-ent- rows and rebuilds them each run, so a row an
+-- earlier version wrote under another id or spelling is replaced rather than
+-- kept by DO NOTHING. Only synthetic cap-ent- rows are touched.
+DELETE FROM extracted_entities
+WHERE id LIKE 'cap-ent-%' AND labels->>'synthetic' = 'true';
+
 INSERT INTO extracted_entities (id, content_item_id, entity_type, entity_text, confidence, language, created_at, labels)
-SELECT e.id, e.content_item_id, e.entity_type, e.entity_text, e.confidence, e.language, e.created_at,
+SELECT 'cap-ent-' || substr(ic.id, length('cap-ident-') + 1) || '-' || ci.id,
+       ci.id,
+       ic.identifier_type,
+       ic.identifier_value,
+       -- What identifiers.py assigns; PHONE_IN as for a +91-prefixed number.
+       CASE ic.identifier_type
+           WHEN 'PHONE_IN'        THEN 0.95
+           WHEN 'CRYPTO_TRC20'    THEN 0.9
+           WHEN 'URL_DOMAIN'      THEN 0.9
+           WHEN 'TELEGRAM_HANDLE' THEN CASE WHEN s.platform = 'telegram' THEN 0.9 ELSE 0.7 END
+           ELSE 1.0
+       END,
+       ci.language,
+       ci.captured_at,
        '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb
-FROM (VALUES
-  ('cap-ent-0001', 'a95d2912-5f80-4d5f-915b-6196dfe435f0', 'PHONE',           '+919876543210', 0.99, 'en', '2026-06-28 07:20:00+00'::timestamptz),
-  ('cap-ent-0002', '87ad0fec-d08a-48e2-b524-fc44adf20ad1', 'PHONE',           '+919876543210', 0.99, 'hi', '2026-07-03 09:12:00+00'::timestamptz),
-  ('cap-ent-0003', 'eb6e6057-f793-434f-899d-561934376896', 'PHONE',           '+919876543210', 0.99, 'hi', '2026-07-17 11:55:00+00'::timestamptz),
-  ('cap-ent-0004', '7c6d778b-c658-495a-a13d-560b871f7638', 'PHONE',           '+918800112233', 0.99, 'hi', '2026-07-05 11:45:00+00'::timestamptz),
-  ('cap-ent-0005', '8c72ad44-4505-4b36-9333-6737204a25ba', 'UPI_ID',          'cjpfund@okaxis', 0.97, 'en', '2026-06-19 06:00:00+00'::timestamptz),
-  ('cap-ent-0006', '91516722-b361-4f74-97a9-c4e6d06dc604', 'UPI_ID',          'cjpfund@okaxis', 0.97, 'en', '2026-07-12 14:30:00+00'::timestamptz),
-  ('cap-ent-0007', '53398923-ce7d-48f5-b1fb-bac7ef8a1b34', 'UPI_ID',          'cjpfund@okaxis', 0.97, 'en', '2026-07-20 21:15:00+00'::timestamptz),
-  ('cap-ent-0008', '2bcbda2b-78e0-4d37-8201-9d4d68245ceb', 'UPI_ID',          'yuvamorcha.donate@ybl', 0.96, 'en', '2026-07-01 08:10:00+00'::timestamptz),
-  ('cap-ent-0009', 'ea522dc5-2e50-4d1d-88b4-93e577a81cfc', 'TELEGRAM_HANDLE', '@cjp_official_updates', 0.98, 'en', '2026-07-19 08:20:00+00'::timestamptz),
-  ('cap-ent-0010', '7d53f0f0-e3c2-4a10-9b2f-fa40014cd568', 'TELEGRAM_HANDLE', '@cjp_official_updates', 0.98, 'en', '2026-07-18 05:30:00+00'::timestamptz),
-  ('cap-ent-0011', '7c6d778b-c658-495a-a13d-560b871f7638', 'TELEGRAM_HANDLE', '@cjp_backup_channel', 0.98, 'hi', '2026-07-08 17:30:00+00'::timestamptz),
-  ('cap-ent-0012', '8c72ad44-4505-4b36-9333-6737204a25ba', 'CRYPTO_WALLET',   'TQ5NMqJp8kR3vWxYzL7cGdHf2BnAe9Sut4', 0.95, 'en', '2026-07-11 12:05:00+00'::timestamptz),
-  ('cap-ent-0013', 'a73d1782-a614-4a3a-9e25-acff53ffe2a5', 'CRYPTO_WALLET',   'TQ5NMqJp8kR3vWxYzL7cGdHf2BnAe9Sut4', 0.95, 'en', '2026-07-16 18:40:00+00'::timestamptz),
-  ('cap-ent-0014', 'c0e539dc-db63-41bd-bc03-b3f4062b481a', 'URL_DOMAIN',      'bharti-calendar-2026.in', 1.00, 'hi', '2026-07-17 06:10:00+00'::timestamptz),
-  ('cap-ent-0015', '2851ef1c-a324-462c-b5d4-1ed660849a51', 'URL_DOMAIN',      'bharti-calendar-2026.in', 1.00, 'hi', '2026-07-17 07:02:00+00'::timestamptz)
-) AS e(id, content_item_id, entity_type, entity_text, confidence, language, created_at)
+FROM identifier_cluster_items ici
+JOIN identifier_clusters ic ON ic.id = ici.identifier_cluster_id
+JOIN content_items ci       ON ci.id = ici.content_item_id
+JOIN sources s              ON s.id = ci.source_id
+WHERE ic.id LIKE 'cap-ident-%'
 ON CONFLICT (id) DO NOTHING;
 
 -- =============================================================================

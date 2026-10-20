@@ -28,6 +28,35 @@ class IdentifierMatch:
     confidence: float
 
 
+# Every identifier_type extract_identifiers() can emit. This is the vocabulary
+# of extracted_entities.entity_type and identifier_clusters.identifier_type for
+# identifiers, so a seed or a consumer keyed on any other spelling (UPI_ID,
+# PHONE, CRYPTO_WALLET) matches no row the pipeline writes. A unit test scans
+# this module's source and fails if an emitted type is missing here.
+IDENTIFIER_TYPES = frozenset(
+    {
+        "UPI",
+        "EMAIL",
+        "PHONE_IN",
+        "PHONE_INTL",
+        "CRYPTO_BTC",
+        "CRYPTO_ETH",
+        "CRYPTO_TRC20",
+        "TELEGRAM_HANDLE",
+        "INSTAGRAM_HANDLE",
+        "FACEBOOK_HANDLE",
+        "X_HANDLE",
+        "URL_DOMAIN",
+        "GSTIN",
+        "UDYAM",
+        "PAN",
+        "BANK_ACCOUNT",
+        "SEBI_REG",
+        "IFSC",
+    }
+)
+
+
 # ---------------------------------------------------------------------------
 # UPI bank suffixes (used to distinguish UPI from EMAIL)
 # ---------------------------------------------------------------------------
