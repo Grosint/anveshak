@@ -11,6 +11,8 @@ Bugs this test suite catches:
   5. cluster_id on signals table must be NULL (FK is narrative_clusters)
   6. Broadcast failure must not crash check cycle or reduce fired count
   7. source_count below threshold must not fire
+  8. A signal fired from a synthetic cluster must carry "synthetic": true,
+     and one fired from a collected cluster must carry no synthetic key
 
 pytest.mark.unit — no DB, no Redis, no external dependencies.
 """
@@ -50,6 +52,7 @@ def _cluster_row(
     source_count: int = 3,
     content_item_count: int = 5,
     threshold: int = 2,
+    synthetic: bool = False,
 ):
     """Fake row from SQL_BREACHING_IDENTIFIER_CLUSTERS."""
     return {
@@ -59,6 +62,7 @@ def _cluster_row(
         "identifier_value": identifier_value,
         "source_count": source_count,
         "content_item_count": content_item_count,
+        "synthetic": synthetic,
         "identifier_signal_threshold": threshold,
     }
 
@@ -332,6 +336,7 @@ class TestFireIdentifierSignal:
             source_count=3,
             sources=["s1", "s2", "s3"],
             content_item_count=5,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
         assert result is None
@@ -355,6 +360,7 @@ class TestFireIdentifierSignal:
             source_count=3,
             sources=["s1", "s2", "s3"],
             content_item_count=5,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
         assert result is not None
@@ -380,6 +386,7 @@ class TestFireIdentifierSignal:
             source_count=5,
             sources=["telegram:ch1", "telegram:ch2"],
             content_item_count=14,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
 
@@ -415,6 +422,7 @@ class TestFireIdentifierSignal:
             source_count=3,
             sources=["s1"],
             content_item_count=3,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
 
@@ -445,6 +453,7 @@ class TestFireIdentifierSignal:
             source_count=3,
             sources=["s1"],
             content_item_count=3,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
 
@@ -469,11 +478,43 @@ class TestFireIdentifierSignal:
             source_count=5,
             sources=["s1", "s2", "s3", "s4", "s5"],
             content_item_count=10,
+            synthetic=False,
             now=datetime.now(timezone.utc),
         )
 
         mock_metric.labels.assert_called_with(severity="CRITICAL")
         mock_metric.labels.return_value.inc.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.identifier_signals.analyst_signals_fired_total")
+    @pytest.mark.parametrize("synthetic", [True, False])
+    async def test_labels_param_follows_synthetic(self, mock_metric, synthetic):
+        """The labels bound to the INSERT come from the cluster's synthetic flag."""
+        from anveshak.analyst.identifier_signals import fire_identifier_signal
+
+        conn = AsyncMock()
+        conn.fetchrow.return_value = None
+
+        await fire_identifier_signal(
+            conn=conn,
+            topic_id="t-1",
+            identifier_cluster_id="ic-1",
+            identifier_type="UPI",
+            identifier_value="fraud@ybl",
+            source_count=3,
+            sources=["s1"],
+            content_item_count=3,
+            synthetic=synthetic,
+            now=datetime.now(timezone.utc),
+        )
+
+        labels_args = [
+            json.loads(arg)
+            for arg in conn.execute.call_args[0]
+            if isinstance(arg, str) and '"classification"' in arg
+        ]
+        assert len(labels_args) == 1
+        assert ("synthetic" in labels_args[0]) is synthetic
 
 
 # ===========================================================================
@@ -639,6 +680,27 @@ class TestCheckIdentifierSignals:
         payload_kwargs = mock_payload.call_args.kwargs
         assert payload_kwargs["signal_id"] == "signal-uuid-123"
 
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.identifier_signals.build_identifier_signal_payload")
+    @patch("anveshak.analyst.identifier_signals.fire_identifier_signal", new_callable=AsyncMock)
+    async def test_synthetic_flag_passed_to_fire(self, mock_fire, mock_payload):
+        """The cluster row's synthetic flag reaches fire_identifier_signal."""
+        from anveshak.analyst.identifier_signals import check_identifier_signals
+
+        pool, conn = _make_pool_and_conn()
+        conn.fetch.side_effect = [
+            [_cluster_row("ic-1", synthetic=True), _cluster_row("ic-2", synthetic=False)],
+            [_source_row("ch1", "telegram")],
+            [_source_row("ch2", "rss")],
+        ]
+        mock_fire.side_effect = ["sig-1", "sig-2"]
+        mock_payload.return_value = {"type": "signal"}
+
+        await check_identifier_signals(pool, AsyncMock())
+
+        flags = [c.kwargs["synthetic"] for c in mock_fire.call_args_list]
+        assert flags == [True, False]
+
 
 # ===========================================================================
 # Signal type constant
@@ -662,3 +724,37 @@ class TestSignalTypeConstant:
         assert "identifier_clusters" in SQL_BREACHING_IDENTIFIER_CLUSTERS
         assert "identifier_convergence" in SQL_DUPLICATE_IDENTIFIER_SIGNAL_CHECK
         assert "identifier_cluster_items" in SQL_IDENTIFIER_CLUSTER_SOURCES
+
+
+class TestBuildIdentifierSignalLabels:
+    def test_synthetic_cluster_adds_synthetic_true(self):
+        from anveshak.analyst.identifier_signals import build_identifier_signal_labels
+
+        labels = build_identifier_signal_labels(synthetic=True)
+        assert labels == {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "synthetic": True,
+        }
+
+    def test_collected_cluster_has_no_synthetic_key(self):
+        from anveshak.analyst.identifier_signals import build_identifier_signal_labels
+
+        labels = build_identifier_signal_labels(synthetic=False)
+        assert "synthetic" not in labels
+        assert labels["classification"] == "OPEN"
+
+    def test_does_not_mutate_shared_labels(self):
+        from anveshak.analyst.identifier_signals import (
+            SIGNAL_LABELS,
+            build_identifier_signal_labels,
+        )
+
+        build_identifier_signal_labels(synthetic=True)
+        assert "synthetic" not in SIGNAL_LABELS
+
+    def test_breaching_sql_selects_synthetic_flag(self):
+        from anveshak.analyst.identifier_signals import SQL_BREACHING_IDENTIFIER_CLUSTERS
+
+        assert "AS synthetic" in SQL_BREACHING_IDENTIFIER_CLUSTERS

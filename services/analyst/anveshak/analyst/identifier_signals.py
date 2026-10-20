@@ -6,6 +6,10 @@ delivery, same status flow (new -> acknowledged -> dismissed).
 
 Signals table cluster_id FK references narrative_clusters — identifier
 cluster references go in evidence JSONB instead.
+
+A signal fired from a cluster labelled "synthetic" carries the same label, so
+the seed cleanup DELETE ... WHERE labels->>'synthetic' = 'true' removes it
+along with the cluster it points at.
 """
 
 from __future__ import annotations
@@ -30,6 +34,12 @@ log = structlog.get_logger(__name__)
 
 SIGNAL_TYPE_IDENTIFIER_CONVERGENCE = "identifier_convergence"
 
+SIGNAL_LABELS: dict[str, str | bool] = {
+    "classification": "OPEN",
+    "domain": "osint",
+    "owner_org": "anveshak",
+}
+
 # ---------------------------------------------------------------------------
 # SQL — module-level constants
 # ---------------------------------------------------------------------------
@@ -42,6 +52,7 @@ SQL_BREACHING_IDENTIFIER_CLUSTERS = """
         ic.identifier_value,
         ic.source_count,
         ic.content_item_count,
+        COALESCE(ic.labels->>'synthetic' = 'true', false) AS synthetic,
         t.identifier_signal_threshold
     FROM identifier_clusters ic
     JOIN topics t ON t.id = ic.topic_id
@@ -69,8 +80,7 @@ SQL_INSERT_SIGNAL = """
         id, topic_id, cluster_id, signal_type, description, evidence,
         status, created_at, updated_at, labels
     )
-    VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'new', $7, $7,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
+    VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'new', $7, $7, $8::jsonb)
     RETURNING id
 """
 
@@ -107,6 +117,19 @@ def build_identifier_evidence(
         "sources": sources,
         "content_item_count": content_item_count,
     }
+
+
+def build_identifier_signal_labels(*, synthetic: bool) -> dict[str, str | bool]:
+    """Labels for an identifier convergence signal.
+
+    A signal derived from a synthetic cluster is itself synthetic. A collected
+    cluster's signal carries no synthetic key at all, matching every other
+    collected row.
+    """
+    labels = dict(SIGNAL_LABELS)
+    if synthetic:
+        labels["synthetic"] = True
+    return labels
 
 
 def build_identifier_description(
@@ -175,11 +198,13 @@ async def fire_identifier_signal(
     source_count: int,
     sources: list[str],
     content_item_count: int,
+    synthetic: bool,
     now: datetime,
 ) -> str | None:
     """Insert identifier_convergence signal. Returns signal_id or None if deduplicated.
 
-    `now` is both the dedup anchor and the row's created_at.
+    `now` is both the dedup anchor and the row's created_at. `synthetic` says
+    whether the source cluster is labelled synthetic; the signal inherits it.
     """
     if await is_duplicate_identifier_signal(conn, identifier_cluster_id, now):
         log.debug(
@@ -216,6 +241,7 @@ async def fire_identifier_signal(
         description,
         evidence,
         now,
+        json.dumps(build_identifier_signal_labels(synthetic=synthetic)),
     )
 
     analyst_signals_fired_total.labels(severity=severity).inc()
@@ -227,6 +253,7 @@ async def fire_identifier_signal(
         identifier_type=identifier_type,
         source_count=source_count,
         severity=severity,
+        synthetic=synthetic,
     )
     return signal_id
 
@@ -278,6 +305,7 @@ async def check_identifier_signals(
                 source_count=source_count,
                 sources=sources,
                 content_item_count=content_item_count,
+                synthetic=row["synthetic"],
                 now=now,
             )
 
