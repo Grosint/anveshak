@@ -33,11 +33,11 @@ async def _run_clustering(cluster_ids: list[str], reference_time: str | None = N
 
 
 def test_the_worker_registers_the_binding_job():
-    from anveshak.analyst.jobs import WorkerSettings
+    from anveshak.analyst.jobs import ControlWorkerSettings
 
     names = {
         getattr(f, "name", None) or getattr(f, "coroutine", f).__name__
-        for f in WorkerSettings.functions
+        for f in ControlWorkerSettings.functions
     }
     assert "bind_situations_job" in names
 

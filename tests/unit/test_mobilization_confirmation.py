@@ -85,6 +85,7 @@ class TestOutputIsValidatedBeforeUse:
             '"confidence": 0.4, "labels": {"classification": "OPEN", '
             '"domain": "osint", "owner_org": "anveshak"}}\n```'
         )
+        assert result is not None
         assert result.is_call_to_assemble is False
 
     def test_prose_is_rejected(self):
@@ -122,11 +123,11 @@ class TestItRunsOnlyOnCandidates:
             assert "confirm_candidates" not in path.read_text(), path
 
     def test_it_is_registered_as_a_background_job(self):
-        from anveshak.analyst.jobs import WorkerSettings
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         names = {
             getattr(f, "name", None) or getattr(f, "coroutine", f).__name__
-            for f in WorkerSettings.functions
+            for f in ControlWorkerSettings.functions
         }
         assert "confirm_mobilization_job" in names
 

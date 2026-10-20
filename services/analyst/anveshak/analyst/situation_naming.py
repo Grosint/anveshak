@@ -36,6 +36,7 @@ from typing import Any, Literal, Protocol
 
 import asyncpg
 import structlog
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 from anveshak.llm import fence, generate, neutralise
 from anveshak.models import Labels
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -45,7 +46,6 @@ from .settings import settings
 log = structlog.get_logger(__name__)
 
 NAME_JOB = "name_situation_job"
-ANALYST_QUEUE = "arq:analyst"
 
 NamingReason = Literal["unnamed", "turnover", "analyst"]
 
@@ -349,7 +349,7 @@ async def enqueue_due_namings(
             NAME_JOB,
             row["id"],
             reference_time,
-            _queue_name=ANALYST_QUEUE,
+            _queue_name=ANALYST_CONTROL_QUEUE,
             _job_id=name_job_id(row["id"]),
         )
         log.info(

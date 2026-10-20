@@ -7,6 +7,7 @@ Runs in batches for memory safety. Idempotent — safe to replay.
 from __future__ import annotations
 
 import structlog
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 
 from .geocoding import geocode_entities, normalize_entity_text
 from .geocoding_cache import geocode_cache_set
@@ -150,7 +151,7 @@ async def backfill_geocoding(ctx: dict) -> None:
             from .jobs import WorkerSettings
 
             redis_pool = await create_pool(WorkerSettings.redis_settings)
-            await redis_pool.enqueue_job("backfill_geocoding", _queue_name="arq:analyst")
+            await redis_pool.enqueue_job("backfill_geocoding", _queue_name=ANALYST_CONTROL_QUEUE)
             log.info("geocoding_backfill.continuation_enqueued")
         except Exception:
             log.warning("geocoding_backfill.enqueue_continuation_failed", exc_info=True)

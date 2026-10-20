@@ -46,6 +46,12 @@ class AnalystSettings(BaseSettings):
     # container restarts mid-job, which loses the chained work the job had not
     # enqueued yet. See hardware.md.
     analyst_max_jobs: int = 4
+    # Concurrent jobs in the control worker: clustering, labelling, stance,
+    # binding, naming, discovery and the crons (#70). Most of its jobs wait on
+    # Ollama or Postgres rather than holding activations, so a second slot lets
+    # binding run while a label is generated. Stance and hostility are the
+    # memory term here. Hardware-controlled, see hardware.md.
+    analyst_control_max_jobs: int = 2
 
     # Embeddings — hardware-controlled, see hardware.md
     embedding_model: str = "all-MiniLM-L6-v2"
@@ -339,7 +345,7 @@ class AnalystSettings(BaseSettings):
     max_topics_per_cycle: int = 0
 
     # Prometheus metrics HTTP server port (8A.17)
-    metrics_port: int = 8004  # matches ANALYST_PORT in compose.yml
+    metrics_port: int = 8004  # Prometheus port; compose sets it per analyst container
 
     log_level: str = "INFO"
     model_config = {"env_prefix": "", "case_sensitive": False}

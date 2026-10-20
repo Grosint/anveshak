@@ -26,7 +26,11 @@ JOB_RUN_VISION_ANALYSIS = "run_vision_analysis"
 # M5 — Reporter
 JOB_GENERATE_REPORT = "generate_report"
 
+# Content analysis only. Every other analyst job runs on the control queue,
+# so a slow LLM call or a cron cannot hold the slot content analysis needs,
+# and Situation binding does not wait behind thousands of items (#70).
 ANALYST_QUEUE = "arq:analyst"
+ANALYST_CONTROL_QUEUE = "arq:analyst-control"
 
 # ---------------------------------------------------------------------------
 # Enqueue helper — thin wrapper so callers don't hold an arq pool reference

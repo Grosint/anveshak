@@ -31,6 +31,7 @@ import asyncpg
 import structlog
 import yaml
 from anveshak.clock import resolve_reference_time
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 
 from .metrics import analyst_signals_fired_total
 from .settings import settings
@@ -676,7 +677,7 @@ async def check_mobilization_calls(
                     await confirm_redis.enqueue_job(
                         "confirm_mobilization_job",
                         [h["row"]["content_item_id"] for h in hits],
-                        _queue_name="arq:analyst",
+                        _queue_name=ANALYST_CONTROL_QUEUE,
                     )
                 except Exception as exc:
                     log.warning(

@@ -201,11 +201,11 @@ class TestThresholdInvariants:
 
 class TestJobIsWired:
     def test_the_worker_registers_the_detection_job(self):
-        from anveshak.analyst.jobs import WorkerSettings
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         names = {
             getattr(f, "name", None) or getattr(f, "coroutine", f).__name__
-            for f in WorkerSettings.functions
+            for f in ControlWorkerSettings.functions
         }
         assert "detect_candidate_topics_job" in names
 

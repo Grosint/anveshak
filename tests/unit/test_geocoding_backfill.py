@@ -59,10 +59,11 @@ class TestBackfillGeocodingJob:
         conn.fetch.assert_awaited()
 
     async def test_registered_in_worker_functions(self):
-        """Backfill job must be in WorkerSettings.functions."""
-        from anveshak.analyst.jobs import WorkerSettings
+        """Backfill job must be in ControlWorkerSettings.functions."""
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         func_names = [
-            f.__name__ if callable(f) else f.coroutine.__name__ for f in WorkerSettings.functions
+            f.__name__ if callable(f) else f.coroutine.__name__
+            for f in ControlWorkerSettings.functions
         ]
         assert "backfill_geocoding" in func_names

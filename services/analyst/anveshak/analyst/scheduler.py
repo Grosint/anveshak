@@ -27,7 +27,7 @@ import asyncpg
 import structlog
 import uvicorn
 from anveshak.clock import live_detection_suspended
-from anveshak.jobs import enqueue_analyse_content
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
 from arq import ArqRedis
@@ -387,7 +387,7 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                                     await redis.enqueue_job(
                                         "generate_cluster_label",
                                         cid,
-                                        _queue_name="arq:analyst",
+                                        _queue_name=ANALYST_CONTROL_QUEUE,
                                     )
                             except Exception as label_exc:
                                 log.warning(
@@ -400,13 +400,13 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                         await redis.enqueue_job(
                             "run_cross_verification",
                             topic_id,
-                            _queue_name="arq:analyst",
+                            _queue_name=ANALYST_CONTROL_QUEUE,
                         )
                         # Situation Binding over the membership just written (#60)
                         await redis.enqueue_job(
                             "bind_situations_job",
                             topic_id,
-                            _queue_name="arq:analyst",
+                            _queue_name=ANALYST_CONTROL_QUEUE,
                         )
                 except Exception as exc:
                     log.warning(
@@ -836,7 +836,7 @@ async def discovery_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                     await redis.enqueue_job(
                         "suggest_source_types_job",
                         topic_id,
-                        _queue_name="arq:analyst",
+                        _queue_name=ANALYST_CONTROL_QUEUE,
                     )
                 except Exception as exc:
                     log.warning(

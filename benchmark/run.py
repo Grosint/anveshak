@@ -6,25 +6,23 @@ Usage:
     python -m benchmark.run --skip-analyse     # Skip NLP (if already done)
     python -m benchmark.run --events path/     # Custom events dir
 """
+
 from __future__ import annotations
 
 import argparse
 import asyncio
-import json
-import sys
 import time
-import uuid
-from datetime import datetime, UTC
 from pathlib import Path
 
 import asyncpg
 import structlog
 import yaml
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
 from arq import create_pool as create_arq_pool
 from arq.connections import RedisSettings
 
-from .inject import inject_all, cleanup
-from .metrics import evaluate_event, compute_metrics, save_results
+from .inject import cleanup, inject_all
+from .metrics import compute_metrics, evaluate_event, save_results
 from .report import fill_template
 from .settings import settings
 
@@ -36,12 +34,15 @@ async def wait_for_embeddings(pool: asyncpg.Pool, topic_ids: list[str]) -> bool:
     start = time.time()
     while time.time() - start < settings.analyse_timeout_s:
         async with pool.acquire() as conn:
-            row = await conn.fetchrow("""
+            row = await conn.fetchrow(
+                """
                 SELECT COUNT(*) as total,
                        COUNT(embedding) as with_embedding
                 FROM content_items
                 WHERE topic_id = ANY($1)
-            """, topic_ids)
+            """,
+                topic_ids,
+            )
 
         total = row["total"]
         done = row["with_embedding"]
@@ -80,19 +81,18 @@ async def enqueue_analysis_jobs(
     arq_pool = await create_arq_pool(redis_settings)
 
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(
+            """
             SELECT id FROM content_items
             WHERE topic_id = ANY($1) AND embedding IS NULL
-        """, topic_ids)
+        """,
+            topic_ids,
+        )
 
     enqueued = 0
     for row in rows:
-        await arq_pool.enqueue_job(
-            "analyse_content",
-            row["id"],
-            _queue_name="arq:analyst",
-        )
-        enqueued += 1
+        if await enqueue_analyse_content(arq_pool, row["id"]):
+            enqueued += 1
 
     await arq_pool.close()
     log.info("benchmark.analysis_jobs_enqueued", count=enqueued)
@@ -108,7 +108,7 @@ async def trigger_clustering(pool: asyncpg.Pool, topic_ids: list[str]) -> None:
         await arq_pool.enqueue_job(
             "run_clustering",
             topic_id,
-            _queue_name="arq:analyst",
+            _queue_name=ANALYST_CONTROL_QUEUE,
         )
 
     await arq_pool.close()
@@ -122,11 +122,14 @@ async def wait_for_clusters(pool: asyncpg.Pool, topic_ids: list[str]) -> bool:
 
     while time.time() - start < timeout:
         async with pool.acquire() as conn:
-            row = await conn.fetchrow("""
+            row = await conn.fetchrow(
+                """
                 SELECT COUNT(DISTINCT topic_id) as topics_with_clusters
                 FROM narrative_clusters
                 WHERE topic_id = ANY($1) AND archived_at IS NULL
-            """, topic_ids)
+            """,
+                topic_ids,
+            )
 
         if row["topics_with_clusters"] >= 1:
             log.info(
@@ -212,7 +215,7 @@ async def run_benchmark(
                         topic_ids,
                     )
                 if sig_count > 0:
-                    print(f"  {sig_count} signal(s) detected after {(i+1)*10}s")
+                    print(f"  {sig_count} signal(s) detected after {(i + 1) * 10}s")
                     break
             else:
                 print("  No signals fired within 180s window")
@@ -252,8 +255,10 @@ async def run_benchmark(
         print(f"  Recall:     {metrics.recall}%")
         print(f"  F1 Score:   {metrics.f1_score}%")
         print(f"  Median Time Advantage: {metrics.median_time_advantage_hours} hours")
-        print(f"  TP={metrics.true_positives} FP={metrics.false_positives} "
-              f"FN={metrics.false_negatives} TN={metrics.true_negatives}")
+        print(
+            f"  TP={metrics.true_positives} FP={metrics.false_positives} "
+            f"FN={metrics.false_negatives} TN={metrics.true_negatives}"
+        )
 
     finally:
         # Phase 8: CLEANUP — remove all benchmark data from production DB
@@ -271,11 +276,13 @@ def main():
     parser.add_argument("--events", type=Path, help="Custom events directory")
     args = parser.parse_args()
 
-    asyncio.run(run_benchmark(
-        events_dir=args.events,
-        clean_only=args.clean_only,
-        skip_analyse=args.skip_analyse,
-    ))
+    asyncio.run(
+        run_benchmark(
+            events_dir=args.events,
+            clean_only=args.clean_only,
+            skip_analyse=args.skip_analyse,
+        )
+    )
 
 
 if __name__ == "__main__":

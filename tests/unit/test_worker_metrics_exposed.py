@@ -30,6 +30,7 @@ WORKERS = [
     "scrape-web-worker",
     "scrape-social-worker",
     "analyse-worker",
+    "analyse-control-worker",
     "analyse-vision-worker",
     "report-worker",
 ]
@@ -76,7 +77,7 @@ def test_prometheus_scrapes_the_worker(service: str) -> None:
 @pytest.mark.parametrize(
     ("module", "on_startup"),
     [
-        ("anveshak.analyst.jobs", "on_startup"),
+        ("anveshak.analyst.jobs", "_start_worker"),
         ("anveshak.scraper.jobs", "on_startup"),
         ("anveshak.social.jobs", "startup"),
         ("anveshak.vision.jobs", "on_startup"),

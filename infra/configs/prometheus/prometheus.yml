@@ -104,6 +104,15 @@ scrape_configs:
         type: A
         port: 8004
 
+  - job_name: anveshak_analyse_control_worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["analyse-control-worker:8009"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: analyse-control-worker
+
   - job_name: anveshak_vision_worker
     metrics_path: /metrics
     static_configs:

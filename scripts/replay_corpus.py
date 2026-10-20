@@ -109,6 +109,7 @@ from anveshak.analyst.signal_engine import (  # noqa: E402
 from anveshak.analyst.situation_naming import enqueue_due_namings  # noqa: E402
 from anveshak.analyst.situations import bind_situations  # noqa: E402
 from anveshak.clock import ClockSettings, describe_clock  # noqa: E402
+from anveshak.jobs import ANALYST_CONTROL_QUEUE  # noqa: E402
 from anveshak.models.report import ReportType  # noqa: E402
 from anveshak.reporter.db import create_report_row  # noqa: E402
 
@@ -124,7 +125,6 @@ from scripts.import_corpus import (  # noqa: E402
 
 log = structlog.get_logger(__name__)
 
-ANALYST_QUEUE = "arq:analyst"
 REPORTER_QUEUE = "arq:reporter"
 
 # Weekly. See the module docstring for why not daily.
@@ -706,7 +706,7 @@ async def run_detection(
                     await arq_pool.enqueue_job(
                         "generate_cluster_label",
                         cluster_id,
-                        _queue_name=ANALYST_QUEUE,
+                        _queue_name=ANALYST_CONTROL_QUEUE,
                     )
             except Exception as exc:
                 # Labelling is enrichment: a cluster without a label still

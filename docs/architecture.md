@@ -340,13 +340,17 @@ Runs four concurrent async loops:
 **Connects to:**
 
 - `postgres` — reads embeddings/clusters, writes cluster results and signals
-- `redis` — enqueues jobs to `arq:analyst` queue for the worker
+- `redis` - enqueues `analyse_content` to `arq:analyst` and every other analyst job to `arq:analyst-control`
 
 ---
 
 ### Analyst Worker (`analyst-worker`)
 
 **What it does:** ARQ-based ML inference worker that processes per-item NLP jobs. Loads all ML models once at startup. Horizontally scalable via `ANALYST_WORKER_REPLICAS`.
+
+Since issue #70 this container runs `analyse_content` only, from `arq:analyst`.
+Jobs 2 to 6 below, and every other analyst job and cron, run in `analyse-control-worker` from `arq:analyst-control`, from the same image.
+A slow LLM call or a cron there cannot hold the slot content analysis needs.
 
 Registered ARQ jobs:
 
@@ -385,7 +389,7 @@ Registered ARQ jobs:
 **Connects to:**
 
 - `postgres` — reads content items, writes embeddings/entities/clusters/signals
-- `redis` — picks up jobs from `arq:analyst` queue
+- `redis` - picks up jobs from `arq:analyst` (content worker) or `arq:analyst-control` (control worker)
 - `ollama` — cluster label generation (qwen2:7b)
 
 ---

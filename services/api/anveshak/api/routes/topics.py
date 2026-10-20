@@ -6,6 +6,7 @@ from typing import Optional
 
 import structlog
 from anveshak.db import DBConnection
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 from arq import create_pool as arq_create_pool
 from arq.connections import RedisSettings
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -71,7 +72,7 @@ async def create_topic(
     enqueue_failed = False
     try:
         redis = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
-        await redis.enqueue_job("backfill_topic_job", topic_id, _queue_name="arq:analyst")
+        await redis.enqueue_job("backfill_topic_job", topic_id, _queue_name=ANALYST_CONTROL_QUEUE)
     except Exception as exc:
         enqueue_failed = True
         import structlog

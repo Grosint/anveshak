@@ -73,7 +73,7 @@ def test_no_enqueue_site_bypasses_the_helper() -> None:
     root = _repo_root()
     raw = re.compile(r"""enqueue_job\(\s*["']analyse_content["']""")
     offenders = []
-    for base in ("services", "sdk", "scripts"):
+    for base in ("services", "sdk", "scripts", "benchmark"):
         for path in (root / base).rglob("*.py"):
             if "tests" in path.parts or ".venv" in path.parts:
                 continue
@@ -219,5 +219,5 @@ def test_every_cron_names_its_minute(module: str) -> None:
 def test_scan_root_holds_the_scanned_trees() -> None:
     """A wrong root scans nothing and the contract above passes vacuously."""
     root = _repo_root()
-    for base in ("services", "sdk", "scripts"):
+    for base in ("services", "sdk", "scripts", "benchmark"):
         assert (root / base).is_dir()

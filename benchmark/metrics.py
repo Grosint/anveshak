@@ -6,14 +6,13 @@ detection performance against ground truth event definitions.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import asyncpg
 import structlog
-import yaml
 
 from .settings import settings
 

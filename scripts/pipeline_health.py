@@ -41,6 +41,10 @@ WORKER_CONTAINERS = {
     },
     "scrape-web-worker": {"stage": 1, "role": "Web/RSS/darkweb scraping"},
     "analyse-worker": {"stage": 2, "role": "NLP, embedding, identifiers, quality scoring"},
+    "analyse-control-worker": {
+        "stage": 3,
+        "role": "clustering, labels, stance, Situation binding and naming, crons",
+    },
     "analyse-scheduler": {"stage": 3, "role": "Clustering, signals, convergence, orphan sweep"},
     "analyse-vision-worker": {"stage": 4, "role": "Deepfake and image analysis"},
     "report-worker": {"stage": 5, "role": "LLM report generation"},
@@ -54,6 +58,7 @@ ARQ_QUEUES = {
     "arq:social": {"warn": 50, "critical": 200, "stage": 1, "label": "social"},
     "arq:scraper": {"warn": 30, "critical": 100, "stage": 1, "label": "scraper"},
     "arq:analyst": {"warn": 50, "critical": 200, "stage": 2, "label": "analyst"},
+    "arq:analyst-control": {"warn": 20, "critical": 100, "stage": 3, "label": "analyst control"},
     "arq:vision": {"warn": 30, "critical": 100, "stage": 4, "label": "vision"},
     "arq:reporter": {"warn": 10, "critical": 30, "stage": 5, "label": "reporter"},
 }

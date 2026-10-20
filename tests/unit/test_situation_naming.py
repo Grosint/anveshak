@@ -18,12 +18,12 @@ pytestmark = pytest.mark.unit
 
 
 def test_the_worker_registers_the_naming_job():
-    from anveshak.analyst.jobs import WorkerSettings
+    from anveshak.analyst.jobs import ControlWorkerSettings
     from anveshak.analyst.situation_naming import NAME_JOB
 
     names = {
         getattr(f, "name", None) or getattr(f, "coroutine", f).__name__
-        for f in WorkerSettings.functions
+        for f in ControlWorkerSettings.functions
     }
     assert NAME_JOB in names
 

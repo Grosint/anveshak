@@ -34,6 +34,7 @@ from typing import Any, Literal, Optional
 import structlog
 from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 from anveshak.models import (
     Labels,
     SituationDetail,
@@ -335,7 +336,7 @@ async def rename_situation(
         "name_situation_job",
         situation_id,
         requested_by_analyst=True,
-        _queue_name="arq:analyst",
+        _queue_name=ANALYST_CONTROL_QUEUE,
         # The id anveshak.analyst.situation_naming.name_job_id gives the job,
         # so repeated requests queue one model call, not one each.
         _job_id=f"name_situation:{situation_id}",

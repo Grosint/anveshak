@@ -34,6 +34,8 @@ import structlog.testing
 from anveshak.api.auth.jwt import create_access_token
 from anveshak.api.db.pool import get_db
 from anveshak.api.main import app
+from anveshak.db import DBConnection
+from structlog.typing import EventDict
 
 from tests.conftest import TEST_ORG_ID
 
@@ -64,7 +66,7 @@ _JULY = datetime(2026, 7, 30, 9, 0, tzinfo=UTC)
 
 
 async def _make_cluster(
-    conn: asyncpg.Connection,
+    conn: DBConnection,
     topic_id: str,
     *,
     label: str,
@@ -207,7 +209,7 @@ async def other_org(db_pool) -> AsyncIterator[str]:
 async def client(db_pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
     """The real application against the test database, lifespan not run."""
 
-    async def _override_get_db() -> AsyncIterator[asyncpg.Connection]:
+    async def _override_get_db() -> AsyncIterator[DBConnection]:
         async with db_pool.acquire() as conn:
             yield conn
 
@@ -245,11 +247,11 @@ class RecordingQueue:
         return [args for job, args, _ in self.jobs if job == name]
 
     async def drain(self, db_pool: asyncpg.Pool) -> None:
-        from anveshak.analyst.jobs import WorkerSettings
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         registered = {
             getattr(f, "name", None) or getattr(f, "__name__"): getattr(f, "coroutine", f)
-            for f in WorkerSettings.functions
+            for f in ControlWorkerSettings.functions
         }
         jobs, self.jobs = self.jobs, []
         for name, args, kwargs in jobs:
@@ -831,6 +833,7 @@ class TestMembershipIsRecomputedEachPass:
             ]
         await _bind(db_pool, topic_id)
         original, other = await _situation_of(db_pool, a), await _situation_of(db_pool, d)
+        assert original is not None and other is not None
         await _drop_identifier(db_pool, c, "left@okaxis")
         await _add_identifier(db_pool, c, "PHONE_IN", "+919800000000")
         await _add_identifier(db_pool, d, "PHONE_IN", "+919800000000")
@@ -856,21 +859,26 @@ class TestMembershipIsRecomputedEachPass:
             )
         await _bind(db_pool, topic_id)
         situation_id = await _situation_of(db_pool, cluster)
+        assert situation_id is not None
         async with db_pool.acquire() as conn:
             await conn.execute(
                 "UPDATE narrative_clusters SET archived_at = NOW() WHERE id = $1", cluster
             )
         await _bind(db_pool, topic_id)
-        first = (await _situation_row(db_pool, situation_id))["archived_at"]
+        archived = await _situation_row(db_pool, situation_id)
+        assert archived is not None
+        first = archived["archived_at"]
         assert first is not None
 
         await _bind(db_pool, topic_id)
 
-        assert (await _situation_row(db_pool, situation_id))["archived_at"] == first
+        rebound = await _situation_row(db_pool, situation_id)
+        assert rebound is not None
+        assert rebound["archived_at"] == first
 
 
 @pytest.fixture
-def bind_logs(monkeypatch) -> Iterator[list[dict[str, Any]]]:
+def bind_logs(monkeypatch) -> Iterator[list[EventDict]]:
     """Events the binding pass logs, whatever configured logging before.
 
     configure_logging() caches each logger on first use, so once any earlier
@@ -966,7 +974,7 @@ def model(monkeypatch) -> FakeModel:
 
 
 @pytest.fixture
-def naming_logs(monkeypatch) -> Iterator[list[dict[str, Any]]]:
+def naming_logs(monkeypatch) -> Iterator[list[EventDict]]:
     """Events the naming job logs. See bind_logs for why the logger is rebound."""
     from anveshak.analyst import situation_naming
 

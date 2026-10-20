@@ -55,6 +55,9 @@ spec:
               app: analyse-worker
         - podSelector:
             matchLabels:
+              app: analyse-control-worker
+        - podSelector:
+            matchLabels:
               app: scrape-web-scheduler
         - podSelector:
             matchLabels:
@@ -99,6 +102,9 @@ spec:
               app: analyse-worker
         - podSelector:
             matchLabels:
+              app: analyse-control-worker
+        - podSelector:
+            matchLabels:
               app: scrape-web-scheduler
         - podSelector:
             matchLabels:
@@ -135,6 +141,9 @@ spec:
         - podSelector:
             matchLabels:
               app: analyse-worker
+        - podSelector:
+            matchLabels:
+              app: analyse-control-worker
         - podSelector:
             matchLabels:
               app: report-worker
@@ -297,6 +306,7 @@ spec:
           - api
           - analyse-scheduler
           - analyse-worker
+          - analyse-control-worker
           - analyse-vision-worker
           - scrape-web-scheduler
           - scrape-web-worker
@@ -384,6 +394,7 @@ spec:
         operator: In
         values:
           - analyse-worker
+          - analyse-control-worker
           - report-worker
           # Warms the model at startup and probes it in /health/ready. Denied,
           # readiness reports degraded forever while the pod stays live.

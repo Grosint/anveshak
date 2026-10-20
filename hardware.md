@@ -95,7 +95,16 @@ The analyst service is split into two containers from the same Docker image:
 | Container | Role | Memory | Scaling |
 |-----------|------|--------|---------|
 | `analyst-scheduler` | Clustering, signals, convergence, orphan sweep | 124 MiB (limit: 512m) | Always 1 instance |
-| `analyst-worker` | NLP, embedding, label gen, credibility, backfill | 3.0 GiB idle after work / 6.3 GiB peak at `max_jobs=4` (limit: `${ANALYST_MEM_LIMIT:-12g}`, raised from 6g, see Re-measurement) | `ANALYST_WORKER_REPLICAS` (default: 1) |
+| `analyst-worker` | `analyse_content` only: translation, NER, embedding, identifiers | 3.0 GiB idle after work / 6.3 GiB peak at `max_jobs=4` (limit: `${ANALYST_MEM_LIMIT:-12g}`, raised from 6g, see Re-measurement) | `ANALYST_WORKER_REPLICAS` (default: 1) |
+| `analyse-control-worker` | Every other analyst job and every analyst cron: clustering, labels, stance, credibility, backfill, Situation binding and naming, discovery | Encoder at startup; stance and hostility load on the first scored cluster (limit: `${ANALYST_CONTROL_MEM_LIMIT:-4g}`) | Always 1 instance; `ANALYST_CONTROL_MAX_JOBS` (default: 2) |
+
+### Control queue (2026-10-20, issue #70)
+
+Every analyst job used to share `arq:analyst` with `analyse_content`.
+On a host running `ANALYST_MAX_JOBS=1`, one CPU Ollama call from `suggest_source_types_job` held the only slot for minutes while 5,000 content items waited, and `bind_situations_job` waited behind all of them.
+The control jobs now run on `arq:analyst-control` in `analyse-control-worker`, from the same image.
+The content worker no longer loads the stance and hostility models, so the memory they take moves to the control worker rather than adding to the total.
+Most control jobs wait on Ollama or Postgres rather than holding activations, which is why the control worker defaults to two concurrent jobs.
 
 **Scaling guide:**
 

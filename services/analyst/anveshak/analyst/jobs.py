@@ -18,6 +18,7 @@ from anveshak.clock import (
     log_clock_startup,
     parse_reference_time,
 )
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, ANALYST_QUEUE
 from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.llm import LLMProviderSettings, log_provider_startup
 from anveshak.logging import configure_logging
@@ -506,13 +507,17 @@ async def run_clustering(ctx: dict, topic_id: str, reference_time: str | None = 
 
     for cluster_id in cluster_ids:
         if await check_label_staleness(cluster_id, db_pool):
-            await redis.enqueue_job("generate_cluster_label", cluster_id, _queue_name="arq:analyst")
+            await redis.enqueue_job(
+                "generate_cluster_label", cluster_id, _queue_name=ANALYST_CONTROL_QUEUE
+            )
 
     # Stance and hostility (#28). Chained here rather than run at ingest,
     # because stance needs a target and the target is the cluster label,
     # which does not exist until this job has run.
     for cluster_id in cluster_ids:
-        await redis.enqueue_job("score_cluster_stance", cluster_id, _queue_name="arq:analyst")
+        await redis.enqueue_job(
+            "score_cluster_stance", cluster_id, _queue_name=ANALYST_CONTROL_QUEUE
+        )
 
     # Enqueue cross-verification boost for this topic (7.1)
     if cluster_ids:
@@ -522,7 +527,7 @@ async def run_clustering(ctx: dict, topic_id: str, reference_time: str | None = 
             "run_cross_verification",
             topic_id,
             reference_time,
-            _queue_name="arq:analyst",
+            _queue_name=ANALYST_CONTROL_QUEUE,
         )
         # Situation Binding (#60) reads the membership this pass just wrote,
         # so it is chained here rather than run on a timer.
@@ -530,7 +535,7 @@ async def run_clustering(ctx: dict, topic_id: str, reference_time: str | None = 
             "bind_situations_job",
             topic_id,
             reference_time,
-            _queue_name="arq:analyst",
+            _queue_name=ANALYST_CONTROL_QUEUE,
         )
 
     analyst_clusters_created_total.labels(topic_id=topic_id).inc(len(cluster_ids))
@@ -783,13 +788,33 @@ async def backfill_relevance_scores(ctx: dict) -> None:
         from arq import create_pool
 
         redis = await create_pool(WorkerSettings.redis_settings)
-        await redis.enqueue_job("backfill_relevance_scores", _queue_name="arq:analyst")
+        await redis.enqueue_job("backfill_relevance_scores", _queue_name=ANALYST_CONTROL_QUEUE)
         log.info("backfill_relevance.re_enqueued", reason="more items remaining")
 
 
 # ---------------------------------------------------------------------------
 # ARQ worker lifecycle
 # ---------------------------------------------------------------------------
+
+
+async def _start_worker(ctx: dict, *, queue_name: str, service: str) -> None:
+    """What both analyst workers do at startup, after loading their models."""
+    # A disabled or degraded feature explains itself at startup. Without this,
+    # local inference and a refused cloud configuration look identical.
+    log_provider_startup(LLMProviderSettings(), service=service)
+    log_clock_startup(ClockSettings(), service=service)
+    log_confirmation_startup()
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("analyst_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
+    log.info("analyst_worker.ready", queue=queue_name)
 
 
 async def on_startup(ctx: dict) -> None:
@@ -799,24 +824,20 @@ async def on_startup(ctx: dict) -> None:
     # criteria 1.17, 1.18: models loaded ONCE at startup
     load_models()
     load_encoder()
+    await _start_worker(ctx, queue_name=WorkerSettings.queue_name, service="analyst-worker")
 
-    # A disabled or degraded feature explains itself at startup. Without this,
-    # local inference and a refused cloud configuration look identical.
-    log_provider_startup(LLMProviderSettings(), service="analyst-worker")
-    log_clock_startup(ClockSettings(), service="analyst-worker")
-    log_confirmation_startup()
-    # The counters below live in this process, so this process serves them.
-    # The scheduler's /metrics is a different process and never sees them (#70).
-    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
-    log.info("analyst_worker.metrics_server_started", port=settings.metrics_port)
-    # 8A.19 - expired and failed jobs counted and logged (#70)
-    observe_arq_outcomes(
-        WorkerSettings.queue_name,
-        expired_counter=arq_jobs_expired_total,
-        failed_counter=arq_jobs_failed_total,
+
+async def on_control_startup(ctx: dict) -> None:
+    from anveshak.db import create_db_pool
+
+    ctx["db_pool"] = await create_db_pool(settings.postgres_url)
+    # Topic query embeddings (backfill, relevance) need the encoder. No control
+    # job runs NER or translation, so spaCy and NLLB stay out of this process.
+    # Stance and hostility load lazily on the first score_cluster_stance.
+    load_encoder()
+    await _start_worker(
+        ctx, queue_name=ControlWorkerSettings.queue_name, service="analyst-control-worker"
     )
-
-    log.info("analyst_worker.ready")
 
 
 async def on_shutdown(ctx: dict) -> None:
@@ -825,9 +846,11 @@ async def on_shutdown(ctx: dict) -> None:
 
 
 class WorkerSettings:
-    """Entry point: arq services.analyst.jobs.WorkerSettings"""
+    """Content analysis. Entry point: arq anveshak.analyst.jobs.WorkerSettings"""
 
-    queue_name = "arq:analyst"  # Isolated queue — avoids cross-worker job theft
+    # Isolated queue: avoids cross-worker job theft. analyse_content only, so
+    # its throughput is never one slow LLM call away from zero (#70).
+    queue_name = ANALYST_QUEUE
 
     functions = [
         # 8C.1 - NLP: transient DB/embedding errors. Retry is safe because the
@@ -836,6 +859,29 @@ class WorkerSettings:
         # An expired job's result is kept by the worker-level keep_result, so
         # the orphan sweep can re-queue that item only after an hour.
         arq.func(analyse_content, max_tries=3, keep_result=0),
+    ]
+    cron_jobs: list = []
+    on_startup = on_startup
+    on_shutdown = on_shutdown
+    redis_settings = RedisSettings.from_dsn(settings.redis_url)
+    max_jobs = settings.analyst_max_jobs
+    job_timeout = 300  # increased from 180s - translation adds ~30s per article on CPU
+    # ARQ's default is 3600s, so a wedged worker stays "healthy" for an hour.
+    # The container healthcheck reads this key's presence, so the interval is
+    # also the detection window for a frozen event loop.
+    health_check_interval = 30
+    keep_result = 3600  # 8C.6 - keep results 1h for UI polling
+
+
+class ControlWorkerSettings:
+    """Every analyst job but content analysis, and every analyst cron (#70).
+
+    Entry point: arq anveshak.analyst.jobs.ControlWorkerSettings
+    """
+
+    queue_name = ANALYST_CONTROL_QUEUE
+
+    functions = [
         # 8C.2 — Clustering: deterministic; retry safe
         arq.func(run_clustering, max_tries=2),
         # 8C.3 — Label generation: Ollama may need warm-up; allow 3 attempts
@@ -871,13 +917,11 @@ class WorkerSettings:
         # per-run cadence would let a spike clear it within one busy hour.
         arq.cron(detect_candidate_topics_job, minute={7}),
     ]
-    on_startup = on_startup
+    on_startup = on_control_startup
     on_shutdown = on_shutdown
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
-    max_jobs = settings.analyst_max_jobs
-    job_timeout = 300  # increased from 180s — translation adds ~30s per article on CPU
-    # ARQ's default is 3600s, so a wedged worker stays "healthy" for an hour.
-    # The container healthcheck reads this key's presence, so the interval is
-    # also the detection window for a frozen event loop.
+    max_jobs = settings.analyst_control_max_jobs
+    # Situation naming and label generation wait on CPU Ollama.
+    job_timeout = 300
     health_check_interval = 30
-    keep_result = 3600  # 8C.6 — keep results 1h for UI polling
+    keep_result = 3600  # 8C.6 - keep results 1h for UI polling

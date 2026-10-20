@@ -138,6 +138,7 @@ class TestHostilityScoring:
         classifier = MagicMock(return_value=[{"label": "toxic", "score": 1.4}])
         with patch("anveshak.analyst.stance._get_hostility_classifier", return_value=classifier):
             score = score_hostility("text", language="en")
+        assert score is not None
         assert 0.0 <= score <= 1.0
 
 
@@ -223,11 +224,11 @@ class TestScoringRunsAfterClustering:
 
 class TestJobIsWiredIntoClustering:
     def test_the_worker_registers_the_job(self):
-        from anveshak.analyst.jobs import WorkerSettings
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         names = {
             getattr(f, "name", None) or getattr(f, "coroutine", f).__name__
-            for f in WorkerSettings.functions
+            for f in ControlWorkerSettings.functions
         }
         assert "score_cluster_stance" in names
 

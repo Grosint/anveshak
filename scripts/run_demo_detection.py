@@ -37,11 +37,9 @@ import sys
 from urllib.parse import quote
 
 import asyncpg
-from anveshak.jobs import enqueue_analyse_content
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
 from arq import create_pool
 from arq.connections import RedisSettings
-
-ANALYST_QUEUE = "arq:analyst"
 
 # Bounded, org-scoped, and quality-gated to match the clustering read path.
 # Without the bound this enqueues one job per unembedded row across every
@@ -224,7 +222,7 @@ async def run(
         _step(3, "Clustering active Topics")
         topic_ids = [r["id"] for r in await pool.fetch(SQL_ACTIVE_TOPICS, org_id)]
         for topic_id in topic_ids:
-            await redis.enqueue_job("run_clustering", topic_id, _queue_name=ANALYST_QUEUE)
+            await redis.enqueue_job("run_clustering", topic_id, _queue_name=ANALYST_CONTROL_QUEUE)
         clusters = await _poll_until(
             pool,
             SQL_CLUSTER_COUNT,

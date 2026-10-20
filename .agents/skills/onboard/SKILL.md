@@ -19,6 +19,7 @@ It reads state and never restarts, rebuilds, or re-enqueues anything.
 | 1 | Social adapter polling | `scrape-social-worker` | `arq:social` | `arq:social:health-check` |
 | 1 | Poll scheduling | `scrape-web-scheduler`, `scrape-social-scheduler` | none | `anveshak:scheduler:scrape-web:health-check`, `anveshak:scheduler:scrape-social:health-check` |
 | 2 | NLP, embedding, identifiers, quality | `analyse-worker` | `arq:analyst` | `arq:analyst:health-check` |
+| 3 | Clustering jobs, labels, stance, Situation binding and naming, analyst crons | `analyse-control-worker` | `arq:analyst-control` | `arq:analyst-control:health-check` |
 | 3 | Clustering, signals, convergence, orphan sweep | `analyse-scheduler` | none | HTTP `localhost:8007/health` |
 | 4 | Deepfake and image analysis | `analyse-vision-worker` | `arq:vision` | `arq:vision:health-check` |
 | 5 | LLM report generation | `report-worker` | `arq:reporter` | `arq:reporter:health-check` |
@@ -42,7 +43,7 @@ Done when every container in the stage map has a state, and each missing, `resta
 ARQ holds pending jobs in a sorted set per queue, so depth is `ZCARD`:
 
 ```bash
-for q in arq:scraper arq:social arq:analyst arq:vision arq:reporter; do
+for q in arq:scraper arq:social arq:analyst arq:analyst-control arq:vision arq:reporter; do
   printf '%-14s %s\n' "$q" "$(docker exec anveshak-redis-1 redis-cli ZCARD "$q")"
 done
 ```
