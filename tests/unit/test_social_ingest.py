@@ -236,6 +236,7 @@ class TestIngestRawItem:
         arq_pool.enqueue_job.assert_awaited_once_with(
             "analyse_content",
             content_item_id,
+            _job_id=f"analyse_content:{content_item_id}",
             _queue_name="arq:analyst",
         )
 

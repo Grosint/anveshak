@@ -68,6 +68,22 @@ groups:
             5 failures per minute for 5 consecutive minutes.
             Check worker logs for root cause.
 
+      # #70 - a job waited past its TTL in the queue and never ran. Its work
+      # is lost until something re-enqueues it, so any expiry is worth a look.
+      - alert: ArqJobsExpiring
+        expr: >
+          sum(increase(arq_jobs_expired_total[15m])) by (queue) > 0
+        for: 0m
+        labels:
+          severity: warning
+          platform: anveshak
+        annotations:
+          summary: "ARQ jobs expiring unrun in {{ $labels.queue }}"
+          description: >
+            Jobs in {{ $labels.queue }} waited past their expiry and were
+            dropped without running. The worker is not keeping up with the
+            enqueue rate. Check queue depth and duplicate enqueues.
+
   - name: anveshak.nlp_performance
     rules:
       # 8G.5 — NLP processing p95 latency too high

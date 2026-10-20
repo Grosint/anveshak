@@ -55,6 +55,7 @@ class TestEngineCMetricsIncrementedInJobs:
             "topic_keywords": ["test"],
             "topic_relevance_threshold": None,
             "platform": "telegram",
+            "already_analysed": False,
         }
 
         conn = AsyncMock()

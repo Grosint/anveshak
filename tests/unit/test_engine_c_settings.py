@@ -65,6 +65,7 @@ class TestEngineCSettingsGuardExtraction:
             "topic_keywords": ["test"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "already_analysed": False,
         }
 
         conn = AsyncMock()

@@ -17,6 +17,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from anveshak.jobs import analyse_content_job_id
 
 # asyncio_mode = "auto" in pyproject.toml already marks the async tests here.
 # An explicit asyncio mark also lands on the sync ones and emits a PytestWarning.
@@ -100,6 +101,7 @@ class TestScrapeTopicEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "content-item-1",
+            _job_id=analyse_content_job_id("content-item-1"),
             _queue_name="arq:analyst",
         )
 
@@ -217,6 +219,7 @@ class TestRSSEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "rss-item-1",
+            _job_id=analyse_content_job_id("rss-item-1"),
             _queue_name="arq:analyst",
         )
 
@@ -265,5 +268,6 @@ class TestDarkwebEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "dw-item-1",
+            _job_id=analyse_content_job_id("dw-item-1"),
             _queue_name="arq:analyst",
         )

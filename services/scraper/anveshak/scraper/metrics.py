@@ -33,11 +33,19 @@ scraper_fetch_duration_seconds = Histogram(
     registry=REGISTRY,
 )
 
-# 8A.19 — ARQ job failures (incremented in on_job_result hook)
+# 8A.19 - ARQ job failures
 arq_jobs_failed_total = Counter(
     "arq_jobs_failed_total",
     "ARQ jobs that failed after all retries",
     ["job_name"],
+    registry=REGISTRY,
+)
+
+# #70 - ARQ jobs that waited past their TTL and never ran
+arq_jobs_expired_total = Counter(
+    "arq_jobs_expired_total",
+    "ARQ jobs that expired in the queue before running",
+    ["queue"],
     registry=REGISTRY,
 )
 

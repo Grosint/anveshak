@@ -13,8 +13,10 @@ from datetime import UTC, datetime
 
 import asyncpg
 import structlog
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
+from prometheus_client import start_http_server
 
 configure_logging("social-worker")
 configure_tracing("social-worker")
@@ -24,7 +26,14 @@ from arq.connections import RedisSettings
 from .adapters.base import AdapterAuthError, AdapterDegradedError, AdapterRateLimitError
 from .circuit_breaker import AdapterCircuitBreaker
 from .ingest import ingest_raw_item
-from .metrics import social_api_calls_total, social_poll_duration_seconds, social_rate_limit_total
+from .metrics import REGISTRY as METRICS_REGISTRY
+from .metrics import (
+    arq_jobs_expired_total,
+    arq_jobs_failed_total,
+    social_api_calls_total,
+    social_poll_duration_seconds,
+    social_rate_limit_total,
+)
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -111,6 +120,16 @@ async def startup(ctx: dict) -> None:
 
     ctx["db_pool"] = await create_db_pool(settings.postgres_url)
     ctx["arq_pool"] = ctx["redis"]  # ARQ passes redis connection in ctx["redis"]
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("social_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
 
     # Import adapters here to avoid circular imports
     from .adapters.bluesky import BlueskyAdapter

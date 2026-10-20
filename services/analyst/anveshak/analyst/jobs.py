@@ -18,9 +18,11 @@ from anveshak.clock import (
     log_clock_startup,
     parse_reference_time,
 )
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.llm import LLMProviderSettings, log_provider_startup
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
+from prometheus_client import start_http_server
 
 configure_logging("analyst-worker")
 configure_tracing("analyst-worker")
@@ -45,6 +47,7 @@ from .keyword_alerts import check_keyword_alerts
 from .keywords import extract_keywords
 from .labeller import generate_label_for_cluster
 from .llm_discovery import suggest_source_types_job
+from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
     analyst_clusters_created_total,
     analyst_content_skipped_quality_total,
@@ -54,6 +57,7 @@ from .metrics import (
     analyst_nlp_jobs_total,
     analyst_relevance_score,
     analyst_template_matches_total,
+    arq_jobs_expired_total,
     arq_jobs_failed_total,
 )
 from .mobilization_confirm import confirm_candidates, log_confirmation_startup
@@ -77,7 +81,8 @@ SQL_GET_CONTENT = """
     SELECT ci.id, ci.clean_text, ci.topic_id,
            t.name AS topic_name, t.keywords AS topic_keywords,
            t.topic_relevance_threshold,
-           s.platform
+           s.platform,
+           ci.embedding IS NOT NULL AS already_analysed
     FROM content_items ci
     JOIN topics t ON ci.topic_id = t.id
     LEFT JOIN sources s ON ci.source_id = s.id
@@ -95,6 +100,7 @@ SQL_UPDATE_CONTENT_NLP = """
         topic_relevance_score  = $7,
         entity_minhash         = $9
     WHERE id = $8
+      AND embedding IS NULL
 """
 
 SQL_INSERT_ENTITY = """
@@ -197,6 +203,13 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
     if not row:
         log.warning("analyst.content_not_found", content_item_id=content_item_id)
         analyst_nlp_jobs_total.labels(status="failed").inc()
+        return
+
+    # A second job for an analysed item would repeat translation, NER and
+    # embedding, and insert its entities again (#70).
+    if row["already_analysed"]:
+        log.info("analyst.content_already_analysed", content_item_id=content_item_id)
+        analyst_nlp_jobs_total.labels(status="duplicate").inc()
         return
 
     clean_text: str = row["clean_text"]
@@ -365,7 +378,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
             labels_json = json.dumps(labels_dict)
 
             async with conn.transaction():
-                await conn.execute(
+                update_status = await conn.execute(
                     SQL_UPDATE_CONTENT_NLP,
                     embedding_str,
                     lang,
@@ -377,7 +390,10 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                     content_item_id,
                     minhash,
                 )
-                for ent in entities:
+                # Another job wrote this item between the read and here.
+                # Its entities are already in, so these would duplicate them.
+                lost_race = update_status == "UPDATE 0"
+                for ent in [] if lost_race else entities:
                     await conn.execute(
                         SQL_INSERT_ENTITY,
                         str(uuid.uuid4()),
@@ -390,7 +406,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         _LABELS_JSON,
                     )
                 # Engine C: insert identifier matches as extracted_entities
-                for id_match in identifier_matches:
+                for id_match in [] if lost_race else identifier_matches:
                     await conn.execute(
                         SQL_INSERT_ENTITY,
                         str(uuid.uuid4()),
@@ -402,6 +418,11 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         now,
                         _LABELS_JSON,
                     )
+
+        if lost_race:
+            log.info("analyst.content_already_analysed", content_item_id=content_item_id)
+            analyst_nlp_jobs_total.labels(status="duplicate").inc()
+            return
 
         # --- Step 5a: Geocode location entities (non-critical, fail-open) ---
         try:
@@ -784,6 +805,16 @@ async def on_startup(ctx: dict) -> None:
     log_provider_startup(LLMProviderSettings(), service="analyst-worker")
     log_clock_startup(ClockSettings(), service="analyst-worker")
     log_confirmation_startup()
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("analyst_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
 
     log.info("analyst_worker.ready")
 
@@ -793,22 +824,18 @@ async def on_shutdown(ctx: dict) -> None:
     log.info("analyst_worker.stopped")
 
 
-async def on_job_result(ctx: dict, result) -> None:  # type: ignore[type-arg]
-    """8A.19 — increment failure counter when an ARQ job exhausts all retries."""
-    if getattr(result, "success", True) is False:
-        job_name = getattr(result, "function", "unknown")
-        arq_jobs_failed_total.labels(job_name=job_name).inc()
-        log.warning("analyst_worker.job_failed", job=job_name)
-
-
 class WorkerSettings:
     """Entry point: arq services.analyst.jobs.WorkerSettings"""
 
     queue_name = "arq:analyst"  # Isolated queue — avoids cross-worker job theft
 
     functions = [
-        # 8C.1 — NLP: transient DB/embedding errors; ON CONFLICT DO NOTHING makes it safe to retry
-        arq.func(analyse_content, max_tries=3),
+        # 8C.1 - NLP: transient DB/embedding errors. Retry is safe because the
+        # UPDATE only writes an unanalysed item. Enqueued under a per-item job
+        # id (#70). No result is kept, so the id frees once the job finishes.
+        # An expired job's result is kept by the worker-level keep_result, so
+        # the orphan sweep can re-queue that item only after an hour.
+        arq.func(analyse_content, max_tries=3, keep_result=0),
         # 8C.2 — Clustering: deterministic; retry safe
         arq.func(run_clustering, max_tries=2),
         # 8C.3 — Label generation: Ollama may need warm-up; allow 3 attempts
@@ -834,9 +861,11 @@ class WorkerSettings:
         arq.func(backfill_geocoding, max_tries=2),
     ]
     cron_jobs = [
-        arq.cron(run_contradiction_scoring, hour={2}),  # 7.2 — daily at 02:00 UTC
-        arq.cron(update_source_credibility, hour={3}),  # 2.21 — daily at 03:00 UTC
-        arq.cron(backfill_all_topics, hour={0, 6, 12, 18}),  # 2.9 — every 6 hours
+        # Every cron names its minute: arq reads an unset minute as every
+        # minute, so hour={2} alone ran 60 times a day (#70).
+        arq.cron(run_contradiction_scoring, hour={2}, minute={0}),  # 7.2 - daily at 02:00 UTC
+        arq.cron(update_source_credibility, hour={3}, minute={0}),  # 2.21 - daily at 03:00 UTC
+        arq.cron(backfill_all_topics, hour={0, 6, 12, 18}, minute={0}),  # 2.9 - every 6 hours
         # #26 — Candidate Topic detection. Hourly rather than per-clustering
         # run, because the persistence gate counts detection passes and a
         # per-run cadence would let a spike clear it within one busy hour.
@@ -844,7 +873,6 @@ class WorkerSettings:
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown
-    on_job_result = on_job_result
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_jobs = settings.analyst_max_jobs
     job_timeout = 300  # increased from 180s — translation adds ~30s per article on CPU

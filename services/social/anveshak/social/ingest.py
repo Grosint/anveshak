@@ -20,6 +20,7 @@ from typing import Any
 
 import asyncpg
 import structlog
+from anveshak.jobs import enqueue_analyse_content
 from anveshak.media.downloader import download_media_asset
 from arq import ArqRedis
 
@@ -199,7 +200,7 @@ async def ingest_raw_item(
     content_item_id = result["id"]
 
     # New row — enqueue NLP analysis job
-    await arq_pool.enqueue_job("analyse_content", content_item_id, _queue_name="arq:analyst")
+    await enqueue_analyse_content(arq_pool, content_item_id)
     log.info(
         "social.ingest.inserted",
         content_item_id=content_item_id,

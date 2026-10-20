@@ -37,6 +37,7 @@ import sys
 from urllib.parse import quote
 
 import asyncpg
+from anveshak.jobs import enqueue_analyse_content
 from arq import create_pool
 from arq.connections import RedisSettings
 
@@ -193,7 +194,7 @@ async def run(
         _step(1, "Enqueueing analysis for unembedded content")
         pending = [r["id"] for r in await pool.fetch(SQL_UNEMBEDDED, org_id, max_items)]
         for item_id in pending:
-            await redis.enqueue_job("analyse_content", item_id, _queue_name=ANALYST_QUEUE)
+            await enqueue_analyse_content(redis, item_id)
         print(
             f"      {len(pending)} enqueued for org {org_id} "
             f"(baseline: {clusters_before} cluster(s), {signals_before} Signal(s))",

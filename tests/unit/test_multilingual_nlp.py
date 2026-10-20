@@ -264,6 +264,7 @@ class TestAnalyseContentWithTranslation:
             "topic_keywords": ["PLA", "military", "exercises"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "already_analysed": False,
         }
 
         # Mock DB pool
@@ -329,6 +330,7 @@ class TestAnalyseContentWithTranslation:
             "topic_keywords": ["PLA", "drills", "Taiwan"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "already_analysed": False,
         }
 
         mock_conn = AsyncMock()
@@ -422,7 +424,7 @@ class TestContentItemTranslationFields:
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
-            ContentItem(
+            ContentItem(  # pyright: ignore[reportCallIssue] - the omission is the test
                 source_id="src-003",
                 raw_text="raw",
                 clean_text="clean",

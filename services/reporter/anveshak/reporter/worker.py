@@ -29,6 +29,7 @@ from anveshak.clock import (
     parse_reference_time,
     resolve_reference_time,
 )
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.llm import LLMProviderSettings, log_provider_startup
 from anveshak.logging import configure_logging
 from anveshak.models import Labels
@@ -54,6 +55,7 @@ from .llm import (
     call_ollama_for_bluf,
 )
 from .metrics import (
+    arq_jobs_expired_total,
     arq_jobs_failed_total,
     reporter_job_duration_seconds,
     reporter_jobs_total,
@@ -91,6 +93,12 @@ async def startup(ctx: dict) -> None:
     # local inference and a refused cloud configuration look identical.
     log_provider_startup(LLMProviderSettings(), service="reporter-worker")
     log_clock_startup(ClockSettings(), service="reporter-worker")
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
 
     log.info("reporter.worker_started")
 
@@ -1016,15 +1024,6 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def on_job_result(ctx: dict, result) -> None:  # type: ignore[type-arg]
-    """8A.19 — increment failure counter when an ARQ job exhausts all retries."""
-    if getattr(result, "success", True) is False:
-        job_name = getattr(result, "function", "unknown")
-        arq_jobs_failed_total.labels(job_name=job_name).inc()
-        reporter_jobs_total.labels(status="failed").inc()
-        log.warning("reporter_worker.job_failed", job=job_name)
-
-
 class WorkerSettings:
     queue_name = "arq:reporter"  # Isolated queue — avoids cross-worker job theft
     redis_settings = RedisSettings.from_dsn(_default_settings.redis_url)
@@ -1035,11 +1034,11 @@ class WorkerSettings:
     ]
     cron_jobs = [
         arq.cron(check_scheduled_reports, minute={0, 15, 30, 45}),
-        arq.cron(check_source_warnings, hour={0, 6, 12, 18}),
+        # minute is named: arq reads an unset minute as every minute (#70)
+        arq.cron(check_source_warnings, hour={0, 6, 12, 18}, minute={0}),
     ]
     on_startup = startup
     on_shutdown = shutdown
-    on_job_result = on_job_result
     # 8C.4 - one attempt's ceiling on CPU. Derived rather than a literal,
     # because the two timeouts it has to cover are configuration: the RAG query
     # embedding runs first, then the LLM call, inside this one job. A literal

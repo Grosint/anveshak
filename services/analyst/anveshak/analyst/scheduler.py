@@ -27,6 +27,7 @@ import asyncpg
 import structlog
 import uvicorn
 from anveshak.clock import live_detection_suspended
+from anveshak.jobs import enqueue_analyse_content
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
 from arq import ArqRedis
@@ -460,7 +461,7 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
     """Safety net: re-enqueue content_items that missed ARQ enqueue after insert.
 
     Catches items where the scraper/social inserted a row but the
-    enqueue_job('analyse_content', ...) call failed or was skipped.
+    analyse_content enqueue failed or was skipped.
     """
     log.info("scheduler.orphan_sweep.started", interval_s=300)
     while True:
@@ -470,15 +471,14 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                 rows = await conn.fetch(SQL_ORPHANED_CONTENT)
 
             if rows:
-                log.info("scheduler.orphan_sweep.found", pending=len(rows))
-                analyst_orphan_sweep_total.inc(len(rows))
+                enqueued = 0
                 for row in rows:
                     try:
-                        await redis.enqueue_job(
-                            "analyse_content",
-                            row["id"],
-                            _queue_name="arq:analyst",
-                        )
+                        # A job still pending for the item refuses this copy.
+                        # A random job id here queued every new item up to
+                        # seven times while the queue was slow (#70).
+                        if await enqueue_analyse_content(redis, row["id"]):
+                            enqueued += 1
                         # Stamp to prevent re-enqueue within 10 minutes
                         async with pool.acquire() as conn:
                             await conn.execute(
@@ -491,6 +491,14 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                             content_item_id=row["id"],
                             error=str(exc),
                         )
+                analyst_orphan_sweep_total.inc(enqueued)
+                log.info(
+                    "scheduler.orphan_sweep.found",
+                    pending=len(rows),
+                    enqueued=enqueued,
+                    # Pending, or expired within the last hour (result key still held)
+                    not_queued=len(rows) - enqueued,
+                )
         except Exception as exc:
             log.error("scheduler.orphan_sweep.error", error=str(exc))
 

@@ -26,6 +26,8 @@ JOB_RUN_VISION_ANALYSIS = "run_vision_analysis"
 # M5 — Reporter
 JOB_GENERATE_REPORT = "generate_report"
 
+ANALYST_QUEUE = "arq:analyst"
+
 # ---------------------------------------------------------------------------
 # Enqueue helper — thin wrapper so callers don't hold an arq pool reference
 # ---------------------------------------------------------------------------
@@ -39,3 +41,28 @@ async def enqueue(pool: Any, job_name: str, *args: Any, **kwargs: Any) -> Any:
         job = await enqueue(arq_pool, JOB_GENERATE_REPORT, report_id)
     """
     return await pool.enqueue_job(job_name, *args, **kwargs)
+
+
+def analyse_content_job_id(content_item_id: object) -> str:
+    """ARQ job id for analysing one content item.
+
+    Deterministic, so ARQ refuses a second analyse_content job for an item
+    while the first is queued or running. A random id let the orphan sweep
+    queue each item up to seven times (issue #70).
+    """
+    return f"{JOB_ANALYSE_CONTENT}:{content_item_id}"
+
+
+async def enqueue_analyse_content(pool: Any, content_item_id: object) -> bool:
+    """Enqueue analyse_content for one item, at most once while one is pending.
+
+    Returns True when a job was queued, False when one was already pending.
+    Every enqueue site goes through here; a contract test refuses a raw call.
+    """
+    job = await pool.enqueue_job(
+        JOB_ANALYSE_CONTENT,
+        content_item_id,
+        _job_id=analyse_content_job_id(content_item_id),
+        _queue_name=ANALYST_QUEUE,
+    )
+    return job is not None

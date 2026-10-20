@@ -338,9 +338,16 @@ def check_queue_depth() -> dict:
         stats["queues"][queue_name] = entry
 
         if depth >= thresholds["critical"]:
+            # ARQ refreshes this key while its worker runs. A deep queue with a
+            # live worker is a drain-rate problem, not an outage (#70).
+            worker_alive = _redis_cmd(["EXISTS", f"{queue_name}:health-check"]) == "1"
+            cause = (
+                "worker is up but not keeping up"
+                if worker_alive
+                else f"stage {thresholds['stage']} worker likely down"
+            )
             stats["criticals"].append(
-                f"Queue {queue_name} ({thresholds['label']}): {depth} pending — "
-                f"stage {thresholds['stage']} worker likely down"
+                f"Queue {queue_name} ({thresholds['label']}): {depth} pending - {cause}"
             )
         elif depth >= thresholds["warn"]:
             stats["warnings"].append(
@@ -624,8 +631,8 @@ def format_stage_report(
     flow_stats: dict,
     staleness_stats: dict,
     cluster_stats: dict,
-) -> str:
-    """Combine all stage checks into one block."""
+) -> tuple[str, list[str], list[str]]:
+    """Combine all stage checks into one block, with its warnings and criticals."""
     sep = "=" * 60
     lines = [
         f"{sep}",

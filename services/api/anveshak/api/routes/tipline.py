@@ -18,6 +18,7 @@ from typing import Literal, Optional
 
 import structlog
 from anveshak.db import DBConnection
+from anveshak.jobs import enqueue_analyse_content
 from arq import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -173,7 +174,7 @@ async def ingest_tipline(
 
     # 6. Enqueue analyse_content ARQ job
     try:
-        await arq_pool.enqueue_job("analyse_content", inserted_id, _queue_name="arq:analyst")
+        await enqueue_analyse_content(arq_pool, inserted_id)
         log.info(
             "tipline.ingest.queued",
             content_item_id=inserted_id,

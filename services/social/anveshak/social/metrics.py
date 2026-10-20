@@ -33,6 +33,14 @@ arq_jobs_failed_total = Counter(
     registry=REGISTRY,
 )
 
+# #70 - ARQ jobs that waited past their TTL and never ran
+arq_jobs_expired_total = Counter(
+    "arq_jobs_expired_total",
+    "ARQ jobs that expired in the queue before running",
+    ["queue"],
+    registry=REGISTRY,
+)
+
 # Per-platform API call count
 social_api_calls_total = Counter(
     "social_api_calls_total",

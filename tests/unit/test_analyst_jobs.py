@@ -57,6 +57,7 @@ def _make_db_row(
         "topic_keywords": topic_keywords or ["defence", "missile"],
         "topic_relevance_threshold": topic_relevance_threshold,
         "platform": platform,
+        "already_analysed": False,
     }
 
 

@@ -13,7 +13,7 @@ REGISTRY = CollectorRegistry()
 analyst_nlp_jobs_total = Counter(
     "analyst_nlp_jobs_total",
     "NLP pipeline jobs processed",
-    ["status"],  # success | failed
+    ["status"],  # success | failed | skipped | duplicate
     registry=REGISTRY,
 )
 
@@ -70,6 +70,14 @@ arq_jobs_failed_total = Counter(
     "arq_jobs_failed_total",
     "ARQ jobs that failed after all retries",
     ["job_name"],
+    registry=REGISTRY,
+)
+
+# #70 - ARQ jobs that waited past their TTL and never ran
+arq_jobs_expired_total = Counter(
+    "arq_jobs_expired_total",
+    "ARQ jobs that expired in the queue before running",
+    ["queue"],
     registry=REGISTRY,
 )
 

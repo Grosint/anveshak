@@ -123,6 +123,7 @@ class TestAnalyseContentUsesDBTemplates:
             "topic_keywords": ["fraud", "scam"],
             "topic_relevance_threshold": None,
             "platform": "telegram",
+            "already_analysed": False,
         }
 
         conn = AsyncMock()

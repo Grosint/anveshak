@@ -308,6 +308,8 @@ services:
     mem_limit: ${SCRAPER_MEM_LIMIT:-3g}
     cpus: ${SCRAPER_WORKER_CPUS:-3}
     environment:
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8001
       <<: *common-env
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
@@ -390,7 +392,7 @@ services:
       YOUTUBE_MAX_COMMENTS_PER_VIDEO: ${YOUTUBE_MAX_COMMENTS_PER_VIDEO:-100}
       YOUTUBE_BACKFILL_COUNT: ${YOUTUBE_BACKFILL_COUNT:-50}
       POLL_INTERVAL_S: ${POLL_INTERVAL_S:-900}
-      METRICS_PORT: ${METRICS_PORT:-8002}
+      METRICS_PORT: 8002
       SOCIAL_RATE_LIMIT_RPM: ${SOCIAL_RATE_LIMIT_RPM:-60}
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
@@ -424,6 +426,8 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     environment:
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8002
       <<: *common-env
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
@@ -633,6 +637,8 @@ services:
     cpus: ${ANALYST_WORKER_CPUS:-4}
     command: ["python", "-m", "arq", "anveshak.analyst.jobs.WorkerSettings"]
     environment:
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8004
       <<: [*common-env, *llm-env, *clock-env]
       SPACY_EN_MODEL: ${SPACY_EN_MODEL:-en_core_web_md}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2:7b}
@@ -802,6 +808,8 @@ services:
     # container rather than the host. 2.8G of weights on disk, loaded lazily.
     mem_limit: 3g
     environment:
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8008
       <<: *vision-env
       HF_HOME: /app/models
     volumes:

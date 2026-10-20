@@ -22,11 +22,14 @@ from anveshak.tracing import configure_tracing
 
 configure_logging("scraper-worker")
 configure_tracing("scraper-worker")
+from anveshak.jobs import enqueue_analyse_content
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.media.downloader import download_media_asset
 from anveshak.net.safe_fetch import fetch_text
 from anveshak.net.url_safety import validate_external_url
 from arq import cron
 from arq.connections import RedisSettings
+from prometheus_client import start_http_server
 
 from .clean import clean_extracted_text, compute_clean_hash, extract_title, score_content_quality
 from .fetch import (
@@ -41,7 +44,9 @@ from .fetch import (
 )
 from .health import run_all_health_checks
 from .lang import detect_language
+from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
+    arq_jobs_expired_total,
     arq_jobs_failed_total,
     scraper_content_quality_total,
     scraper_darkweb_fetch_duration_seconds,
@@ -269,11 +274,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
             counter["inserted"] += 1
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="web").inc()
             try:
-                await redis.enqueue_job(
-                    "analyse_content",
-                    content_item_id,
-                    _queue_name="arq:analyst",
-                )
+                await enqueue_analyse_content(redis, content_item_id)
             except Exception as exc:
                 log.warning(
                     "scraper.enqueue_analyse_failed",
@@ -499,11 +500,7 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                                 topic_id=topic_id, source_platform="rss"
                             ).inc()
                             try:
-                                await redis.enqueue_job(
-                                    "analyse_content",
-                                    rss_item_id,
-                                    _queue_name="arq:analyst",
-                                )
+                                await enqueue_analyse_content(redis, rss_item_id)
                             except Exception as enq_exc:
                                 log.warning(
                                     "rss.enqueue_analyse_failed",
@@ -602,11 +599,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
             counter["inserted"] += 1
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="darkweb").inc()
             try:
-                await redis.enqueue_job(
-                    "analyse_content",
-                    content_item_id,
-                    _queue_name="arq:analyst",
-                )
+                await enqueue_analyse_content(redis, content_item_id)
             except Exception as exc:
                 log.warning(
                     "darkweb.enqueue_analyse_failed",
@@ -776,20 +769,22 @@ async def on_startup(ctx: dict) -> None:
     from anveshak.db import create_db_pool
 
     ctx["db_pool"] = await create_db_pool(settings.postgres_url)
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("scraper_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
     log.info("scraper_worker.ready", concurrency=settings.scraper_concurrency)
 
 
 async def on_shutdown(ctx: dict) -> None:
     await ctx["db_pool"].close()
     log.info("scraper_worker.stopped")
-
-
-async def on_job_result(ctx: dict, result) -> None:  # type: ignore[type-arg]
-    """8A.19 — increment failure counter when an ARQ job exhausts all retries."""
-    if getattr(result, "success", True) is False:
-        job_name = getattr(result, "function", "unknown")
-        arq_jobs_failed_total.labels(job_name=job_name).inc()
-        log.warning("scraper_worker.job_failed", job=job_name)
 
 
 class WorkerSettings:
@@ -810,7 +805,6 @@ class WorkerSettings:
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown
-    on_job_result = on_job_result
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_jobs = settings.scraper_concurrency
     job_timeout = settings.scraper_job_timeout_s  # default 300s (5 min)
