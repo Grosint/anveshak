@@ -123,64 +123,58 @@ _TABLES = (
 # ---------------------------------------------------------------------------
 
 
-def _strip_line_comments(sql: str) -> str:
-    out: list[str] = []
+def _scan(sql: str) -> Iterator[tuple[int, bool]]:
+    """(index, quoted) for each character of sql outside a line comment.
+
+    quoted is True for every character of a single-quoted literal, its quotes
+    included; '' inside a literal is an escaped quote, not the end of it. Every
+    helper that looks for a delimiter reads the SQL through this, so none of
+    them tracks quoting itself. Skipping comments here as well means the
+    helpers stay correct even on SQL that _strip_line_comments has not seen.
+    _literal only decodes a field already found this way.
+    """
     i, quoted = 0, False
     while i < len(sql):
-        c = sql[i]
         if quoted:
-            out.append(c)
-            if c == "'":
+            yield i, True
+            if sql[i] == "'":
                 if sql[i + 1 : i + 2] == "'":
-                    out.append("'")
                     i += 1
+                    yield i, True
                 else:
                     quoted = False
-        elif c == "'":
+        elif sql[i] == "'":
             quoted = True
-            out.append(c)
+            yield i, True
         elif sql.startswith("--", i):
             end = sql.find("\n", i)
             i = len(sql) if end < 0 else end
             continue
         else:
-            out.append(c)
+            yield i, False
         i += 1
-    return "".join(out)
+
+
+def _strip_line_comments(sql: str) -> str:
+    return "".join(sql[i] for i, _ in _scan(sql))
 
 
 def _statement(sql: str) -> str:
     """sql up to the first semicolon outside a quoted literal."""
-    quoted = False
-    i = 0
-    while i < len(sql):
-        c = sql[i]
-        if c == "'":
-            if quoted and sql[i + 1 : i + 2] == "'":
-                i += 1
-            else:
-                quoted = not quoted
-        elif c == ";" and not quoted:
+    for i, quoted in _scan(sql):
+        if sql[i] == ";" and not quoted:
             return sql[:i]
-        i += 1
     return sql
 
 
 def _top_level_tuples(body: str) -> Iterator[str]:
     """Yield the inside of each top-level (...) until the VALUES list ends."""
-    depth, quoted, start = 0, False, 0
-    i = 0
-    while i < len(body):
+    depth, start = 0, 0
+    for i, quoted in _scan(body):
         c = body[i]
         if quoted:
-            if c == "'":
-                if body[i + 1 : i + 2] == "'":
-                    i += 1
-                else:
-                    quoted = False
-        elif c == "'":
-            quoted = True
-        elif c == "(":
+            continue
+        if c == "(":
             if depth == 0:
                 start = i + 1
             depth += 1
@@ -190,40 +184,23 @@ def _top_level_tuples(body: str) -> Iterator[str]:
                 yield body[start:i]
         elif depth == 0 and not (c.isspace() or c == ","):
             return
-        i += 1
 
 
 def _split_fields(row: str) -> list[str]:
     fields: list[str] = []
-    current: list[str] = []
-    depth, quoted = 0, False
-    i = 0
-    while i < len(row):
+    depth, start = 0, 0
+    for i, quoted in _scan(row):
         c = row[i]
         if quoted:
-            current.append(c)
-            if c == "'":
-                if row[i + 1 : i + 2] == "'":
-                    current.append("'")
-                    i += 1
-                else:
-                    quoted = False
-        elif c == "'":
-            quoted = True
-            current.append(c)
-        elif c == "(":
+            continue
+        if c == "(":
             depth += 1
-            current.append(c)
         elif c == ")":
             depth -= 1
-            current.append(c)
         elif c == "," and depth == 0:
-            fields.append("".join(current).strip())
-            current = []
-        else:
-            current.append(c)
-        i += 1
-    fields.append("".join(current).strip())
+            fields.append(row[start:i].strip())
+            start = i + 1
+    fields.append(row[start:].strip())
     return fields
 
 
@@ -332,6 +309,23 @@ class TestSeedReader:
             ("a", "UPI", "x@ybl"),
             ("b", "ORG", "O'Brien (Pvt)"),
             ("c", "PHONE_IN", "9876543210"),
+        ]
+
+    def test_quote_escapes_hide_every_delimiter(self):
+        """A semicolon, comma, paren or comment marker inside a literal, next to
+        an escaped quote, is text; an apostrophe in a comment opens nothing."""
+        sql = """
+        -- the seed's own comment
+        INSERT INTO extracted_entities (id, entity_type, entity_text) VALUES
+        ('a', 'ORG', 'it''s; a, (b) -- c'''),
+        ('b', '', '''');
+        INSERT INTO extracted_entities (id, entity_type, entity_text) VALUES ('c', 'ORG', 'd');
+        """
+        rows = list(seeded_rows(sql, "extracted_entities"))
+        assert [(r["id"], r["entity_type"], r["entity_text"]) for r in rows] == [
+            ("a", "ORG", "it's; a, (b) -- c'"),
+            ("b", "", "'"),
+            ("c", "ORG", "d"),
         ]
 
     def test_a_row_it_cannot_read_raises(self):
