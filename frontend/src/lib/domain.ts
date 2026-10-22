@@ -232,19 +232,33 @@ export function credibilityLabel(score: number): CredibilityInfo {
 
 // ── Deepfake meter ──────────────────────────────────────────────────────
 
+export type DeepfakeLevel = 'authentic' | 'inconclusive' | 'synthetic'
+
 export interface DeepfakeInfo {
+  level: DeepfakeLevel
   label: string
   color: string
   cssClass: string
 }
 
+/**
+ * Score at which a cluster or item is flagged as "Likely synthetic". The flag
+ * states a likelihood, never a verdict (architectural rule 7), so every surface
+ * that shows it renders the same `deepfakeLabel` wording from this one cut-off.
+ */
+export const SYNTHETIC_FLAG_THRESHOLD = 0.7
+
+export function isLikelySynthetic(score: number | null | undefined): score is number {
+  return score != null && score >= SYNTHETIC_FLAG_THRESHOLD
+}
+
 export function deepfakeLabel(score: number): DeepfakeInfo {
   const pct = Math.max(0, Math.min(1, score))
   if (pct < 0.3)
-    return { label: 'Likely authentic', color: '#10b981', cssClass: 'text-cred-high' }
-  if (pct < 0.7)
-    return { label: 'Inconclusive', color: '#f59e0b', cssClass: 'text-signal-med' }
-  return { label: 'Likely synthetic', color: '#ef4444', cssClass: 'text-signal-high' }
+    return { level: 'authentic', label: 'Likely authentic', color: '#10b981', cssClass: 'text-cred-high' }
+  if (pct < SYNTHETIC_FLAG_THRESHOLD)
+    return { level: 'inconclusive', label: 'Inconclusive', color: '#f59e0b', cssClass: 'text-signal-med' }
+  return { level: 'synthetic', label: 'Likely synthetic', color: '#ef4444', cssClass: 'text-signal-high' }
 }
 
 // ── Time range resolution ───────────────────────────────────────────────

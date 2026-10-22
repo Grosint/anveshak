@@ -132,6 +132,8 @@ export interface ClusterProvenance {
   executive_summary: string | null
   created_at: string | null
   growth_24h: number
+  /** Highest deepfake probability across every item in the cluster, not only `items`. */
+  max_deepfake_score: number | null
   items: Array<{
     id: string
     title: string | null

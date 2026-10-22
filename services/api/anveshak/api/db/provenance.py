@@ -239,7 +239,15 @@ SQL_CLUSTER_HEADER = """
            (SELECT COUNT(*) FROM content_items ci
             WHERE ci.narrative_cluster_id = nc.id
               AND ci.captured_at >= NOW() - INTERVAL '24 hours'
-           ) AS growth_24h
+           ) AS growth_24h,
+           -- Across every item, not the capped timeline, so the panel flags
+           -- the same clusters the narrative card does.
+           (SELECT MAX(vr.deepfake_score)
+            FROM vision_results vr
+            JOIN media_assets ma ON ma.id = vr.media_asset_id
+            JOIN content_items ci2 ON ci2.id = ma.content_item_id
+            WHERE ci2.narrative_cluster_id = nc.id
+           ) AS max_deepfake_score
     FROM narrative_clusters nc
     WHERE nc.id = $1 AND nc.topic_id = $2
 """
@@ -503,6 +511,7 @@ async def get_cluster_provenance(
         "executive_summary": header["executive_summary"],
         "created_at": str(header["created_at"]) if header["created_at"] else None,
         "growth_24h": header["growth_24h"] or 0,
+        "max_deepfake_score": header["max_deepfake_score"],
         "signal": dict(signal_row) if signal_row else None,
         "items": [dict(r) for r in items],
         "identifiers": [dict(r) for r in identifiers],

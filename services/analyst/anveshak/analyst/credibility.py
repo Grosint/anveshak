@@ -241,8 +241,8 @@ async def run_credibility_update(
                 continue  # score already at minimum or no meaningful change
 
             reason = (
-                f"Auto-reduced: {deepfake_count} deepfake-amplified item(s) "
-                f"detected in last 7 days (score > 0.8)"
+                f"Auto-reduced: shared {deepfake_count} item(s) with deepfake "
+                f"probability above 0.8 in last 7 days"
             )
 
             async with conn.transaction():  # criteria 2.24: single transaction

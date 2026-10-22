@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { ConcernFilter } from './ConcernFilter'
 import type { IntelCluster } from '../../api/intelligence'
 import { Badge } from '../ui/Badge'
-import { deepfakeLabel } from '../../lib/domain'
+import { SyntheticFlag } from '../vision/SyntheticFlag'
 
 /* Accent bar colors as Tailwind classes — mirrors CSS variable palette.
    Using classes instead of inline hex per theming rules. */
@@ -125,9 +125,7 @@ export function NarrativeCards({ clusters, onSelect, onShowAll, totalCount }: Na
                         +{growthPct}%
                       </span>
                     )}
-                    {cluster.max_deepfake_score != null && cluster.max_deepfake_score >= 0.7 && (
-                      <Badge variant="danger">⚠ {deepfakeLabel(cluster.max_deepfake_score).label}</Badge>
-                    )}
+                    <SyntheticFlag score={cluster.max_deepfake_score} />
                   </div>
                 </div>
               </button>

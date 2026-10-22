@@ -12,6 +12,7 @@ import { Modal } from '../components/ui/Modal'
 import { Button } from '../components/ui/Button'
 import { apiErrorDetail, apiErrorStatus } from '../lib/apiError'
 import { externalHref } from '../lib/url'
+import { deepfakeLabel } from '../lib/domain'
 
 type Tab = 'deepfake' | 'yolo' | 'exif' | 'reverse'
 
@@ -170,14 +171,15 @@ export default function ImageAnalysis() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {recentJobs.map((j) => {
                   const score = j.deepfake_score
-                  const level = score == null ? 'unknown' : score > 0.7 ? 'high' : score > 0.4 ? 'medium' : 'low'
+                  const df = score == null ? null : deepfakeLabel(score)
+                  const level = df?.level ?? 'unknown'
                   const colors = {
-                    high: 'border-red-500/40 bg-red-500/10 hover:bg-red-500/20',
-                    medium: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20',
-                    low: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20',
+                    synthetic: 'border-red-500/40 bg-red-500/10 hover:bg-red-500/20',
+                    inconclusive: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20',
+                    authentic: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20',
                     unknown: 'border-white/20 bg-white/5 hover:bg-white/10',
                   }
-                  const scoreColors = { high: 'text-red-400', medium: 'text-amber-400', low: 'text-emerald-400', unknown: 'text-text-muted' }
+                  const scoreColors = { synthetic: 'text-red-400', inconclusive: 'text-amber-400', authentic: 'text-emerald-400', unknown: 'text-text-muted' }
                   return (
                     <button
                       key={j.job_id}
@@ -189,12 +191,12 @@ export default function ImageAnalysis() {
                           {score != null ? `${(score * 100).toFixed(0)}%` : '—'}
                         </span>
                         <span className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                          level === 'high' ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                            : level === 'medium' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
-                            : level === 'low' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                          level === 'synthetic' ? 'bg-red-500/20 text-red-400 border-red-500/30'
+                            : level === 'inconclusive' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                            : level === 'authentic' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                             : 'bg-white/10 text-text-muted border-white/20'
                         }`}>
-                          {level === 'high' ? 'HIGH RISK' : level === 'medium' ? 'MEDIUM' : level === 'low' ? 'AUTHENTIC' : 'N/A'}
+                          {df?.label ?? 'N/A'}
                         </span>
                       </div>
                       <div className="text-[11px] text-text-muted space-y-0.5">

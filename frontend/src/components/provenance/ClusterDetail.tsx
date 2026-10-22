@@ -9,6 +9,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { TimelineItems } from './TimelineItems'
 import { trackersApi } from '../../api/trackers'
 import FlowGraph from './FlowGraph'
+import { SyntheticFlag } from '../vision/SyntheticFlag'
 
 interface ClusterDetailProps {
   clusterId: string
@@ -48,9 +49,7 @@ export default function ClusterDetail({ clusterId, topicId }: ClusterDetailProps
           {growth24h > 0 && (
             <Badge variant="warning">+{growth24h} today</Badge>
           )}
-          {data.items.some((it: { deepfake_score?: number | null }) => (it.deepfake_score ?? 0) >= 0.7) && (
-            <Badge variant="danger">⚠ Deepfake Detected</Badge>
-          )}
+          <SyntheticFlag score={data.max_deepfake_score} />
         </div>
         {data.executive_summary && (
           <p className="text-[11px] text-text-secondary leading-relaxed mt-2">{data.executive_summary}</p>

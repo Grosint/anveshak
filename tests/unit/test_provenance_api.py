@@ -339,6 +339,7 @@ class TestGetClusterProvenance:
             "executive_summary": "Summary",
             "created_at": "2026-01-01T00:00:00",
             "growth_24h": 3,
+            "max_deepfake_score": 0.86,
         }
         fake_signal = {
             "id": "sig-1",
@@ -397,6 +398,7 @@ class TestGetClusterProvenance:
         assert len(result["identifiers"]) == 1
         assert len(result["source_spread"]) == 1
         assert result["linked_tracker"]["id"] == "trk-1"
+        assert result["max_deepfake_score"] == 0.86
 
     @pytest.mark.asyncio
     async def test_not_found(self, mock_pool: MagicMock, mock_conn: AsyncMock) -> None:
@@ -420,6 +422,7 @@ class TestGetClusterProvenance:
             "executive_summary": None,
             "created_at": "2026-01-01T00:00:00",
             "growth_24h": 0,
+            "max_deepfake_score": None,
         }
         # header, signal (absent), linked_tracker (absent)
         mock_conn.fetchrow = AsyncMock(
@@ -434,6 +437,8 @@ class TestGetClusterProvenance:
         assert result is not None
         assert result["signal"] is None
         assert result["linked_tracker"] is None
+        # No scored media in the cluster: no flag, rather than a 0.0 that reads as authentic.
+        assert result["max_deepfake_score"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -543,6 +548,34 @@ class TestSQLCorrectness:
         from services.api.anveshak.api.db.provenance import SQL_CLUSTER_HEADER
 
         assert "topic_id = $2" in SQL_CLUSTER_HEADER
+
+    def test_cluster_header_max_deepfake_spans_whole_cluster(self) -> None:
+        """The panel flag must read every item, not the capped timeline (issue #74)."""
+        from services.api.anveshak.api.db.provenance import SQL_CLUSTER_HEADER
+
+        sql = " ".join(SQL_CLUSTER_HEADER.split())
+        assert "MAX(vr.deepfake_score)" in sql
+        assert "max_deepfake_score" in sql
+        assert "LIMIT" not in sql
+
+    def test_cluster_header_and_card_read_same_max_deepfake(self) -> None:
+        """Narrative card and provenance panel must flag the same clusters (issue #74)."""
+        import re
+
+        from services.api.anveshak.api.db.provenance import (
+            SQL_CLUSTER_HEADER,
+            SQL_INTELLIGENCE_CLUSTERS,
+        )
+
+        def max_deepfake(sql: str) -> str:
+            flat = " ".join(sql.split())
+            match = re.search(
+                r"\(SELECT MAX\(vr\.deepfake_score\).*?\) AS max_deepfake_score", flat
+            )
+            assert match, "max_deepfake_score subquery missing"
+            return match.group(0)
+
+        assert max_deepfake(SQL_CLUSTER_HEADER) == max_deepfake(SQL_INTELLIGENCE_CLUSTERS)
 
     def test_cluster_flow_nodes_scoped_by_topic(self) -> None:
         from services.api.anveshak.api.db.provenance import SQL_CLUSTER_FLOW_NODES

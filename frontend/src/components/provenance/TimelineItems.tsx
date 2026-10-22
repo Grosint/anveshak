@@ -1,7 +1,7 @@
 import { format } from 'date-fns'
 import { useProvenance } from '../../contexts/provenance'
 import { PlatformBadge } from '../content/PlatformBadge'
-import { deepfakeLabel } from '../../lib/domain'
+import { deepfakeLabel, isLikelySynthetic } from '../../lib/domain'
 
 interface TimelineItem {
   id: string
@@ -91,14 +91,7 @@ export function TimelineItems({ items, topicId, maxHeight }: TimelineItemsProps)
                       {item.source_name && (
                         <span className="text-[9px] text-text-muted truncate">{item.source_name}</span>
                       )}
-                      {item.deepfake_score != null && item.deepfake_score >= 0.7 && (() => {
-                        const df = deepfakeLabel(item.deepfake_score)
-                        return (
-                          <span className={`text-[9px] font-bold ${df.cssClass}`}>
-                            ⚠ {Math.round(item.deepfake_score * 100)}%
-                          </span>
-                        )
-                      })()}
+                      <SyntheticScore score={item.deepfake_score} />
                     </div>
 
                     {/* Title */}
@@ -122,5 +115,20 @@ export function TimelineItems({ items, topicId, maxHeight }: TimelineItemsProps)
         ))}
       </div>
     </div>
+  )
+}
+
+/** Compact per-item flag: the percentage, with the shared likelihood wording on hover. */
+function SyntheticScore({ score }: { score: number | null | undefined }) {
+  if (!isLikelySynthetic(score)) return null
+  const df = deepfakeLabel(score)
+  const percent = Math.round(score * 100)
+  return (
+    <span
+      className={`text-[9px] font-bold ${df.cssClass}`}
+      title={`${df.label}: ${percent}% deepfake probability`}
+    >
+      ⚠ {percent}%
+    </span>
   )
 }
