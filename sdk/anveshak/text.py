@@ -87,7 +87,7 @@ def _character_class(ranges: tuple[tuple[str, int, int, str], ...]) -> str:
 
 
 _WORD_RE = re.compile(
-    f"[{_character_class(_UNSPACED_SCRIPTS)}]" f"|[{_character_class(_SPACED_SCRIPTS)}]{{2,}}"
+    f"[{_character_class(_UNSPACED_SCRIPTS)}]|[{_character_class(_SPACED_SCRIPTS)}]{{2,}}"
 )
 
 

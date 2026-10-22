@@ -550,12 +550,7 @@ class TestACustomerEditedFileCannotDisableItselfSilently:
         """A bare string would otherwise become one marker per character."""
         path = self._write(
             tmp_path,
-            "version: 9\n"
-            "patterns: []\n"
-            "place_markers:\n"
-            "  en: 'at'\n"
-            "  hi:\n"
-            "    - 'पर'\n",
+            "version: 9\npatterns: []\nplace_markers:\n  en: 'at'\n  hi:\n    - 'पर'\n",
         )
         monkeypatch.setattr(settings, "mobilization_lexicon_path", str(path))
 
