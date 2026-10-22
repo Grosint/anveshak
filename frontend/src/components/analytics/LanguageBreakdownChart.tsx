@@ -3,19 +3,26 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recha
 // Hardcoded hex — Recharts can't resolve CSS var()
 const BAR_COLOR = '#14b8a6' // teal
 
+// Every language gets a labelled row, so the chart grows with the row count
+// instead of letting Recharts drop labels to fit a fixed height.
+const ROW_HEIGHT = 18
+const AXIS_HEIGHT = 40
+const MIN_HEIGHT = 176
+
 interface LanguageBreakdownChartProps {
   data: { language: string; count: number }[]
 }
 
 export function LanguageBreakdownChart({ data }: LanguageBreakdownChartProps) {
   const sorted = [...data].sort((a, b) => b.count - a.count)
+  const height = Math.max(MIN_HEIGHT, sorted.length * ROW_HEIGHT + AXIS_HEIGHT)
 
   return (
     <div className="bg-anveshak-card border border-anveshak-border rounded-lg p-4">
       <h2 className="text-sm font-semibold text-text-secondary uppercase tracking-wide mb-3">
         Content by Language
       </h2>
-      <div className="h-44">
+      <div style={{ height }}>
         {sorted.length === 0 ? (
           <div className="flex items-center justify-center h-full text-xs text-text-muted">
             No language data
@@ -27,6 +34,7 @@ export function LanguageBreakdownChart({ data }: LanguageBreakdownChartProps) {
               <YAxis
                 type="category"
                 dataKey="language"
+                interval={0}
                 tick={{ fontSize: 10, fill: '#94a3b8' }}
                 width={50}
                 tickLine={false}
