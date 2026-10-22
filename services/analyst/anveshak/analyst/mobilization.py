@@ -35,7 +35,12 @@ from anveshak.jobs import ANALYST_CONTROL_QUEUE
 
 from .metrics import analyst_signals_fired_total
 from .settings import settings
-from .signal_writer import SQL_INSERT_SIGNAL, BroadcastFn, is_duplicate_signal
+from .signal_writer import (
+    SQL_INSERT_SIGNAL,
+    BroadcastFn,
+    earlier_signal_evidence,
+    is_duplicate_signal,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -542,6 +547,22 @@ SQL_UNCHECKED_CLUSTER_CONTENT = """
 _SIGNAL_TYPE_MOBILIZATION = "mobilization_call"
 
 
+def names_a_new_item(content_item_ids: list[str], earlier: list[dict[str, Any]]) -> bool:
+    """True when an item states the call that no earlier call on the cluster named.
+
+    The pass re-reads a window of recent content, so without this the same
+    items fired a new call every day they stayed in it (#73). A new item
+    restating the call is a real re-statement, and fires.
+    """
+    named = {
+        item_id
+        for e in earlier
+        if isinstance(e.get("content_item_ids"), list)
+        for item_id in e["content_item_ids"]
+    }
+    return any(item_id not in named for item_id in content_item_ids)
+
+
 async def check_mobilization_calls(
     pool: asyncpg.Pool,
     broadcast: BroadcastFn,
@@ -550,7 +571,8 @@ async def check_mobilization_calls(
     """One pass over recent clustered content. Returns count of signals fired.
 
     Groups hits by cluster and fires once per cluster, deduplicated by the
-    same 24h window every other signal uses.
+    same 24h window every other signal uses, and only when an item states
+    the call that no earlier call on the cluster named.
 
     reference_time is the time this pass treats as now. It bounds the content
     window, anchors dedup, stamps the Signal, and resolves a relative date in
@@ -609,6 +631,17 @@ async def check_mobilization_calls(
                 continue
             if await is_duplicate_signal(conn, cluster_id, _SIGNAL_TYPE_MOBILIZATION, now):
                 continue
+            item_ids = [h["row"]["content_item_id"] for h in hits]
+            earlier = await earlier_signal_evidence(
+                conn, cluster_id, _SIGNAL_TYPE_MOBILIZATION, now
+            )
+            if not names_a_new_item(item_ids, earlier):
+                log.debug(
+                    "mobilization.unchanged_evidence_skipped",
+                    cluster_id=cluster_id,
+                    item_count=len(item_ids),
+                )
+                continue
 
             first = hits[0]
             phrase = first["match"].phrase
@@ -629,7 +662,7 @@ async def check_mobilization_calls(
                 "extracted_date": when.isoformat() if when else None,
                 "extracted_place": place,
                 "item_count": len(hits),
-                "content_item_ids": [h["row"]["content_item_id"] for h in hits],
+                "content_item_ids": item_ids,
                 # Nothing here forecasts. The date and place are what the
                 # content stated, and the phrase is there so an analyst can
                 # check both and correct them.
@@ -676,7 +709,7 @@ async def check_mobilization_calls(
                 try:
                     await confirm_redis.enqueue_job(
                         "confirm_mobilization_job",
-                        [h["row"]["content_item_id"] for h in hits],
+                        item_ids,
                         _queue_name=ANALYST_CONTROL_QUEUE,
                     )
                 except Exception as exc:

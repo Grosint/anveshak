@@ -2,7 +2,8 @@
 
 Responsibilities:
   - Poll narrative_clusters for threshold breaches
-  - Deduplicate signals within a 24h window (criteria 2.13)
+  - Deduplicate signals within a 24h window (criteria 2.13), and never
+    re-fire on evidence an earlier signal already reported (#73)
   - Insert into signals table
   - Push WebSocket notifications via injected broadcast function
   - Status flow: new → acknowledged → dismissed only (criteria 2.14)
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime
+from typing import Any
 
 import asyncpg
 import structlog
@@ -28,6 +30,7 @@ from .signal_writer import (
     SQL_DUPLICATE_TOPIC_SIGNAL_CHECK,
     SQL_INSERT_SIGNAL,
     BroadcastFn,
+    earlier_signal_evidence,
     is_duplicate_signal,
 )
 from .template_signals import check_template_signals
@@ -98,6 +101,23 @@ SQL_HOSTILITY_RECENT = """
 # ---------------------------------------------------------------------------
 
 
+def adds_an_independent_source(
+    independent_source_count: int, earlier: list[dict[str, Any]]
+) -> bool:
+    """True when the cluster is confirmed by more sources than any earlier convergence said.
+
+    A convergence reports how many independent sources confirm the cluster,
+    so the same count again is the same confirmation, and a lower one is
+    none (#73).
+    """
+    reported = [
+        e["independent_source_count"]
+        for e in earlier
+        if isinstance(e.get("independent_source_count"), int)
+    ]
+    return not reported or independent_source_count > max(reported)
+
+
 def build_signal_payload(
     signal_id: str,
     topic_id: str,
@@ -142,6 +162,16 @@ async def fire_signal(
             "signal_engine.dedup_skipped",
             cluster_id=cluster_id,
             signal_type=signal_type,
+        )
+        return None
+
+    earlier = await earlier_signal_evidence(conn, cluster_id, signal_type, now)
+    if not adds_an_independent_source(independent_source_count, earlier):
+        log.debug(
+            "signal_engine.unchanged_evidence_skipped",
+            cluster_id=cluster_id,
+            signal_type=signal_type,
+            independent_source_count=independent_source_count,
         )
         return None
 

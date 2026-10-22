@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime
+from typing import Any
 
 import asyncpg
 import structlog
@@ -24,7 +25,8 @@ from anveshak.clock import resolve_reference_time
 
 from .metrics import analyst_signals_fired_total
 from .settings import settings
-from .signal_engine import _SIGNAL_TYPE_CROSS_TOPIC, SQL_INSERT_SIGNAL, is_duplicate_signal
+from .signal_engine import _SIGNAL_TYPE_CROSS_TOPIC
+from .signal_writer import SQL_INSERT_SIGNAL, earlier_signal_evidence, is_duplicate_signal
 
 log = structlog.get_logger(__name__)
 
@@ -61,6 +63,15 @@ SQL_CONVERGENT_CLUSTERS = """
 # ---------------------------------------------------------------------------
 
 
+def names_a_new_partner_cluster(cluster_b_id: str, earlier: list[dict[str, Any]]) -> bool:
+    """True when no earlier cross-topic signal on cluster A named cluster B.
+
+    Two clusters converging is one finding. Reporting the same pair again
+    each day would read as a new convergence each time (#73).
+    """
+    return all(e.get("cluster_b_id") != cluster_b_id for e in earlier)
+
+
 async def check_cross_topic_convergence(
     pool: asyncpg.Pool,
     reference_time: datetime | None = None,
@@ -85,6 +96,16 @@ async def check_cross_topic_convergence(
 
             # Dedup: same cluster_a + signal_type within 24h of the reference
             if await is_duplicate_signal(conn, cluster_a_id, _SIGNAL_TYPE_CROSS_TOPIC, now):
+                continue
+            earlier = await earlier_signal_evidence(
+                conn, cluster_a_id, _SIGNAL_TYPE_CROSS_TOPIC, now
+            )
+            if not names_a_new_partner_cluster(row["cluster_b_id"], earlier):
+                log.debug(
+                    "convergence.unchanged_evidence_skipped",
+                    cluster_a=cluster_a_id,
+                    cluster_b=row["cluster_b_id"],
+                )
                 continue
 
             signal_id = str(uuid.uuid4())

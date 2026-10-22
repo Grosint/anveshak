@@ -27,7 +27,12 @@ from anveshak.clock import resolve_reference_time
 
 from .metrics import analyst_signals_fired_total
 from .settings import settings
-from .signal_writer import SQL_INSERT_SIGNAL, BroadcastFn, is_duplicate_signal
+from .signal_writer import (
+    SQL_INSERT_SIGNAL,
+    BroadcastFn,
+    earlier_signal_evidence,
+    is_duplicate_signal,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -107,6 +112,26 @@ def qualifies(
         item_count >= settings.manufactured_min_item_count
         and contributing_account_count >= settings.manufactured_min_account_count
         and independent_source_count <= settings.manufactured_max_independent_sources
+    )
+
+
+def amplification_grew(
+    *,
+    item_count: int,
+    contributing_account_count: int,
+    earlier: list[dict[str, Any]],
+) -> bool:
+    """True when the cluster carries more items or accounts than any earlier signal reported.
+
+    The same counts again are the same amplification, already reported, and
+    an analyst would read a repeat as a second campaign (#73).
+    """
+    if not earlier:
+        return True
+    items = [e["item_count"] for e in earlier if isinstance(e.get("item_count"), int)]
+    accounts = [e["account_count"] for e in earlier if isinstance(e.get("account_count"), int)]
+    return (not items or item_count > max(items)) or (
+        not accounts or contributing_account_count > max(accounts)
     )
 
 
@@ -200,8 +225,9 @@ async def check_manufactured_narratives(
     """One pass over amplified clusters. Returns count of signals fired.
 
     Dedup is the shared 24h per-cluster window every other signal uses,
-    measured back from reference_time. reference_time defaults to the current
-    time. See ADR 0003.
+    measured back from reference_time, and a cluster fires again only once
+    its amplification has grown past what an earlier signal reported.
+    reference_time defaults to the current time. See ADR 0003.
     """
     fired = 0
     now = resolve_reference_time(reference_time)
@@ -229,6 +255,21 @@ async def check_manufactured_narratives(
                 continue
 
             if await is_duplicate_signal(conn, cluster_id, _SIGNAL_TYPE_MANUFACTURED, now):
+                continue
+            earlier = await earlier_signal_evidence(
+                conn, cluster_id, _SIGNAL_TYPE_MANUFACTURED, now
+            )
+            if not amplification_grew(
+                item_count=item_count,
+                contributing_account_count=account_count,
+                earlier=earlier,
+            ):
+                log.debug(
+                    "manufactured.unchanged_evidence_skipped",
+                    cluster_id=cluster_id,
+                    item_count=item_count,
+                    contributing_account_count=account_count,
+                )
                 continue
 
             sample = await conn.fetch(

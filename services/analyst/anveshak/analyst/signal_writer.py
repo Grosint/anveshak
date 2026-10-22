@@ -20,8 +20,9 @@ only the orchestrator.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from anveshak.db import DBConnection
 
@@ -49,6 +50,19 @@ SQL_DUPLICATE_SIGNAL_CHECK = """
     LIMIT 1
 """
 
+# The 24h window throttles a detector but does not stop it re-firing on the
+# evidence it already reported: once a day live, once a stage in a Replay,
+# and an analyst reads each repeat as a separate confirmation (#73). So a
+# detector also reads every earlier signal of its type on the cluster, up to
+# the reference time, and fires only when its evidence says something new.
+SQL_EARLIER_SIGNAL_EVIDENCE = """
+    SELECT COALESCE(jsonb_agg(evidence ORDER BY created_at, id), '[]'::jsonb) AS evidence
+    FROM signals
+    WHERE cluster_id  = $1
+      AND signal_type = $2
+      AND created_at <= $3::timestamptz
+"""
+
 SQL_DUPLICATE_TOPIC_SIGNAL_CHECK = """
     SELECT id FROM signals
     WHERE topic_id = $1
@@ -71,3 +85,23 @@ async def is_duplicate_signal(
     reference = now if now is not None else datetime.now(UTC)
     row = await conn.fetchrow(SQL_DUPLICATE_SIGNAL_CHECK, cluster_id, signal_type, reference)
     return row is not None
+
+
+async def earlier_signal_evidence(
+    conn: DBConnection,
+    cluster_id: str,
+    signal_type: str,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """The evidence of every signal of this type on the cluster up to `now`, oldest first.
+
+    The column comes back decoded or as text depending on whether the pool
+    registered a jsonb codec, so both are read.
+    """
+    row = await conn.fetchrow(SQL_EARLIER_SIGNAL_EVIDENCE, cluster_id, signal_type, now)
+    if row is None:
+        return []
+    value = row["evidence"]
+    if isinstance(value, str):
+        value = json.loads(value)
+    return [e for e in value if isinstance(e, dict)]
