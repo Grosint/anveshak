@@ -2,7 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { Signal, SignalSource } from '../../api/signals'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { severityMeasurement, signalTitle, SEVERITY_VARIANT } from '../../lib/domain'
+import { displaySourceName, severityMeasurement, signalTitle, SEVERITY_VARIANT } from '../../lib/domain'
 import { formatDistanceToNow } from 'date-fns'
 import { ManufacturedNarrativeBody, type ManufacturedEvidence } from './ManufacturedNarrativeBody'
 import { MobilizationBody, type MobilizationEvidence } from './MobilizationBody'
@@ -14,18 +14,6 @@ const platformIcons: Record<string, string> = {
   reddit: 'RDT',
   bluesky: 'BSK',
   x: 'X',
-}
-
-/**
- * Shorten a source name for a chip.
- *
- * Only a URL is reduced to its host. A handle such as "r/india" is left
- * alone: splitting it on "/" left the chip reading "r", which is evidence
- * the analyst cannot check.
- */
-function displaySourceName(name: string): string {
-  if (!/^https?:\/\//i.test(name)) return name
-  return name.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0]
 }
 
 function SourceChip({ source }: { source: SignalSource }) {

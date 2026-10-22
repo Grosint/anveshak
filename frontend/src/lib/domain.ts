@@ -128,6 +128,18 @@ export function severityMeasurement(signal: Signal): SeverityMeasurement {
 // ── Signal titles ───────────────────────────────────────────────────────
 
 /**
+ * Shorten a source name for display.
+ *
+ * Only a URL is reduced to its host. A handle such as "r/india" is left
+ * alone: splitting it on "/" left the chip reading "r", which is evidence
+ * the analyst cannot check.
+ */
+export function displaySourceName(name: string): string {
+  if (!/^https?:\/\//i.test(name)) return name
+  return name.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0]
+}
+
+/**
  * A title states what was measured, never what it means. See ADR 0001.
  *
  * No title asserts that a narrative is false, that content is dangerous, or

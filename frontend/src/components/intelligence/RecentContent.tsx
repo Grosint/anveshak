@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { contentApi, ContentItem } from '../../api/content'
 import { PlatformBadge } from '../content/PlatformBadge'
 import { formatDistanceToNow } from 'date-fns'
+import { displaySourceName } from '../../lib/domain'
 
 interface RecentContentProps {
   topicId: string
@@ -43,7 +44,7 @@ export function RecentContent({ topicId, onSelectContent, onShowAll }: RecentCon
               {item.platform && <PlatformBadge platform={item.platform} />}
               {item.source_name && (
                 <span className="text-[10px] text-text-muted truncate">
-                  {item.source_name.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}
+                  {displaySourceName(item.source_name)}
                 </span>
               )}
               <span className="text-[10px] text-text-muted ml-auto shrink-0">

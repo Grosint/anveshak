@@ -1,16 +1,14 @@
-import React, { lazy, Suspense, useState } from 'react'
+import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { provenanceApi } from '../../api/provenance'
 import { useProvenance } from '../../contexts/provenance'
 import { Spinner } from '../ui/Spinner'
 import { Badge } from '../ui/Badge'
 import { EmptyState } from '../ui/EmptyState'
-import { formatDistanceToNow, differenceInHours, differenceInDays } from 'date-fns'
+import { formatDistanceToNow } from 'date-fns'
 import { TimelineItems } from './TimelineItems'
-import { PlatformBadge } from '../content/PlatformBadge'
 import { trackersApi } from '../../api/trackers'
-
-const FlowGraph = lazy(() => import('./FlowGraph'))
+import FlowGraph from './FlowGraph'
 
 interface ClusterDetailProps {
   clusterId: string
@@ -91,46 +89,14 @@ export default function ClusterDetail({ clusterId, topicId }: ClusterDetailProps
         </div>
       )}
 
-      {/* Source spread — flow graph + compact stats */}
+      {/* Source spread: one row per source, earliest first */}
       {sourceSpread.length > 0 && (
         <div className="px-4 py-3">
           <h3 className="text-[10px] font-bold text-text-muted uppercase tracking-widest mb-2">
             Source Spread ({sourceSpread.length} sources)
           </h3>
 
-          {/* Flow graph — primary visualization */}
-          <Suspense fallback={<Spinner label="Loading flow..." />}>
-            <FlowGraph clusterId={clusterId} topicId={topicId} />
-          </Suspense>
-
-          {/* Compact source stats below graph */}
-          <div className="mt-3 space-y-1.5">
-            {sourceSpread.map((src, i) => {
-              const maxItems = Math.max(...sourceSpread.map((s) => s.item_count))
-              const barWidth = maxItems > 0 ? Math.max(8, (src.item_count / maxItems) * 100) : 8
-              const prevDate = i > 0 ? new Date(sourceSpread[i - 1].first_seen) : null
-              const curDate = new Date(src.first_seen)
-              const daysDelta = prevDate ? differenceInDays(curDate, prevDate) : 0
-              const hoursDelta = prevDate ? differenceInHours(curDate, prevDate) : 0
-              const deltaLabel = prevDate
-                ? daysDelta >= 1 ? `+${daysDelta}d` : `+${hoursDelta}h`
-                : ''
-
-              return (
-                <div key={src.source_id} className="flex items-center gap-2 text-[10px]">
-                  <PlatformBadge platform={src.platform} />
-                  <span className="text-text-primary truncate min-w-0 flex-shrink">{src.source_name}</span>
-                  <div className="flex-1 h-1 bg-anveshak-border/20 rounded-full overflow-hidden mx-1">
-                    <div className="h-full bg-anveshak-accent/40 rounded-full" style={{ width: `${barWidth}%` }} />
-                  </div>
-                  <span className="text-[9px] text-text-muted font-mono shrink-0">{src.item_count}</span>
-                  {deltaLabel && (
-                    <span className="text-[8px] text-anveshak-accent shrink-0">{deltaLabel}</span>
-                  )}
-                </div>
-              )
-            })}
-          </div>
+          <FlowGraph clusterId={clusterId} topicId={topicId} />
         </div>
       )}
 

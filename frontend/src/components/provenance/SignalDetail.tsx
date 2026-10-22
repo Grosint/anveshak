@@ -5,7 +5,7 @@ import { useProvenance } from '../../contexts/provenance'
 import { Spinner } from '../ui/Spinner'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { severityMeasurement, signalTitle, SEVERITY_VARIANT } from '../../lib/domain'
+import { displaySourceName, severityMeasurement, signalTitle, SEVERITY_VARIANT } from '../../lib/domain'
 import { formatDistanceToNow, format } from 'date-fns'
 import { TimelineItems } from './TimelineItems'
 
@@ -197,7 +197,7 @@ export default function SignalDetail({ signalId, topicId }: SignalDetailProps) {
               return (
                 <span key={i} className="text-[10px] bg-anveshak-muted rounded px-1.5 py-0.5">
                   <span className="font-semibold text-text-secondary">{src.platform.toUpperCase()}</span>{' '}
-                  <span className="text-text-muted">{src.source_name.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}</span>{' '}
+                  <span className="text-text-muted">{displaySourceName(src.source_name)}</span>{' '}
                   <span className={`font-mono font-bold ${credColor}`}>{Math.round(src.credibility_score)}</span>
                 </span>
               )
