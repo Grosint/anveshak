@@ -24,6 +24,47 @@ vi.mock('../../pages/UserManagement', () => ({
 
 const mockUseAuth = vi.hoisted(() => vi.fn())
 
+// Settings embeds the real AnalyticsDashboard, so stub the HTTP client and
+// record every URL it asks for.
+const mockApiGet = vi.hoisted(() => vi.fn())
+
+vi.mock('../../api/client', () => ({
+  default: { get: mockApiGet },
+}))
+
+const ANALYST_DASHBOARD = {
+  content_volume_trend: [],
+  content_by_platform: [],
+  content_by_language: [],
+  top_entities: [],
+  sentiment_distribution: { positive: 0, neutral: 0, negative: 0, total: 0 },
+  signal_activity_trend: [],
+  recent_activity: [],
+  active_topics: 4,
+  kpis: {
+    content_items_total: 4321,
+    content_items_embedded: 4000,
+    content_items_last_24h: 77,
+    narrative_clusters_total: 9,
+    signals_last_30d: 6,
+    reports_last_30d: 2,
+  },
+}
+
+// The routes the dashboard may call as an analyst. Anything else risks a 403:
+// /system/pipeline-health is admin-only because its counts span every org.
+const ANALYST_DASHBOARD_ROUTES = [
+  '/api/v1/system/analytics-dashboard',
+  '/api/v1/identifiers/convergence',
+]
+
+beforeEach(() => {
+  mockApiGet.mockReset()
+  mockApiGet.mockImplementation(async (url: string) => ({
+    data: url === '/api/v1/system/analytics-dashboard' ? ANALYST_DASHBOARD : [],
+  }))
+})
+
 vi.mock('../../contexts/AuthContext', () => ({
   AuthProvider: ({ children }: any) => children,
 }))
@@ -139,4 +180,26 @@ describe('Settings page', () => {
     renderSettings()
     expect(screen.queryByRole('tab', { name: /users/i })).not.toBeInTheDocument()
   })
+
+  // ─────────────────────────────────────────────────────────────────────
+  // Analyst on the dashboard (issue #75)
+  // ─────────────────────────────────────────────────────────────────────
+
+  it.each(['dashboard', 'users', 'organizations'])(
+    'analyst on /settings/%s gets the dashboard and calls only routes analysts may use',
+    async (tab) => {
+      setMockRole('analyst')
+      renderSettings(`/settings/${tab}`)
+
+      expect(screen.getByRole('tab', { name: /dashboard/i })).toHaveAttribute('aria-selected', 'true')
+      expect(await screen.findByText('4,321')).toBeInTheDocument()  // org-scoped Content Items
+      expect(screen.getByText('Clusters').parentElement).toHaveTextContent('9')
+
+      const urls = mockApiGet.mock.calls.map(([url]) => url)
+      expect(urls).toContain('/api/v1/system/analytics-dashboard')
+      for (const url of urls) {
+        expect(ANALYST_DASHBOARD_ROUTES).toContain(url)
+      }
+    },
+  )
 })

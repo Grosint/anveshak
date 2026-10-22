@@ -114,6 +114,41 @@ SQL_RECENT_ACTIVITY = """
 
 SQL_ACTIVE_TOPICS = "SELECT COUNT(*) FROM topics WHERE status = 'active' AND org_id = $1"
 
+# KPI row counts, $1 = org_id. Same windows as /system/pipeline-health, but
+# scoped to the caller's org: that route counts every org's rows, so it is
+# admin-only and the dashboard must not read from it (issue #75).
+SQL_DASHBOARD_KPIS = """
+    SELECT ci.content_items_total,
+           ci.content_items_embedded,
+           ci.content_items_last_24h,
+           nc.narrative_clusters_total,
+           s.signals_last_30d,
+           r.reports_last_30d
+    FROM (SELECT COUNT(*) AS content_items_total,
+                 COUNT(*) FILTER (WHERE embedding IS NOT NULL) AS content_items_embedded,
+                 COUNT(*) FILTER (
+                     WHERE created_at >= NOW() - INTERVAL '24 hours'
+                 ) AS content_items_last_24h
+          FROM content_items
+          WHERE org_id = $1) ci,
+         (SELECT COUNT(*) AS narrative_clusters_total
+          FROM narrative_clusters nc
+          JOIN topics t ON t.id = nc.topic_id
+          WHERE t.org_id = $1) nc,
+         (SELECT COUNT(*) AS signals_last_30d
+          FROM signals s
+          JOIN topics t ON t.id = s.topic_id
+          WHERE t.org_id = $1
+            AND s.created_at >= NOW() - INTERVAL '30 days') s,
+         (SELECT COUNT(*) AS reports_last_30d
+          FROM reports r
+          JOIN topics t ON t.id = r.topic_id
+          WHERE t.org_id = $1
+            AND r.generated_at IS NOT NULL
+            AND r.generation_error IS NULL
+            AND r.generated_at >= NOW() - INTERVAL '30 days') r
+"""
+
 
 # ---------------------------------------------------------------------------
 # Repository function
@@ -130,6 +165,7 @@ async def get_dashboard_data(conn: DBConnection, days: int = 30, *, org_id: str)
     signal_rows = await conn.fetch(SQL_SIGNAL_ACTIVITY_TREND, days, org_id)
     activity_rows = await conn.fetch(SQL_RECENT_ACTIVITY, org_id)
     active_topics = await conn.fetchval(SQL_ACTIVE_TOPICS, org_id)
+    kpi_row = await conn.fetchrow(SQL_DASHBOARD_KPIS, org_id)
 
     return {
         "content_volume_trend": [dict(r) for r in volume_rows],
@@ -147,4 +183,6 @@ async def get_dashboard_data(conn: DBConnection, days: int = 30, *, org_id: str)
         "signal_activity_trend": [dict(r) for r in signal_rows],
         "recent_activity": [dict(r) for r in activity_rows],
         "active_topics": int(active_topics or 0),
+        # Four ungrouped COUNTs cross-joined: always exactly one non-NULL row.
+        "kpis": dict(kpi_row),
     }

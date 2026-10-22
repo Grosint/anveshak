@@ -5055,7 +5055,7 @@
     },
     "/api/v1/system/pipeline-health": {
       "get": {
-        "description": "Return live pipeline metrics for validation and monitoring.\n\nAll counts are computed at query time from the live database — no caching.\nUsed by `make validate` (scripts/validate_pipeline.py) and Grafana dashboards.",
+        "description": "Return live pipeline metrics for validation and monitoring.\n\nAll counts are computed at query time from the live database — no caching.\nUsed by `make validate` (scripts/validate_pipeline.py) and Grafana dashboards.\n\nAdmin-only because the counts span every org. The analyst dashboard reads\nits org-scoped KPI row from /analytics-dashboard instead (issue #75).",
         "operationId": "pipeline_health_api_v1_system_pipeline_health_get",
         "responses": {
           "200": {

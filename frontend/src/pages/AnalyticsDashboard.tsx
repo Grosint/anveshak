@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { systemApi } from '../api/system'
+import { apiErrorDetail } from '../lib/apiError'
 import { identifiersApi, type ConvergenceResult } from '../api/identifiers'
 import { Spinner } from '../components/ui/Spinner'
 import IdentifierSearch from '../components/search/IdentifierSearch'
@@ -19,13 +20,9 @@ export default function AnalyticsDashboard({ embedded = false }: { embedded?: bo
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
 
-  const { data: health, isLoading: healthLoading } = useQuery({
-    queryKey: ['pipeline-health'],
-    queryFn: systemApi.pipelineHealth,
-    refetchInterval: 60_000,
-  })
-
-  const { data: dashboard, isLoading: dashboardLoading } = useQuery({
+  // Every panel here reads org-scoped data. /system/pipeline-health is not
+  // used: it counts every org's rows, so it is admin-only (issue #75).
+  const { data: dashboard, isLoading, error } = useQuery({
     queryKey: ['analytics-dashboard', days],
     queryFn: () => systemApi.analyticsDashboard(days),
     refetchInterval: 60_000,
@@ -36,8 +33,6 @@ export default function AnalyticsDashboard({ embedded = false }: { embedded?: bo
     queryFn: () => identifiersApi.convergence(),
     staleTime: 60_000,
   })
-
-  const isLoading = healthLoading || dashboardLoading
 
   function handleConvergenceClick(item: ConvergenceResult) {
     setSearchQuery(item.identifier_value)
@@ -63,15 +58,22 @@ export default function AnalyticsDashboard({ embedded = false }: { embedded?: bo
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-6">
-        {isLoading ? (
+        {/* A failed background refetch keeps the last good data on screen. */}
+        {error && !dashboard ? (
+          <div role="alert" className="flex flex-col items-center justify-center py-16 text-center">
+            <p className="text-red-400 text-sm">
+              {apiErrorDetail(error, 'Failed to load dashboard metrics.')}
+            </p>
+          </div>
+        ) : isLoading ? (
           <div className="flex items-center justify-center py-16">
             <Spinner label="Loading intelligence metrics..." />
           </div>
         ) : (
           <div className="space-y-6">
             {/* KPI Cards */}
-            {health && (
-              <KpiCards health={health} activeTopics={dashboard?.active_topics ?? 0} />
+            {dashboard && (
+              <KpiCards kpis={dashboard.kpis} activeTopics={dashboard.active_topics} />
             )}
 
             {/* Trend Charts */}

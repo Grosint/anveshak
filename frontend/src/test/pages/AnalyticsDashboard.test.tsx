@@ -3,20 +3,6 @@ import { screen, waitFor } from '@testing-library/react'
 import AnalyticsDashboard from '../../pages/AnalyticsDashboard'
 import { renderWithProviders } from '../test-utils'
 
-const mockHealth = vi.hoisted(() => ({
-  content_items_total: 500,
-  content_items_last_24h: 25,
-  content_items_embedded: 480,
-  narrative_clusters_total: 12,
-  signals_last_30d: 8,
-  reports_last_30d: 3,
-  sources_active: 10,
-  sources_down: 2,
-  content_items_zh: 0,
-  content_items_translated: 0,
-  extracted_entities_zh: 0,
-}))
-
 const mockSources = vi.hoisted(() => [
   { id: 's1', name: 'Source 1', platform: 'web', health_status: 'healthy', credibility_score: 80, url_or_handle: 'https://example.com', topic_links_count: 1, consecutive_failures: 0 },
   { id: 's2', name: 'Source 2', platform: 'web', health_status: 'healthy', credibility_score: 70, url_or_handle: 'https://test.com', topic_links_count: 1, consecutive_failures: 0 },
@@ -34,14 +20,27 @@ const mockDashboard = vi.hoisted(() => ({
   signal_activity_trend: [],
   recent_activity: [],
   active_topics: 0,
+  kpis: {
+    content_items_total: 500,
+    content_items_embedded: 480,
+    content_items_last_24h: 25,
+    narrative_clusters_total: 12,
+    signals_last_30d: 8,
+    reports_last_30d: 3,
+  },
 }))
+
+const mockAnalyticsDashboard = vi.hoisted(() => vi.fn())
 
 vi.mock('../../api/system', () => ({
   systemApi: {
-    pipelineHealth: vi.fn().mockResolvedValue(mockHealth),
-    analyticsDashboard: vi.fn().mockResolvedValue(mockDashboard),
+    analyticsDashboard: mockAnalyticsDashboard,
   },
 }))
+
+beforeEach(() => {
+  mockAnalyticsDashboard.mockResolvedValue(mockDashboard)
+})
 
 vi.mock('../../api/topics', () => ({
   topicsApi: {
@@ -103,6 +102,29 @@ describe('AnalyticsDashboard page', () => {
       expect(screen.getByText('500')).toBeInTheDocument()  // Content Items
       expect(screen.getByText('12')).toBeInTheDocument()   // Clusters
     })
+  })
+
+  it('reads stat cards from the org-scoped dashboard payload', async () => {
+    renderWithProviders(<AnalyticsDashboard />)
+    await waitFor(() => {
+      expect(screen.getByText('96%')).toBeInTheDocument()  // 480 / 500 embedded
+      expect(screen.getByText('25 last 24h')).toBeInTheDocument()
+    })
+  })
+
+  it('says so when the dashboard fails to load, instead of rendering nothing', async () => {
+    mockAnalyticsDashboard.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<AnalyticsDashboard />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/failed to load dashboard metrics/i)
+    expect(screen.queryByText('Content Items')).not.toBeInTheDocument()
+  })
+
+  it('shows the reason the API gave for refusing', async () => {
+    mockAnalyticsDashboard.mockRejectedValue({
+      response: { status: 403, data: { detail: 'Insufficient permissions. Required role: analyst, admin' } },
+    })
+    renderWithProviders(<AnalyticsDashboard />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Insufficient permissions')
   })
 
   // ─────────────────────────────────────────────────────────────────────

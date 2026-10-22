@@ -5,6 +5,7 @@ pytest.mark.unit — no external dependencies.
 
 from __future__ import annotations
 
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -87,14 +88,57 @@ class TestAnalyticsSQLConstants:
             analytics.SQL_SIGNAL_ACTIVITY_TREND,
             analytics.SQL_RECENT_ACTIVITY,
             analytics.SQL_ACTIVE_TOPICS,
+            analytics.SQL_DASHBOARD_KPIS,
         ]
         for sql in sql_constants:
             assert "org_id" in sql.lower(), f"Missing org_id filter in SQL: {sql[:60]}..."
+
+    def test_kpi_sql_scopes_every_subquery_to_org(self):
+        """Each KPI count is its own aggregate, so each needs its own org filter.
+
+        One org_id anywhere in the string would pass the test above while the
+        other counts still read every org's rows.
+        """
+        from services.api.anveshak.api.db.analytics import SQL_DASHBOARD_KPIS
+
+        subqueries = re.split(r"\(\s*select\b", SQL_DASHBOARD_KPIS, flags=re.IGNORECASE)[1:]
+        assert subqueries, "expected one subquery per KPI count"
+        for sub in subqueries:
+            assert "org_id = $1" in sub, f"Missing org filter in KPI subquery: {sub[:80]}..."
 
 
 # ===================================================================
 # 2. DB function: get_dashboard_data() shape
 # ===================================================================
+
+_ZERO_SENTIMENT = {"positive": 0, "neutral": 0, "negative": 0, "total": 0}
+
+
+_KPI_COLUMNS = (
+    "content_items_total",
+    "content_items_embedded",
+    "content_items_last_24h",
+    "narrative_clusters_total",
+    "signals_last_30d",
+    "reports_last_30d",
+)
+
+
+def _kpi_row(**overrides: int) -> dict[str, int]:
+    """The single row SQL_DASHBOARD_KPIS returns; its aliases are the API contract."""
+    return {key: overrides.get(key, 0) for key in _KPI_COLUMNS}
+
+
+def _fetchrow_by_sql(sentiment: dict | None, kpis: dict | None = None) -> AsyncMock:
+    """fetchrow serves two queries with different columns, so dispatch on the SQL."""
+    from services.api.anveshak.api.db.analytics import SQL_DASHBOARD_KPIS
+
+    kpi_row = _kpi_row() if kpis is None else kpis
+
+    async def fetchrow(sql, *args):
+        return kpi_row if sql is SQL_DASHBOARD_KPIS else sentiment
+
+    return AsyncMock(side_effect=fetchrow)
 
 
 class TestGetDashboardData:
@@ -106,14 +150,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 0,
-                "neutral": 0,
-                "negative": 0,
-                "total": 0,
-            }
-        )
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT)
 
         result = await get_dashboard_data(mock_conn, days=30, org_id="org-test")
 
@@ -127,9 +164,37 @@ class TestGetDashboardData:
             "signal_activity_trend",
             "recent_activity",
             "active_topics",
+            "kpis",
         ]
         for key in required_keys:
             assert key in result, f"Missing key: {key}"
+
+    @pytest.mark.asyncio
+    async def test_kpis_are_org_scoped_counts(self, mock_conn):
+        """The dashboard KPI row reads from here, not from the admin-only,
+        unscoped /system/pipeline-health route (issue #75)."""
+        from services.api.anveshak.api.db.analytics import (
+            SQL_DASHBOARD_KPIS,
+            get_dashboard_data,
+        )
+
+        kpi_row = _kpi_row(
+            content_items_total=500,
+            content_items_embedded=480,
+            content_items_last_24h=25,
+            narrative_clusters_total=12,
+            signals_last_30d=8,
+            reports_last_30d=3,
+        )
+        mock_conn.fetch = AsyncMock(return_value=[])
+        mock_conn.fetchval = AsyncMock(return_value=0)
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT, kpi_row)
+
+        result = await get_dashboard_data(mock_conn, days=7, org_id="org-xyz")
+
+        assert result["kpis"] == kpi_row
+        mock_conn.fetchrow.assert_any_await(SQL_DASHBOARD_KPIS, "org-xyz")
+        assert result["sentiment_distribution"] == _ZERO_SENTIMENT
 
     @pytest.mark.asyncio
     async def test_content_volume_trend_is_list(self, mock_conn):
@@ -137,14 +202,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 0,
-                "neutral": 0,
-                "negative": 0,
-                "total": 0,
-            }
-        )
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT)
 
         result = await get_dashboard_data(mock_conn, days=30, org_id="org-test")
         assert isinstance(result["content_volume_trend"], list)
@@ -155,13 +213,8 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 5,
-                "neutral": 10,
-                "negative": 2,
-                "total": 17,
-            }
+        mock_conn.fetchrow = _fetchrow_by_sql(
+            {"positive": 5, "neutral": 10, "negative": 2, "total": 17}
         )
 
         result = await get_dashboard_data(mock_conn, days=30, org_id="org-test")
@@ -178,14 +231,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=5)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 0,
-                "neutral": 0,
-                "negative": 0,
-                "total": 0,
-            }
-        )
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT)
 
         result = await get_dashboard_data(mock_conn, days=7, org_id="org-test")
         assert isinstance(result["active_topics"], int)
@@ -197,14 +243,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 0,
-                "neutral": 0,
-                "negative": 0,
-                "total": 0,
-            }
-        )
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT)
 
         await get_dashboard_data(mock_conn, days=7, org_id="org-test")
 
@@ -223,7 +262,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(return_value=None)
+        mock_conn.fetchrow = _fetchrow_by_sql(None)
 
         result = await get_dashboard_data(mock_conn, days=30, org_id="org-test")
         assert result["sentiment_distribution"] == {
@@ -240,14 +279,7 @@ class TestGetDashboardData:
 
         mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.fetchval = AsyncMock(return_value=0)
-        mock_conn.fetchrow = AsyncMock(
-            return_value={
-                "positive": 0,
-                "neutral": 0,
-                "negative": 0,
-                "total": 0,
-            }
-        )
+        mock_conn.fetchrow = _fetchrow_by_sql(_ZERO_SENTIMENT)
 
         await get_dashboard_data(mock_conn, days=30, org_id="org-xyz")
 
