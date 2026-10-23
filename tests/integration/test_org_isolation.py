@@ -213,6 +213,24 @@ class TestSourceOrgIsolation:
         assert counts_all[shared] == 5
         assert counts_all[quiet] == 0
 
+    async def test_low_credibility_list_shows_own_org_sources_only(self, db_conn):
+        """credibility_below lists only the org's sources, with the org's warning count."""
+        from anveshak.api.db.sources import list_sources_below_by_org
+
+        org_a = await _create_org(db_conn, "Org A", f"org-a-{uuid.uuid4().hex[:6]}")
+        org_b = await _create_org(db_conn, "Org B", f"org-b-{uuid.uuid4().hex[:6]}")
+        low_a = await _create_source(db_conn, "Low Alpha", org_a)
+        low_b = await _create_source(db_conn, "Low Beta", org_b)
+        await db_conn.execute(
+            "UPDATE sources SET credibility_score = 20.0 WHERE id = ANY($1)", [low_a, low_b]
+        )
+        topic_b = await _create_topic(db_conn, "Beta Topic", org_b)
+        await _create_report_warning(db_conn, topic_b, low_a)
+
+        rows = await list_sources_below_by_org(db_conn, org_a, 40.0)
+
+        assert {r["id"]: r["report_warning_count"] for r in rows} == {low_a: 0}
+
 
 async def _create_report_warning(conn, topic_id: str, source_id: str) -> None:
     report_id = str(uuid.uuid4())

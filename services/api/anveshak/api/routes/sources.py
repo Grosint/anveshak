@@ -274,7 +274,12 @@ async def list_sources(
     user: dict = Depends(require_role("analyst", "admin", "super-admin")),
 ):
     if credibility_below is not None:
-        items = await sources_db.list_sources_below(db, credibility_below)
+        if is_super_admin(user):
+            items = await sources_db.list_sources_below(db, credibility_below)
+        else:
+            items = await sources_db.list_sources_below_by_org(
+                db, require_org_context(user), credibility_below
+            )
         return paginate_rows(items, len(items), 0, len(items) or limit)
     if is_super_admin(user):
         items, total = await sources_db.list_sources(db, limit, offset)

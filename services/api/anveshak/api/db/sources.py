@@ -103,19 +103,24 @@ SQL_GET_AUDIT_LOG = """
     ORDER BY created_at DESC
 """
 
-SQL_LIST_SOURCES_BELOW = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count
+SQL_LIST_SOURCES_BELOW = f"""
+    SELECT {_SOURCE_LIST_COLUMNS}
     FROM sources s
-    LEFT JOIN (
-        SELECT source_id, COUNT(*) AS topic_links_count
-        FROM topic_sources
-        GROUP BY source_id
-    ) tc ON tc.source_id = s.id
+    {_TOPIC_LINKS_JOIN}
+    {_ALL_REPORT_WARNINGS_JOIN}
     WHERE s.credibility_score < $1
     ORDER BY s.credibility_score ASC
-"""
+"""  # nosec B608
+
+SQL_LIST_SOURCES_BELOW_BY_ORG = f"""
+    SELECT {_SOURCE_LIST_COLUMNS}
+    FROM sources s
+    JOIN org_sources os ON os.source_id = s.id
+    {_TOPIC_LINKS_JOIN}
+    {_ORG_REPORT_WARNINGS_JOIN}
+    WHERE os.org_id = $1 AND s.credibility_score < $2
+    ORDER BY s.credibility_score ASC
+"""  # nosec B608
 
 SQL_UPDATE_SOURCE_HEALTH = """
     UPDATE sources
@@ -357,6 +362,16 @@ async def get_audit_log(conn: DBConnection, source_id: str) -> list[dict[str, An
 async def list_sources_below(conn: DBConnection, threshold: float) -> list[dict[str, Any]]:
     """Return sources with credibility_score < threshold, ascending (worst first)."""
     rows = await conn.fetch(SQL_LIST_SOURCES_BELOW, threshold)
+    return [dict(r) for r in rows]
+
+
+async def list_sources_below_by_org(
+    conn: DBConnection,
+    org_id: str,
+    threshold: float,
+) -> list[dict[str, Any]]:
+    """Return the org's sources with credibility_score < threshold, worst first."""
+    rows = await conn.fetch(SQL_LIST_SOURCES_BELOW_BY_ORG, org_id, threshold)
     return [dict(r) for r in rows]
 
 

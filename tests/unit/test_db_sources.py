@@ -103,10 +103,17 @@ def test_source_lists_carry_report_warning_count():
     """Settings > Sources reads warning counts off the list, not per source (#76)."""
     from anveshak.api.db.sources import (  # type: ignore[import]
         SQL_LIST_SOURCES,
+        SQL_LIST_SOURCES_BELOW,
+        SQL_LIST_SOURCES_BELOW_BY_ORG,
         SQL_LIST_SOURCES_BY_ORG,
     )
 
-    for sql in (SQL_LIST_SOURCES, SQL_LIST_SOURCES_BY_ORG):
+    for sql in (
+        SQL_LIST_SOURCES,
+        SQL_LIST_SOURCES_BY_ORG,
+        SQL_LIST_SOURCES_BELOW,
+        SQL_LIST_SOURCES_BELOW_BY_ORG,
+    ):
         assert "AS report_warning_count" in sql
 
 
@@ -116,8 +123,9 @@ def test_org_source_list_counts_only_the_orgs_report_warnings():
     from anveshak.api.db import sources  # type: ignore[import]
 
     assert "t.org_id = $1" in sources._ORG_REPORT_WARNINGS_JOIN
-    assert sources._ORG_REPORT_WARNINGS_JOIN in sources.SQL_LIST_SOURCES_BY_ORG
-    assert sources._ALL_REPORT_WARNINGS_JOIN not in sources.SQL_LIST_SOURCES_BY_ORG
+    for sql in (sources.SQL_LIST_SOURCES_BY_ORG, sources.SQL_LIST_SOURCES_BELOW_BY_ORG):
+        assert sources._ORG_REPORT_WARNINGS_JOIN in sql
+        assert sources._ALL_REPORT_WARNINGS_JOIN not in sql
 
 
 @pytest.mark.unit

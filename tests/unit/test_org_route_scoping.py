@@ -332,6 +332,43 @@ class TestSourceRouteOrgScoping:
 
         mock_all.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_credibility_below_is_org_filtered_for_analyst(self):
+        """credibility_below must not list low-credibility sources of other orgs."""
+        with (
+            patch(
+                "services.api.anveshak.api.routes.sources.sources_db.list_sources_below_by_org",
+                new=AsyncMock(return_value=[]),
+            ) as mock_by_org,
+            patch(
+                "services.api.anveshak.api.routes.sources.sources_db.list_sources_below",
+                new=AsyncMock(return_value=[]),
+            ) as mock_all,
+        ):
+            from services.api.anveshak.api.routes.sources import list_sources
+
+            mock_conn = AsyncMock()
+            user = {"sub": "u1", "role": "analyst", "org_id": "org-nia", "jti": "x"}
+            await list_sources(credibility_below=40.0, limit=50, offset=0, db=mock_conn, user=user)
+
+        mock_by_org.assert_awaited_once_with(mock_conn, "org-nia", 40.0)
+        mock_all.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_credibility_below_is_unfiltered_for_super_admin(self):
+        """Super-admin sees low-credibility sources across every org."""
+        with patch(
+            "services.api.anveshak.api.routes.sources.sources_db.list_sources_below",
+            new=AsyncMock(return_value=[]),
+        ) as mock_all:
+            from services.api.anveshak.api.routes.sources import list_sources
+
+            mock_conn = AsyncMock()
+            user = {"sub": "sa-1", "role": "super-admin", "jti": "x"}
+            await list_sources(credibility_below=40.0, limit=50, offset=0, db=mock_conn, user=user)
+
+        mock_all.assert_awaited_once_with(mock_conn, 40.0)
+
 
 # ===================================================================
 # 9. Route-level: list_signals uses org filter
