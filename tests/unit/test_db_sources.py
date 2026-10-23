@@ -99,24 +99,25 @@ async def test_update_credibility_calls_both_sqls(mock_conn):
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_count_report_warnings_returns_int(mock_conn):
-    from anveshak.api.db.sources import count_report_warnings  # type: ignore[import]
+def test_source_lists_carry_report_warning_count():
+    """Settings > Sources reads warning counts off the list, not per source (#76)."""
+    from anveshak.api.db.sources import (  # type: ignore[import]
+        SQL_LIST_SOURCES,
+        SQL_LIST_SOURCES_BY_ORG,
+    )
 
-    mock_conn.fetchval.return_value = 3
-    result = await count_report_warnings(mock_conn, "s1")
-    assert result == 3
-    assert isinstance(result, int)
+    for sql in (SQL_LIST_SOURCES, SQL_LIST_SOURCES_BY_ORG):
+        assert "AS report_warning_count" in sql
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_count_report_warnings_handles_none(mock_conn):
-    from anveshak.api.db.sources import count_report_warnings  # type: ignore[import]
+def test_org_source_list_counts_only_the_orgs_report_warnings():
+    """A source is global; its warnings on another org's reports must not count."""
+    from anveshak.api.db import sources  # type: ignore[import]
 
-    mock_conn.fetchval.return_value = None
-    result = await count_report_warnings(mock_conn, "s1")
-    assert result == 0
+    assert "t.org_id = $1" in sources._ORG_REPORT_WARNINGS_JOIN
+    assert sources._ORG_REPORT_WARNINGS_JOIN in sources.SQL_LIST_SOURCES_BY_ORG
+    assert sources._ALL_REPORT_WARNINGS_JOIN not in sources.SQL_LIST_SOURCES_BY_ORG
 
 
 @pytest.mark.unit

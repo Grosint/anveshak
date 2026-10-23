@@ -17,37 +17,66 @@ SQL_INSERT_SOURCE = """
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 """
 
-SQL_LIST_SOURCES = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count,
-           COUNT(*) OVER() AS total
-    FROM sources s
+# Every source list returns the same row shape, so the frontend `Source` type
+# holds whichever list answered. The shared pieces live here once, so a new
+# column cannot reach one list and miss another (#76).
+_SOURCE_LIST_COLUMNS = """
+    s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
+    s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
+    COALESCE(tc.topic_links_count, 0) AS topic_links_count,
+    COALESCE(wc.report_warning_count, 0) AS report_warning_count
+"""
+
+_TOPIC_LINKS_JOIN = """
     LEFT JOIN (
         SELECT source_id, COUNT(*) AS topic_links_count
         FROM topic_sources
         GROUP BY source_id
     ) tc ON tc.source_id = s.id
-    ORDER BY s.credibility_score DESC
-    LIMIT $1 OFFSET $2
 """
 
-SQL_LIST_SOURCES_BY_ORG = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count,
+_ALL_REPORT_WARNINGS_JOIN = """
+    LEFT JOIN (
+        SELECT source_id, COUNT(*) AS report_warning_count
+        FROM report_source_warnings
+        GROUP BY source_id
+    ) wc ON wc.source_id = s.id
+"""
+
+# Sources are global, so a source's warnings span every org that reports on
+# it. Count only warnings on reports of the org bound to $1.
+_ORG_REPORT_WARNINGS_JOIN = """
+    LEFT JOIN (
+        SELECT w.source_id, COUNT(*) AS report_warning_count
+        FROM report_source_warnings w
+        JOIN reports r ON r.id = w.report_id
+        JOIN topics t ON t.id = r.topic_id
+        WHERE t.org_id = $1
+        GROUP BY w.source_id
+    ) wc ON wc.source_id = s.id
+"""
+
+SQL_LIST_SOURCES = f"""
+    SELECT {_SOURCE_LIST_COLUMNS},
+           COUNT(*) OVER() AS total
+    FROM sources s
+    {_TOPIC_LINKS_JOIN}
+    {_ALL_REPORT_WARNINGS_JOIN}
+    ORDER BY s.credibility_score DESC
+    LIMIT $1 OFFSET $2
+"""  # nosec B608
+
+SQL_LIST_SOURCES_BY_ORG = f"""
+    SELECT {_SOURCE_LIST_COLUMNS},
            COUNT(*) OVER() AS total
     FROM sources s
     JOIN org_sources os ON os.source_id = s.id
-    LEFT JOIN (
-        SELECT source_id, COUNT(*) AS topic_links_count
-        FROM topic_sources
-        GROUP BY source_id
-    ) tc ON tc.source_id = s.id
+    {_TOPIC_LINKS_JOIN}
+    {_ORG_REPORT_WARNINGS_JOIN}
     WHERE os.org_id = $1
     ORDER BY s.credibility_score DESC
     LIMIT $2 OFFSET $3
-"""
+"""  # nosec B608
 
 SQL_CHECK_SOURCE_VISIBILITY = """
     SELECT 1 FROM org_sources WHERE org_id = $1 AND source_id = $2
@@ -66,12 +95,6 @@ SQL_INSERT_CREDIBILITY_AUDIT = """
 """
 
 SQL_TOGGLE_SOURCE_ACTIVE = "UPDATE sources SET is_active=$1, updated_at=$2 WHERE id=$3"
-
-SQL_COUNT_REPORT_WARNINGS = """
-    SELECT COUNT(*)
-    FROM report_source_warnings
-    WHERE source_id = $1
-"""
 
 SQL_GET_AUDIT_LOG = """
     SELECT id, source_id, old_score, new_score, reason, changed_by, created_at
@@ -324,11 +347,6 @@ async def toggle_source_active(
     now: Any,
 ) -> None:
     await conn.execute(SQL_TOGGLE_SOURCE_ACTIVE, is_active, now, source_id)
-
-
-async def count_report_warnings(conn: DBConnection, source_id: str) -> int:
-    result = await conn.fetchval(SQL_COUNT_REPORT_WARNINGS, source_id)
-    return int(result or 0)
 
 
 async def get_audit_log(conn: DBConnection, source_id: str) -> list[dict[str, Any]]:

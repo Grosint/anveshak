@@ -4794,51 +4794,6 @@
         ]
       }
     },
-    "/api/v1/sources/{source_id}/report-warnings/count": {
-      "get": {
-        "operationId": "get_report_warnings_count_api_v1_sources__source_id__report_warnings_count_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "source_id",
-            "required": true,
-            "schema": {
-              "title": "Source Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Report Warnings Count",
-        "tags": [
-          "sources"
-        ]
-      }
-    },
     "/api/v1/system/analytics-dashboard": {
       "get": {
         "description": "Cross-topic aggregate analytics for the intelligence dashboard, org-scoped.",

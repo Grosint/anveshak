@@ -1053,23 +1053,6 @@ export interface paths {
         patch: operations["update_credibility_api_v1_sources__source_id__credibility_patch"];
         trace?: never;
     };
-    "/api/v1/sources/{source_id}/report-warnings/count": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Report Warnings Count */
-        get: operations["get_report_warnings_count_api_v1_sources__source_id__report_warnings_count_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/system/analytics-dashboard": {
         parameters: {
             query?: never;
@@ -5374,37 +5357,6 @@ export interface operations {
                 new_score: number;
                 reason: string;
             };
-            header?: never;
-            path: {
-                source_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_report_warnings_count_api_v1_sources__source_id__report_warnings_count_get: {
-        parameters: {
-            query?: never;
             header?: never;
             path: {
                 source_id: string;

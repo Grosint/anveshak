@@ -403,19 +403,6 @@ async def toggle_source_active(
     return {"source_id": source_id, "is_active": is_active}
 
 
-@router.get("/{source_id}/report-warnings/count")
-async def get_report_warnings_count(
-    source_id: str,
-    db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("analyst", "admin")),
-):
-    await sources_db.verify_source_access(db, source_id, user)
-    if not await sources_db.source_exists(db, source_id):
-        raise HTTPException(status_code=404, detail="Source not found")
-    count = await sources_db.count_report_warnings(db, source_id)
-    return {"source_id": source_id, "warning_count": count}
-
-
 class UpdateSourceRequest(BaseModel):
     model_config = ConfigDict(strict=True)
     name: Optional[str] = None

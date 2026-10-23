@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useQueries } from '@tanstack/react-query'
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts'
 import { sourcesApi, AuditEntry, Source, CreateSourcePayload, UpdateSourcePayload, HealthStatus } from '../api/sources'
 import { AddSourceModal } from '../components/sources/AddSourceModal'
@@ -645,19 +644,6 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
   const sources = sourcesData?.items ?? []
   const sourcesTotal = sourcesData?.total ?? 0
 
-  // Warning counts for all sources
-  const warningCountResults = useQueries({
-    queries: sources.map((s) => ({
-      queryKey: ['source-warning-count', s.id],
-      queryFn: () => sourcesApi.getReportWarningsCount(s.id),
-      staleTime: 60_000,
-    })),
-  })
-  const warningCounts: Record<string, number> = {}
-  sources.forEach((s, i) => {
-    warningCounts[s.id] = warningCountResults[i]?.data?.warning_count ?? 0
-  })
-
   // Health counts for filter bar
   const healthCounts = sources.reduce(
     (acc, s) => { acc[s.health_status] = (acc[s.health_status] ?? 0) + 1; return acc },
@@ -743,7 +729,7 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
                 source={source}
                 onSelect={(id) => { setSelectedId(id); setDetailTab('overview') }}
                 isSelected={selectedId === source.id}
-                warningCount={warningCounts[source.id] ?? 0}
+                warningCount={source.report_warning_count}
               />
             ))
           )}
@@ -758,7 +744,7 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
             <DetailPanel
               key={selectedSource.id}
               source={selectedSource}
-              warningCount={warningCounts[selectedSource.id] ?? 0}
+              warningCount={selectedSource.report_warning_count}
               auditLog={auditLog}
               isLoadingAudit={isLoadingAudit}
               detailTab={detailTab}

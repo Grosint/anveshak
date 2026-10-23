@@ -176,6 +176,63 @@ class TestSourceOrgIsolation:
             await verify_source_access(db_conn, src_b, user_a)
         assert exc_info.value.status_code == 404
 
+    async def test_source_list_counts_report_warnings_of_own_org_only(self, db_conn):
+        """A global source's warning count on the list counts the org's own reports.
+
+        Settings > Sources reads the count from the list, so it must not need
+        a request per source (#76), and a warning on another org's report is
+        that org's business, not a number the first org gets to see.
+        """
+        from anveshak.api.db.sources import list_sources, list_sources_by_org
+
+        org_a = await _create_org(db_conn, "Org A", f"org-a-{uuid.uuid4().hex[:6]}")
+        org_b = await _create_org(db_conn, "Org B", f"org-b-{uuid.uuid4().hex[:6]}")
+        shared = await _create_source(db_conn, "Shared Wire", org_a)
+        await db_conn.execute(
+            "INSERT INTO org_sources (org_id, source_id) VALUES ($1, $2)", org_b, shared
+        )
+        quiet = await _create_source(db_conn, "Quiet Source", org_a)
+
+        for org_id, report_count in ((org_a, 2), (org_b, 3)):
+            topic_id = await _create_topic(db_conn, "Warned Topic", org_id)
+            for _ in range(report_count):
+                await _create_report_warning(db_conn, topic_id, shared)
+
+        rows_a, _ = await list_sources_by_org(db_conn, org_a)
+        rows_b, _ = await list_sources_by_org(db_conn, org_b)
+        counts_a = {r["id"]: r["report_warning_count"] for r in rows_a}
+        counts_b = {r["id"]: r["report_warning_count"] for r in rows_b}
+
+        assert counts_a == {shared: 2, quiet: 0}
+        assert counts_b == {shared: 3}
+
+        # Super-admin sees every org, so every warning counts.
+        total = await db_conn.fetchval("SELECT COUNT(*) FROM sources")
+        all_rows, _ = await list_sources(db_conn, limit=total, offset=0)
+        counts_all = {r["id"]: r["report_warning_count"] for r in all_rows}
+        assert counts_all[shared] == 5
+        assert counts_all[quiet] == 0
+
+
+async def _create_report_warning(conn, topic_id: str, source_id: str) -> None:
+    report_id = str(uuid.uuid4())
+    await conn.execute(
+        "INSERT INTO reports (id, topic_id, report_type, time_window_start, time_window_end, "
+        "generated_at, created_at, updated_at, labels) "
+        "VALUES ($1, $2, 'intelligence_brief', NOW() - INTERVAL '1 day', NOW(), "
+        "NOW(), NOW(), NOW(), $3::jsonb)",
+        report_id,
+        topic_id,
+        LABELS,
+    )
+    await conn.execute(
+        "INSERT INTO report_source_warnings (id, report_id, source_id, source_name, "
+        "old_score, new_score) VALUES ($1, $2, $3, 'Shared Wire', 80.0, 50.0)",
+        str(uuid.uuid4()),
+        report_id,
+        source_id,
+    )
+
 
 # ---------------------------------------------------------------------------
 # 3. User isolation
