@@ -72,3 +72,13 @@ describe('ContentCard source link', () => {
     expect(document.querySelector('a[href^="javascript"]')).toBeNull()
   })
 })
+
+describe('ContentCard text (issue #77)', () => {
+  it('says no text was extracted when the item has neither title nor text', () => {
+    const item = makeContentItem({ title: null, clean_text: '' })
+
+    render(<ContentCard item={item} onClick={vi.fn()} />)
+
+    expect(screen.getByText('No text extracted')).toBeInTheDocument()
+  })
+})

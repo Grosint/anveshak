@@ -13,6 +13,8 @@ import {
   resolveTimeRange,
   applyClientFilters,
   feedTimestamp,
+  contentDisplayText,
+  NO_TEXT_EXTRACTED,
   compareByUrgency,
   resolveWorkspaceView,
 } from '../../lib/domain'
@@ -331,5 +333,34 @@ describe('applyClientFilters', () => {
     const result = applyClientFilters(items, { language: 'en', credibility_min: 50 })
     expect(result).toHaveLength(1)
     expect(result[0].credibility_score_at_capture).toBe(80)
+  })
+})
+
+// ── contentDisplayText ──────────────────────────────────────────────────
+
+describe('contentDisplayText (issue #77)', () => {
+  it('leads with the title and keeps the text as the excerpt', () => {
+    const item = makeContentItem({ title: 'Headline', clean_text: 'Body' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Headline', excerpt: 'Body', hasText: true })
+  })
+
+  it('falls back to the text when the source gave no title', () => {
+    const item = makeContentItem({ title: null, clean_text: 'Body only' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Body only', excerpt: null, hasText: true })
+  })
+
+  it('prefers the translation over the original text', () => {
+    const item = makeContentItem({ title: null, clean_text: 'मूल पाठ', translated_text: 'Translated' })
+    expect(contentDisplayText(item).headline).toBe('Translated')
+  })
+
+  it('treats a blank title or translation as missing', () => {
+    const item = makeContentItem({ title: '   ', clean_text: 'Body', translated_text: '' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Body', excerpt: null, hasText: true })
+  })
+
+  it('says no text was extracted rather than rendering an empty headline', () => {
+    const item = makeContentItem({ title: null, clean_text: '  \n ' })
+    expect(contentDisplayText(item)).toEqual({ headline: NO_TEXT_EXTRACTED, excerpt: null, hasText: false })
   })
 })

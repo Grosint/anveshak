@@ -6,7 +6,7 @@ import { PlatformBadge } from './PlatformBadge'
 import { Badge } from '../ui/Badge'
 import { format, formatDistanceToNow } from 'date-fns'
 import { visionApi } from '../../api/vision'
-import { feedTimestamp } from '../../lib/domain'
+import { contentDisplayText, feedTimestamp } from '../../lib/domain'
 import { externalHref } from '../../lib/url'
 
 interface ContentCardProps {
@@ -35,8 +35,7 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
     }
   }
 
-  const displayTitle = item.title || (item.translated_text ?? item.clean_text)
-  const displayBody = item.title ? (item.translated_text ?? item.clean_text) : null
+  const { headline, excerpt, hasText } = contentDisplayText(item)
   const dupCount = (item.duplicate_count ?? 1) - 1
   // The feed filters on publication time, so the card leads with it.
   const timestamp = feedTimestamp(item)
@@ -92,15 +91,21 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
         )}
       </div>
 
-      {/* Title — primary display */}
-      <p className="text-sm text-text-primary font-medium line-clamp-2 group-hover:text-white transition-colors">
-        {displayTitle}
+      {/* Headline - the title, else the text, else a placeholder */}
+      <p
+        className={
+          hasText
+            ? 'text-sm text-text-primary font-medium line-clamp-2 group-hover:text-white transition-colors'
+            : 'text-sm italic text-text-muted line-clamp-2'
+        }
+      >
+        {headline}
       </p>
 
-      {/* Body excerpt — secondary, only shown when title is available */}
-      {displayBody && (
+      {/* Excerpt - secondary, only shown under a real title */}
+      {excerpt && (
         <p className="text-xs text-text-muted mt-1 line-clamp-2">
-          {displayBody}
+          {excerpt}
         </p>
       )}
 

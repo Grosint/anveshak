@@ -358,6 +358,32 @@ export function feedTimestamp(
     : { iso: item.captured_at, label: 'Collected' }
 }
 
+export const NO_TEXT_EXTRACTED = 'No text extracted'
+
+/**
+ * What a content card shows as its headline and excerpt.
+ *
+ * Most RSS and social items carry no title, only text, so a card that renders
+ * the title alone shows an empty body. The headline falls back to the text,
+ * translation first, and says so explicitly when there is no text at all.
+ * Blank strings count as missing.
+ */
+export interface ContentDisplayText {
+  headline: string
+  excerpt: string | null
+  hasText: boolean
+}
+
+export function contentDisplayText(
+  item: Pick<ContentItem, 'title' | 'clean_text' | 'translated_text'>,
+): ContentDisplayText {
+  const title = item.title?.trim() || null
+  const text = item.translated_text?.trim() || item.clean_text?.trim() || null
+  if (title) return { headline: title, excerpt: text, hasText: true }
+  if (text) return { headline: text, excerpt: null, hasText: true }
+  return { headline: NO_TEXT_EXTRACTED, excerpt: null, hasText: false }
+}
+
 export function applyClientFilters(items: ContentItem[], filters: ContentFilters): ContentItem[] {
   return items.filter((item) => {
     if (filters.language && item.language !== filters.language) return false
