@@ -166,6 +166,10 @@ async def get_dashboard_data(conn: DBConnection, days: int = 30, *, org_id: str)
     activity_rows = await conn.fetch(SQL_RECENT_ACTIVITY, org_id)
     active_topics = await conn.fetchval(SQL_ACTIVE_TOPICS, org_id)
     kpi_row = await conn.fetchrow(SQL_DASHBOARD_KPIS, org_id)
+    if kpi_row is None:
+        # Four ungrouped COUNTs cross-joined always yield one row, so this is
+        # a broken query, not an empty org; zeros would read as a quiet org.
+        raise RuntimeError("SQL_DASHBOARD_KPIS returned no row")
 
     return {
         "content_volume_trend": [dict(r) for r in volume_rows],
@@ -183,6 +187,5 @@ async def get_dashboard_data(conn: DBConnection, days: int = 30, *, org_id: str)
         "signal_activity_trend": [dict(r) for r in signal_rows],
         "recent_activity": [dict(r) for r in activity_rows],
         "active_topics": int(active_topics or 0),
-        # Four ungrouped COUNTs cross-joined: always exactly one non-NULL row.
         "kpis": dict(kpi_row),
     }
