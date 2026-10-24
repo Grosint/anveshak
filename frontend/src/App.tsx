@@ -1,6 +1,7 @@
 import React from 'react'
-import { Routes, Route, Navigate, useParams } from 'react-router-dom'
+import { Routes, Route, Navigate, Outlet, useParams } from 'react-router-dom'
 import { useAuth } from './contexts/auth'
+import { homePath, isPlatformAdmin } from './lib/roles'
 import { WSProvider } from './contexts/WSContext'
 import { ProvenanceProvider } from './contexts/ProvenanceContext'
 import Layout from './components/ui/Layout'
@@ -68,6 +69,20 @@ function TrackerRedirect() {
   return <Navigate to={`/cases/${trackerId}`} replace />
 }
 
+function HomeRedirect() {
+  const { user } = useAuth()
+  return <Navigate to={homePath(user?.role)} replace />
+}
+
+// Pages that read one organisation's data. The super-admin belongs to no
+// organisation and the API answers 403 on all of them, so it is sent to
+// platform administration instead. Issue #82.
+function OrgScopedRoutes() {
+  const { user } = useAuth()
+  if (isPlatformAdmin(user?.role)) return <Navigate to={homePath(user?.role)} replace />
+  return <Outlet />
+}
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()
   if (!isAuthenticated) return <Navigate to="/login" replace />
@@ -90,22 +105,24 @@ export default function App() {
             </ProtectedRoute>
           }
         >
-          <Route path="/" element={<Navigate to="/topics" replace />} />
-          <Route path="/topics" element={<TopicsDashboard />} />
-          <Route path="/topics/:topicId" element={<TopicWorkspace />} />
-          <Route path="/topics/:topicId/content" element={<TopicWorkspace />} />
-          <Route path="/topics/:topicId/map" element={<TopicWorkspace />} />
-          <Route path="/topics/:topicId/situations/:situationId" element={<SituationDetail />} />
-          <Route path="/vision" element={<ImageAnalysis />} />
-          <Route path="/signals" element={<SignalsInbox />} />
-          {/* Triage is a different task from monitoring, so the inbox is
-              its own top-level page rather than a tab. Issue #26. */}
-          <Route path="/candidates" element={<CandidateInbox />} />
-          <Route path="/cases" element={<Cases />} />
-          <Route path="/cases/:caseId" element={<CaseDetail />} />
-          {/* Legacy redirects: Trackers → Cases */}
-          <Route path="/trackers" element={<Navigate to="/cases" replace />} />
-          <Route path="/trackers/:trackerId" element={<TrackerRedirect />} />
+          <Route path="/" element={<HomeRedirect />} />
+          <Route element={<OrgScopedRoutes />}>
+            <Route path="/topics" element={<TopicsDashboard />} />
+            <Route path="/topics/:topicId" element={<TopicWorkspace />} />
+            <Route path="/topics/:topicId/content" element={<TopicWorkspace />} />
+            <Route path="/topics/:topicId/map" element={<TopicWorkspace />} />
+            <Route path="/topics/:topicId/situations/:situationId" element={<SituationDetail />} />
+            <Route path="/vision" element={<ImageAnalysis />} />
+            <Route path="/signals" element={<SignalsInbox />} />
+            {/* Triage is a different task from monitoring, so the inbox is
+                its own top-level page rather than a tab. Issue #26. */}
+            <Route path="/candidates" element={<CandidateInbox />} />
+            <Route path="/cases" element={<Cases />} />
+            <Route path="/cases/:caseId" element={<CaseDetail />} />
+            {/* Legacy redirects: Trackers → Cases */}
+            <Route path="/trackers" element={<Navigate to="/cases" replace />} />
+            <Route path="/trackers/:trackerId" element={<TrackerRedirect />} />
+          </Route>
           <Route path="/analytics" element={<Navigate to="/settings/dashboard" replace />} />
           <Route path="/settings/:tab" element={<Settings />} />
           <Route path="/settings" element={<Settings />} />

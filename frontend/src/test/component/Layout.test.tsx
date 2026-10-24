@@ -1,22 +1,29 @@
-import { describe, it, expect, vi } from 'vitest'
-import { screen } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { fireEvent, screen } from '@testing-library/react'
 import Layout from '../../components/ui/Layout'
 import { renderWithProviders } from '../test-utils'
+import { sourcesApi } from '../../api/sources'
 
 vi.mock('../../contexts/AuthContext', () => ({
   AuthProvider: ({ children }: any) => children,
 }))
 
-vi.mock('../../contexts/auth', () => ({
-  useAuth: () => ({
+const mockUseAuth = vi.hoisted(() => vi.fn())
+
+vi.mock('../../contexts/auth', () => ({ useAuth: mockUseAuth }))
+
+function signInAs(role: string) {
+  mockUseAuth.mockReturnValue({
     isAuthenticated: true,
     login: vi.fn(),
     logout: vi.fn(),
-    user: { sub: 'admin_kaur', role: 'analyst', exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000 },
+    user: { sub: 'admin_kaur', role, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000 },
     token: 'fake-token',
     secondsUntilExpiry: 3600,
-  }),
-}))
+  })
+}
+
+beforeEach(() => signInAs('analyst'))
 
 vi.mock('../../contexts/WSContext', () => ({
   WSProvider: ({ children }: any) => children,
@@ -123,6 +130,17 @@ describe('Layout sidebar navigation', () => {
     expect(idLinks).toHaveLength(0)
   })
 
+  it('opens the identifier search on Cmd+K', () => {
+    renderWithProviders(<Layout />)
+    fireEvent.keyDown(document, { key: 'k', metaKey: true })
+    expect(screen.getByRole('heading', { name: 'Search Identifiers' })).toBeInTheDocument()
+  })
+
+  it('shows no platform administration note', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.queryByText(/platform administration/i)).not.toBeInTheDocument()
+  })
+
   it('has a global identifier search button', () => {
     renderWithProviders(<Layout />)
     expect(screen.getByRole('button', { name: /search identifiers/i })).toBeInTheDocument()
@@ -152,5 +170,46 @@ describe('Layout sidebar navigation', () => {
     renderWithProviders(<Layout />)
     expect(screen.getByText('Analyst')).toBeInTheDocument()
     expect(screen.queryByText('Signed in')).not.toBeInTheDocument()
+  })
+})
+
+// The super-admin belongs to no organisation and the API answers 403 on every
+// organisation-scoped page, so the sidebar offers platform administration only.
+// Issue #82.
+describe('Layout for the super-admin', () => {
+  beforeEach(() => signInAs('super-admin'))
+
+  it.each(['Topics', 'Signals', 'Candidates', 'Cases', 'Vision'])('hides the %s nav link', (label) => {
+    renderWithProviders(<Layout />)
+    const links = screen.queryAllByRole('link').filter((l) => l.textContent?.trim() === label)
+    expect(links).toHaveLength(0)
+  })
+
+  it('does not poll sources, which belong to organisations', () => {
+    vi.mocked(sourcesApi.list).mockClear()
+    renderWithProviders(<Layout />)
+    expect(sourcesApi.list).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Settings nav link', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.getAllByRole('link', { name: /settings/i }).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('hides the identifier search, which reads organisation data', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.queryByRole('button', { name: /search identifiers/i })).not.toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'k', metaKey: true })
+    expect(screen.queryByRole('heading', { name: 'Search Identifiers' })).not.toBeInTheDocument()
+  })
+
+  it('says why the intelligence pages are missing', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.getByText(/topics, signals and cases belong to an organisation/i)).toBeInTheDocument()
+  })
+
+  it('names the role in the footer', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.getByText('Super-admin')).toBeInTheDocument()
   })
 })

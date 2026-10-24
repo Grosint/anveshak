@@ -5,6 +5,7 @@ import { useTheme } from '../../contexts/theme'
 import { useAuth } from '../../contexts/auth'
 import { useWS } from '../../contexts/ws'
 import { sourcesApi } from '../../api/sources'
+import { isPlatformAdmin } from '../../lib/roles'
 import IdentifierSearch from '../search/IdentifierSearch'
 
 const primaryNav = [
@@ -29,13 +30,17 @@ export default function Layout() {
   const { user, logout } = useAuth()
   const { status: wsStatus } = useWS()
   const navigate = useNavigate()
+  // The super-admin belongs to no organisation, so it gets neither the
+  // organisation-scoped pages nor the identifier search. Issue #82.
+  const platformAdmin = isPlatformAdmin(user?.role)
+  const nav = platformAdmin ? [] : primaryNav
   const [searchParams, setSearchParams] = useSearchParams()
   // The search modal opens either from the toolbar and ⌘K, or from a
   // `?search=` deep link. The URL stays the source of truth for the link case
   // rather than being copied into state by an effect.
   const [manualSearchQuery, setManualSearchQuery] = useState<string | null>(null)
   const urlSearchQuery = searchParams.get('search')
-  const searchOpen = manualSearchQuery !== null || urlSearchQuery !== null
+  const searchOpen = !platformAdmin && (manualSearchQuery !== null || urlSearchQuery !== null)
   const searchInitialQuery = manualSearchQuery ?? urlSearchQuery ?? ''
 
   const closeSearch = useCallback(() => {
@@ -45,6 +50,7 @@ export default function Layout() {
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
+    if (platformAdmin) return
     function handleKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
@@ -53,12 +59,14 @@ export default function Layout() {
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [platformAdmin])
 
-  // Lightweight poll for down-source count — shown as red badge on Source Health nav item
+  // Lightweight poll for down-source count, shown as a red badge on Settings.
+  // The super-admin has no Sources tab, so it neither polls nor sees the badge.
   const { data: sourcesData } = useQuery({
     queryKey: ['sources'],
     queryFn: () => sourcesApi.list(0, 500),
+    enabled: !platformAdmin,
     refetchInterval: 60_000,
     staleTime: 30_000,
   })
@@ -93,7 +101,7 @@ export default function Layout() {
 
         {/* Nav links */}
         <div className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {primaryNav.map((item) => (
+          {nav.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -110,16 +118,25 @@ export default function Layout() {
             </NavLink>
           ))}
 
+          {platformAdmin && (
+            <p className="px-3 py-2 text-xs leading-relaxed text-text-muted">
+              Platform administration. Topics, signals and cases belong to an
+              organisation, so its analysts open them.
+            </p>
+          )}
+
           {/* Global identifier search */}
-          <button
-            onClick={() => setManualSearchQuery('')}
-            className="flex items-center gap-3 px-3 py-2 rounded text-sm transition-colors text-text-secondary hover:bg-anveshak-muted hover:text-text-primary w-full"
-            aria-label="Search identifiers"
-          >
-            <span className="w-4 h-4 shrink-0" aria-hidden="true"><SearchIcon /></span>
-            <span className="flex-1 text-left">Search IDs</span>
-            <kbd className="text-[9px] text-text-muted bg-anveshak-muted px-1 rounded">⌘K</kbd>
-          </button>
+          {!platformAdmin && (
+            <button
+              onClick={() => setManualSearchQuery('')}
+              className="flex items-center gap-3 px-3 py-2 rounded text-sm transition-colors text-text-secondary hover:bg-anveshak-muted hover:text-text-primary w-full"
+              aria-label="Search identifiers"
+            >
+              <span className="w-4 h-4 shrink-0" aria-hidden="true"><SearchIcon /></span>
+              <span className="flex-1 text-left">Search IDs</span>
+              <kbd className="text-[9px] text-text-muted bg-anveshak-muted px-1 rounded">⌘K</kbd>
+            </button>
+          )}
         </div>
 
         {/* Footer: user profile + utility row */}
@@ -187,7 +204,7 @@ export default function Layout() {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-anveshak-card border-t border-anveshak-border flex justify-around py-1.5"
       >
-        {[...primaryNav, settingsNav].map((item) => (
+        {[...nav, settingsNav].map((item) => (
           <NavLink
             key={item.to}
             to={item.to}

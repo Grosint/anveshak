@@ -83,7 +83,8 @@ export default function Login() {
         { username, password },
       )
       login(data.access_token)
-      navigate('/topics', { replace: true })
+      // The home route picks the landing page for the signed-in role.
+      navigate('/', { replace: true })
     } catch (err: unknown) {
       if (axios.isAxiosError(err) && err.response?.status === 401) {
         setError('Invalid username or password.')

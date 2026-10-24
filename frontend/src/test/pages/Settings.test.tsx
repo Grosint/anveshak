@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Route, Routes } from 'react-router-dom'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import Settings from '../../pages/Settings'
 import { renderWithProviders } from '../test-utils'
 
@@ -14,6 +14,10 @@ vi.mock('../../pages/SourceManager', () => ({
   ),
 }))
 
+vi.mock('../../pages/OrganizationManagement', () => ({
+  default: () => <div data-testid="organization-management">OrganizationManagement</div>,
+}))
+
 vi.mock('../../pages/UserManagement', () => ({
   default: (props: any) => (
     <div data-testid="user-management" data-embedded={props.embedded}>
@@ -23,6 +27,10 @@ vi.mock('../../pages/UserManagement', () => ({
 }))
 
 const mockUseAuth = vi.hoisted(() => vi.fn())
+
+function LocationProbe() {
+  return <p data-testid="location">{useLocation().pathname}</p>
+}
 
 // Settings embeds the real AnalyticsDashboard, so stub the HTTP client and
 // record every URL it asks for.
@@ -202,4 +210,40 @@ describe('Settings page', () => {
       }
     },
   )
+
+  // ─────────────────────────────────────────────────────────────────────
+  // Super-admin (issue #82)
+  // ─────────────────────────────────────────────────────────────────────
+
+  // The dashboard and the audit trail read one organisation's data, and the
+  // super-admin belongs to none, so the API answers 403 on both.
+  it('offers the super-admin only the platform administration tabs', () => {
+    setMockRole('super-admin')
+    renderSettings('/settings/organizations')
+    const tabs = screen.getAllByRole('tab').map((t) => t.textContent)
+    expect(tabs).toEqual(['Users', 'Organizations'])
+  })
+
+  it.each(['', '/dashboard', '/audit', '/sources', '/no-such-tab'])(
+    'lands the super-admin on /settings%s at Organizations without calling a dashboard route',
+    (suffix) => {
+      setMockRole('super-admin')
+      renderSettings(`/settings${suffix}`)
+      expect(screen.getByRole('tab', { name: /organizations/i })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByTestId('organization-management')).toBeInTheDocument()
+      expect(screen.queryByTestId('source-manager')).not.toBeInTheDocument()
+      expect(mockApiGet).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rewrites a tab the role may not open to the tab it shows', async () => {
+    setMockRole('super-admin')
+    renderWithProviders(
+      <Routes>
+        <Route path="/settings/:tab" element={<><Settings /><LocationProbe /></>} />
+      </Routes>,
+      { routerProps: { initialEntries: ['/settings/dashboard'] } },
+    )
+    expect(await screen.findByTestId('location')).toHaveTextContent('/settings/organizations')
+  })
 })
