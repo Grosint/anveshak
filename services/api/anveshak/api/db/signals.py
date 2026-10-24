@@ -519,9 +519,9 @@ async def _build_cluster_graph(
                 "label": r["content_title"] or r["content_excerpt"] or "Content",
                 "data": {
                     "url": r["content_url"],
-                    "captured_at": r["content_captured_at"].isoformat()
-                    if r["content_captured_at"]
-                    else None,
+                    "captured_at": (
+                        r["content_captured_at"].isoformat() if r["content_captured_at"] else None
+                    ),
                 },
             }
             edges.append({"source": cluster_node_id, "target": ci_id, "type": "contains"})
@@ -535,9 +535,9 @@ async def _build_cluster_graph(
                     "label": r["source_name"] or "Source",
                     "data": {
                         "platform": r["source_platform"],
-                        "credibility": float(r["source_credibility"])
-                        if r["source_credibility"]
-                        else None,
+                        "credibility": (
+                            float(r["source_credibility"]) if r["source_credibility"] else None
+                        ),
                     },
                 }
             if not any(e["source"] == ci_id and e["target"] == src_id for e in edges):
@@ -594,9 +594,9 @@ def _build_topic_graph(rows: list, first: dict) -> dict[str, Any]:
                 "label": r["content_title"] or r["content_excerpt"] or "Content",
                 "data": {
                     "url": r["content_url"],
-                    "captured_at": r["content_captured_at"].isoformat()
-                    if r["content_captured_at"]
-                    else None,
+                    "captured_at": (
+                        r["content_captured_at"].isoformat() if r["content_captured_at"] else None
+                    ),
                 },
             }
             edges.append({"source": topic_node_id, "target": ci_id, "type": "contains"})
@@ -610,9 +610,9 @@ def _build_topic_graph(rows: list, first: dict) -> dict[str, Any]:
                     "label": r["source_name"] or "Source",
                     "data": {
                         "platform": r["source_platform"],
-                        "credibility": float(r["source_credibility"])
-                        if r["source_credibility"]
-                        else None,
+                        "credibility": (
+                            float(r["source_credibility"]) if r["source_credibility"] else None
+                        ),
                     },
                 }
             if not any(e["source"] == ci_id and e["target"] == src_id for e in edges):

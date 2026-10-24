@@ -475,7 +475,7 @@ async def get_topic_intelligence(
     its own connection from the pool (asyncpg connections are not safe
     for concurrent operations).
     """
-    (signals, clusters, identifiers, locations, source_health, stats_row) = await asyncio.gather(
+    signals, clusters, identifiers, locations, source_health, stats_row = await asyncio.gather(
         _pool_fetch(pool, SQL_INTELLIGENCE_SIGNALS, topic_id),
         _pool_fetch(pool, SQL_INTELLIGENCE_CLUSTERS, topic_id, cluster_limit),
         _pool_fetch(
@@ -521,7 +521,7 @@ async def get_identifier_provenance(
     All 5 queries run concurrently via asyncio.gather, each acquiring
     its own connection from the pool.
     """
-    (content_items, sources, clusters, signals_rows, cross_topic) = await asyncio.gather(
+    content_items, sources, clusters, signals_rows, cross_topic = await asyncio.gather(
         _pool_fetch(pool, SQL_IDENTIFIER_CONTENT_ITEMS, topic_id, identifier_value),
         _pool_fetch(pool, SQL_IDENTIFIER_SOURCES, topic_id, identifier_value),
         _pool_fetch(pool, SQL_IDENTIFIER_CLUSTERS, topic_id, identifier_value),
@@ -553,7 +553,7 @@ async def get_cluster_provenance(
     Concurrent queries for header, signal, content timeline,
     identifiers, and source spread.
     """
-    (header, signal_row, items, identifiers, source_spread, linked_tracker) = await asyncio.gather(
+    header, signal_row, items, identifiers, source_spread, linked_tracker = await asyncio.gather(
         _pool_fetchrow(pool, SQL_CLUSTER_HEADER, cluster_id, topic_id),
         _pool_fetchrow(pool, SQL_CLUSTER_SIGNAL, cluster_id, topic_id),
         _pool_fetch(pool, SQL_CLUSTER_CONTENT_TIMELINE, cluster_id, topic_id, content_limit),

@@ -253,11 +253,13 @@ async def list_recent_vision_jobs(
                 "job_id": r["id"],
                 "deepfake_score": result.get("deepfake_score"),
                 "yolo_count": len(yolo) if isinstance(yolo, list) else 0,
-                "clip_top": max(
-                    result.get("clip_labels", {}).items(), key=lambda x: x[1], default=("", 0)
-                )[0]
-                if result.get("clip_labels")
-                else None,
+                "clip_top": (
+                    max(result.get("clip_labels", {}).items(), key=lambda x: x[1], default=("", 0))[
+                        0
+                    ]
+                    if result.get("clip_labels")
+                    else None
+                ),
                 "status": r["status"],
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             }

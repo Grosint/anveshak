@@ -1073,21 +1073,23 @@ async def get_topic_stats(
             for r in platform_rows
         ],
         "volume_timeline": [{"date": str(r["date"]), "count": r["count"]} for r in volume_rows],
-        "engagement": {
-            "total_likes": eng_row["total_likes"] or 0,
-            "total_comments": eng_row["total_comments"] or 0,
-            "total_shares": eng_row["total_shares"] or 0,
-            "total_views": eng_row["total_views"] or 0,
-            "posts_with_engagement": eng_row["posts_with_engagement"] or 0,
-        }
-        if eng_row
-        else {
-            "total_likes": 0,
-            "total_comments": 0,
-            "total_shares": 0,
-            "total_views": 0,
-            "posts_with_engagement": 0,
-        },
+        "engagement": (
+            {
+                "total_likes": eng_row["total_likes"] or 0,
+                "total_comments": eng_row["total_comments"] or 0,
+                "total_shares": eng_row["total_shares"] or 0,
+                "total_views": eng_row["total_views"] or 0,
+                "posts_with_engagement": eng_row["posts_with_engagement"] or 0,
+            }
+            if eng_row
+            else {
+                "total_likes": 0,
+                "total_comments": 0,
+                "total_shares": 0,
+                "total_views": 0,
+                "posts_with_engagement": 0,
+            }
+        ),
     }
 
 

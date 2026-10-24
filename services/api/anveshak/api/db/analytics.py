@@ -176,14 +176,16 @@ async def get_dashboard_data(conn: DBConnection, days: int = 30, *, org_id: str)
         "content_by_platform": [dict(r) for r in platform_rows],
         "content_by_language": [dict(r) for r in language_rows],
         "top_entities": [dict(r) for r in entity_rows],
-        "sentiment_distribution": dict(sentiment_row)
-        if sentiment_row
-        else {
-            "positive": 0,
-            "neutral": 0,
-            "negative": 0,
-            "total": 0,
-        },
+        "sentiment_distribution": (
+            dict(sentiment_row)
+            if sentiment_row
+            else {
+                "positive": 0,
+                "neutral": 0,
+                "negative": 0,
+                "total": 0,
+            }
+        ),
         "signal_activity_trend": [dict(r) for r in signal_rows],
         "recent_activity": [dict(r) for r in activity_rows],
         "active_topics": int(active_topics or 0),

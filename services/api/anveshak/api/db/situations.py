@@ -213,9 +213,7 @@ _SQL_MEMBER_CLUSTERS = """
 #
 # Only signals on a live member cluster belong to the Situation. Low-quality
 # items are never evidence, the same gate clustering applies.
-_SQL_SITUATION_EVIDENCE = (
-    _SQL_MEMBER_CLUSTERS
-    + """
+_SQL_SITUATION_EVIDENCE = _SQL_MEMBER_CLUSTERS + """
     , situation_signals AS (
         SELECT mc.situation_id, sg.id, sg.signal_type, sg.description,
                sg.cluster_id, sg.evidence, sg.created_at
@@ -251,7 +249,6 @@ _SQL_SITUATION_EVIDENCE = (
           AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     )
 """
-)
 
 # Each signal at the latest Publication Time among its evidence. A signal with
 # no dated evidence comes back with published_at NULL, for the caller to count
@@ -262,9 +259,7 @@ _SQL_SITUATION_EVIDENCE = (
 # as text, or NULL. For a call, earliest_published_at is then the earliest
 # Publication Time of an item stating that date, which Warning Time runs
 # from (#64).
-SQL_SITUATION_TIMELINE = (
-    _SQL_SITUATION_EVIDENCE
-    + """
+SQL_SITUATION_TIMELINE = _SQL_SITUATION_EVIDENCE + """
     SELECT sg.situation_id,
            sg.id AS signal_id,
            sg.signal_type,
@@ -281,14 +276,11 @@ SQL_SITUATION_TIMELINE = (
              sg.cluster_id, sg.evidence, sg.created_at
     ORDER BY MAX(ci.published_at) NULLS LAST, sg.created_at, sg.id
 """
-)
 
 # The UTC days on which member content was published, up to the Reference
 # Time ($4), quality gated as clustering is. With the timeline's dates, this
 # is all the activity a Situation Phase is derived from (#64).
-SQL_SITUATION_ACTIVITY_DAYS = (
-    _SQL_MEMBER_CLUSTERS
-    + """
+SQL_SITUATION_ACTIVITY_DAYS = _SQL_MEMBER_CLUSTERS + """
     SELECT DISTINCT mc.situation_id,
            (ci.published_at AT TIME ZONE 'UTC')::date AS day
     FROM member_clusters mc
@@ -299,14 +291,11 @@ SQL_SITUATION_ACTIVITY_DAYS = (
       AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     ORDER BY mc.situation_id, day
 """
-)
 
 # The footnote: items of the Situation that cannot be placed on a timeline.
 # Its member items, and any item a signal names as evidence, which can sit
 # outside the member clusters.
-SQL_SITUATION_UNDATED_ITEMS = (
-    _SQL_SITUATION_EVIDENCE
-    + """
+SQL_SITUATION_UNDATED_ITEMS = _SQL_SITUATION_EVIDENCE + """
     SELECT COUNT(*)
     FROM (
         SELECT ci.id
@@ -322,13 +311,10 @@ SQL_SITUATION_UNDATED_ITEMS = (
         WHERE ci.published_at IS NULL
     ) undated
 """
-)
 
 # The items behind one entry, dated ones first and oldest first, then by
 # source. Sources are global, so the organisation is checked on the item.
-SQL_SITUATION_SIGNAL_EVIDENCE = (
-    _SQL_SITUATION_EVIDENCE
-    + """
+SQL_SITUATION_SIGNAL_EVIDENCE = _SQL_SITUATION_EVIDENCE + """
     SELECT sg.signal_type,
            ci.id,
            ci.title,
@@ -344,14 +330,11 @@ SQL_SITUATION_SIGNAL_EVIDENCE = (
     LEFT JOIN sources so ON so.id = ci.source_id
     ORDER BY ci.published_at NULLS LAST, so.name, ci.id
 """
-)
 
 # Identifiers carried by two or more live member clusters, the same way
 # binding reads them: case folded, quality gated, of a type that has a weight.
 # $4 is the weighted types.
-SQL_SITUATION_BINDING_IDENTIFIERS = (
-    _SQL_MEMBER_CLUSTERS
-    + """
+SQL_SITUATION_BINDING_IDENTIFIERS = _SQL_MEMBER_CLUSTERS + """
     SELECT ee.entity_type,
            MIN(ee.entity_text) AS entity_text,
            COUNT(DISTINCT mc.id) AS cluster_count
@@ -364,7 +347,6 @@ SQL_SITUATION_BINDING_IDENTIFIERS = (
     GROUP BY ee.entity_type, lower(ee.entity_text)
     HAVING COUNT(DISTINCT mc.id) >= 2
 """
-)
 
 
 async def list_timeline(
@@ -457,9 +439,7 @@ async def list_binding_identifiers(
 # A Case promoted from a Situation is linked to the Situation's signals: those
 # on its live member clusters, the same signals its timeline reads, dated or
 # not. $4 is the Case, $5 when they were linked and $6 by whom.
-SQL_LINK_SITUATION_SIGNALS_TO_CASE = (
-    _SQL_MEMBER_CLUSTERS
-    + """
+SQL_LINK_SITUATION_SIGNALS_TO_CASE = _SQL_MEMBER_CLUSTERS + """
     INSERT INTO tracker_signals (tracker_id, signal_id, linked_at, linked_by)
     SELECT $4, sg.id, $5, $6
     FROM member_clusters mc
@@ -467,15 +447,12 @@ SQL_LINK_SITUATION_SIGNALS_TO_CASE = (
     ON CONFLICT (tracker_id, signal_id) DO NOTHING
     RETURNING signal_id
 """
-)
 
 # The Case starts with the Situation's member items as confirmed seed
 # content, as a Case promoted from one cluster starts with that cluster's.
 # Low-quality items are left out, the same gate clustering applies. An item
 # with no Publication Time is still evidence, so it is seeded. $4 is the Case.
-SQL_SEED_CASE_FROM_SITUATION = (
-    _SQL_MEMBER_CLUSTERS
-    + """
+SQL_SEED_CASE_FROM_SITUATION = _SQL_MEMBER_CLUSTERS + """
     INSERT INTO tracker_content_items (
         tracker_id, content_item_id, attached_by, status, attached_at
     )
@@ -487,7 +464,6 @@ SQL_SEED_CASE_FROM_SITUATION = (
     ON CONFLICT (tracker_id, content_item_id) DO NOTHING
     RETURNING content_item_id
 """
-)
 
 
 async def link_signals_to_case(
