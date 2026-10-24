@@ -13,6 +13,7 @@ from ..auth.rbac import require_org_context, require_role
 from ..db import provenance as provenance_db
 from ..db import topics as topics_db
 from ..db.pool import get_db, require_pool
+from ..settings import settings
 
 log = structlog.get_logger(__name__)
 
@@ -41,6 +42,7 @@ async def get_topic_intelligence(
         cluster_limit=cluster_limit,
         identifier_limit=identifier_limit,
         location_limit=location_limit,
+        boilerplate_min_items=settings.identifier_boilerplate_min_items,
     )
 
 
@@ -89,6 +91,7 @@ async def get_cluster_provenance(
         cluster_id,
         topic_id,
         content_limit=content_limit,
+        boilerplate_min_items=settings.identifier_boilerplate_min_items,
     )
     if not result:
         raise HTTPException(status_code=404, detail="Cluster not found")
@@ -109,7 +112,12 @@ async def get_cluster_flow(
     """
     await topics_db.verify_topic_access(db, topic_id, user)
     pool = require_pool()
-    return await provenance_db.get_cluster_flow(pool, cluster_id, topic_id)
+    return await provenance_db.get_cluster_flow(
+        pool,
+        cluster_id,
+        topic_id,
+        boilerplate_min_items=settings.identifier_boilerplate_min_items,
+    )
 
 
 @router.get("/content/{content_id}/provenance")

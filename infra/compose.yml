@@ -284,6 +284,8 @@ services:
       # The windows a Situation Phase is derived on (#64).
       SITUATION_QUIET_WINDOW_DAYS: ${SITUATION_QUIET_WINDOW_DAYS:-14}
       SITUATION_RESURGENT_WINDOW_DAYS: ${SITUATION_RESURGENT_WINDOW_DAYS:-28}
+      # Repetition on one news source's items that marks an identifier as site chrome (#78).
+      IDENTIFIER_BOILERPLATE_MIN_ITEMS: ${IDENTIFIER_BOILERPLATE_MIN_ITEMS:-10}
       CONCERN_TAXONOMY_PATH: ${CONCERN_TAXONOMY_PATH:-/workspace/infra/configs/taxonomies/concern.yaml}
       SOURCE_RUBRIC_PATH: ${SOURCE_RUBRIC_PATH:-/workspace/infra/configs/credibility/source_rubric.yaml}
       API_SECRET_KEY: ${API_SECRET_KEY}

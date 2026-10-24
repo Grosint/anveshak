@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     situation_quiet_window_days: int = 14
     situation_resurgent_window_days: int = 28
 
+    # Key Identifiers - issue #78. An identifier one news source (rss, web)
+    # repeats on at least this many of its items in a topic is site chrome,
+    # such as a shop link, a sponsored ad or a contact email, and that
+    # source's mentions of it are left out of Key Identifiers. Payment
+    # identifiers are never treated as chrome.
+    identifier_boilerplate_min_items: int = 10
+
     # JWT Auth
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

@@ -38,7 +38,7 @@ class TestGetTopicIntelligence:
 
         from services.api.anveshak.api.db.provenance import get_topic_intelligence
 
-        result = await get_topic_intelligence(mock_pool, "topic-001")
+        result = await get_topic_intelligence(mock_pool, "topic-001", boilerplate_min_items=10)
 
         assert result["signals"] == []
         assert result["clusters"] == []
@@ -67,11 +67,14 @@ class TestGetTopicIntelligence:
             cluster_limit=5,
             identifier_limit=10,
             location_limit=15,
+            boilerplate_min_items=7,
         )
 
         fetch_calls = mock_conn.fetch.call_args_list
         cluster_calls = [c for c in fetch_calls if len(c[0]) == 3]
         assert any(c[0][2] == 5 for c in cluster_calls)
+        # Key Identifiers takes the topic, its limit and the chrome threshold (#78).
+        assert any(c[0][1:] == ("topic-001", 10, 7) for c in fetch_calls)
 
     @pytest.mark.asyncio
     async def test_stats_fallback_when_none(
@@ -83,7 +86,7 @@ class TestGetTopicIntelligence:
 
         from services.api.anveshak.api.db.provenance import get_topic_intelligence
 
-        result = await get_topic_intelligence(mock_pool, "topic-001")
+        result = await get_topic_intelligence(mock_pool, "topic-001", boilerplate_min_items=10)
 
         assert result["stats"] == {
             "total_content": 0,
@@ -388,7 +391,9 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nc-1", "topic-001", boilerplate_min_items=10
+        )
 
         assert result is not None
         assert result["label"] == "Scam Ring"
@@ -408,7 +413,9 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nonexistent", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nonexistent", "topic-001", boilerplate_min_items=10
+        )
         assert result is None
 
     @pytest.mark.asyncio
@@ -432,7 +439,9 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nc-1", "topic-001", boilerplate_min_items=10
+        )
 
         assert result is not None
         assert result["signal"] is None
@@ -474,7 +483,7 @@ class TestGetClusterFlow:
 
         from services.api.anveshak.api.db.provenance import get_cluster_flow
 
-        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001", boilerplate_min_items=10)
 
         assert result["cluster_id"] == "nc-1"
         assert len(result["nodes"]) == 2
@@ -490,7 +499,7 @@ class TestGetClusterFlow:
 
         from services.api.anveshak.api.db.provenance import get_cluster_flow
 
-        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001", boilerplate_min_items=10)
 
         assert result["nodes"] == []
         assert result["temporal_edges"] == []

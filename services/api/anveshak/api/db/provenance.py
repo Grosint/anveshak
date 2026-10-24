@@ -14,9 +14,63 @@ from typing import Any
 import asyncpg
 from anveshak.db import DBConnection
 
+from .identifiers import IDENTIFIER_TYPES
+
 # ---------------------------------------------------------------------------
 # 1. Topic Intelligence — aggregated overview (single call)
 # ---------------------------------------------------------------------------
+
+# Issue #78. A news site prints the same shop link, sponsored ad and contact
+# email on every article page, and the extractor finds them on each page, so
+# on a topic fed by a large publisher they outrank every identifier an analyst
+# could act on. An identifier one publisher source repeats on at least
+# boilerplate_min_items of its items in the topic is site chrome, and that
+# source's mentions of it are left out. Another source's mentions still count.
+#
+# Share of the source's items is not the test: a rotating ad sits on 1 to 10
+# per cent of a large publisher's pages, while a campaign channel can carry
+# its UPI ID on half its posts. Only article pages (rss, web) carry site
+# chrome; a social account repeating an identifier is the campaign itself.
+# Payment identifiers are never chrome, since a missed money trail costs far
+# more than a donation link left in the list.
+#
+# Safe despite the f-strings and format() calls in this module: they only
+# splice in type lists built from hardcoded tuples, table aliases, and the
+# caller's parameter numbers. Every value is a bind param ($1, $2, ...).
+_PAYMENT_IDENTIFIER_TYPES = frozenset(
+    {"UPI", "CRYPTO_BTC", "CRYPTO_ETH", "CRYPTO_TRC20", "BANK_ACCOUNT", "IFSC"}
+)
+_ID_TYPES_SQL = ", ".join(f"'{t}'" for t in IDENTIFIER_TYPES)
+_CHROME_TYPES_SQL = ", ".join(
+    f"'{t}'" for t in IDENTIFIER_TYPES if t not in _PAYMENT_IDENTIFIER_TYPES
+)
+
+# The CTE takes the topic as {topic} and the threshold as {min_items}, both
+# placeholders for the caller's parameter numbers.
+_SQL_PUBLISHER_BOILERPLATE_CTE = f"""
+    publisher_boilerplate AS (
+        SELECT ci.source_id, ee.entity_type, LOWER(ee.entity_text) AS entity_text
+        FROM extracted_entities ee
+        JOIN content_items ci ON ci.id = ee.content_item_id
+        JOIN sources s ON s.id = ci.source_id
+        WHERE ci.topic_id = {{topic}}
+          AND s.platform IN ('rss', 'web')
+          AND ee.entity_type IN ({_CHROME_TYPES_SQL})
+        GROUP BY ci.source_id, ee.entity_type, LOWER(ee.entity_text)
+        HAVING COUNT(DISTINCT ee.content_item_id) >= {{min_items}}
+    )
+"""  # nosec B608
+
+
+def _not_publisher_boilerplate(entity: str, item: str) -> str:
+    """SQL condition: this item's source does not print this entity as chrome."""
+    return f"""NOT EXISTS (
+          SELECT 1 FROM publisher_boilerplate pb
+          WHERE pb.source_id = {item}.source_id
+            AND pb.entity_type = {entity}.entity_type
+            AND pb.entity_text = LOWER({entity}.entity_text)
+      )"""  # nosec B608
+
 
 SQL_INTELLIGENCE_SIGNALS = """
     SELECT s.id, s.signal_type, s.description, s.status,
@@ -59,7 +113,8 @@ SQL_INTELLIGENCE_CLUSTERS = """
     LIMIT $2
 """
 
-SQL_INTELLIGENCE_IDENTIFIERS = """
+SQL_INTELLIGENCE_IDENTIFIERS = f"""
+    WITH {_SQL_PUBLISHER_BOILERPLATE_CTE.format(topic="$1", min_items="$3")}
     SELECT ee.entity_type AS identifier_type,
            ee.entity_text AS identifier_value,
            COUNT(DISTINCT ee.content_item_id) AS mention_count,
@@ -67,17 +122,16 @@ SQL_INTELLIGENCE_IDENTIFIERS = """
     FROM extracted_entities ee
     JOIN content_items ci ON ee.content_item_id = ci.id
     WHERE ci.topic_id = $1
-      AND ee.entity_type IN (
-          'PHONE_IN', 'PHONE_INTL', 'UPI', 'EMAIL', 'CRYPTO_BTC', 'CRYPTO_ETH',
-          'CRYPTO_TRC20', 'TELEGRAM_HANDLE', 'INSTAGRAM_HANDLE',
-          'FACEBOOK_HANDLE', 'X_HANDLE',
-          'URL_DOMAIN', 'GSTIN', 'UDYAM', 'PAN', 'IFSC',
-          'BANK_ACCOUNT', 'SEBI_REG', 'AIRCRAFT_ID'
-      )
+      AND ee.entity_type IN ({_ID_TYPES_SQL})
+      AND {_not_publisher_boilerplate("ee", "ci")}
     GROUP BY ee.entity_type, ee.entity_text
-    ORDER BY mention_count DESC
+    -- Independent sources first, issue #78: one publisher repeating an
+    -- identifier across its pages, or one account's embedded posts, is a
+    -- single voice however many mentions it adds. The value settles ties so
+    -- the cut at the limit is stable.
+    ORDER BY source_count DESC, mention_count DESC, ee.entity_text
     LIMIT $2
-"""
+"""  # nosec B608
 
 SQL_INTELLIGENCE_LOCATIONS = """
     SELECT gl.entity_text_normalized AS location_name,
@@ -278,7 +332,8 @@ SQL_CLUSTER_CONTENT_TIMELINE = """
     LIMIT $3
 """
 
-SQL_CLUSTER_IDENTIFIERS_RANKED = """
+SQL_CLUSTER_IDENTIFIERS_RANKED = f"""
+    WITH {_SQL_PUBLISHER_BOILERPLATE_CTE.format(topic="$2", min_items="$3")}
     SELECT ee.entity_type,
            LOWER(ee.entity_text) AS entity_text,
            COUNT(DISTINCT ee.content_item_id) AS mention_count,
@@ -287,17 +342,13 @@ SQL_CLUSTER_IDENTIFIERS_RANKED = """
     JOIN content_items ci ON ee.content_item_id = ci.id
     WHERE ci.narrative_cluster_id = $1
       AND ci.topic_id = $2
-      AND ee.entity_type IN (
-          'PHONE_IN', 'PHONE_INTL', 'UPI', 'EMAIL', 'CRYPTO_BTC', 'CRYPTO_ETH',
-          'CRYPTO_TRC20', 'TELEGRAM_HANDLE', 'INSTAGRAM_HANDLE',
-          'FACEBOOK_HANDLE', 'X_HANDLE',
-          'URL_DOMAIN', 'GSTIN', 'UDYAM', 'PAN', 'IFSC',
-          'BANK_ACCOUNT', 'SEBI_REG', 'AIRCRAFT_ID'
-      )
+      AND ee.entity_type IN ({_ID_TYPES_SQL})
+      AND {_not_publisher_boilerplate("ee", "ci")}
     GROUP BY ee.entity_type, LOWER(ee.entity_text)
-    ORDER BY mention_count DESC
+    -- Independent sources first, as in SQL_INTELLIGENCE_IDENTIFIERS.
+    ORDER BY source_count DESC, mention_count DESC, LOWER(ee.entity_text)
     LIMIT 20
-"""
+"""  # nosec B608
 
 SQL_CLUSTER_SOURCE_SPREAD = """
     SELECT s.id AS source_id, s.name AS source_name, s.platform,
@@ -328,7 +379,8 @@ SQL_CLUSTER_FLOW_NODES = """
     ORDER BY first_seen ASC
 """
 
-SQL_CLUSTER_FLOW_SHARED_IDENTIFIERS = """
+SQL_CLUSTER_FLOW_SHARED_IDENTIFIERS = f"""
+    WITH {_SQL_PUBLISHER_BOILERPLATE_CTE.format(topic="$2", min_items="$3")}
     SELECT s1.id AS source_a, s2.id AS source_b,
            COUNT(DISTINCT ee1.entity_text) AS shared_count
     FROM content_items ci1
@@ -342,9 +394,11 @@ SQL_CLUSTER_FLOW_SHARED_IDENTIFIERS = """
     WHERE ci1.narrative_cluster_id = $1
       AND ci1.topic_id = $2
       AND s1.id < s2.id
+      AND {_not_publisher_boilerplate("ee1", "ci1")}
+      AND {_not_publisher_boilerplate("ee2", "ci2")}
     GROUP BY s1.id, s2.id
     HAVING COUNT(DISTINCT ee1.entity_text) >= 1
-"""
+"""  # nosec B608
 
 # ---------------------------------------------------------------------------
 # 6. Topic Urgency — metrics for dashboard sort
@@ -413,6 +467,7 @@ async def get_topic_intelligence(
     cluster_limit: int = 10,
     identifier_limit: int = 15,
     location_limit: int = 20,
+    boilerplate_min_items: int,
 ) -> dict[str, Any]:
     """Aggregated intelligence overview for a topic — single API call.
 
@@ -423,7 +478,13 @@ async def get_topic_intelligence(
     (signals, clusters, identifiers, locations, source_health, stats_row) = await asyncio.gather(
         _pool_fetch(pool, SQL_INTELLIGENCE_SIGNALS, topic_id),
         _pool_fetch(pool, SQL_INTELLIGENCE_CLUSTERS, topic_id, cluster_limit),
-        _pool_fetch(pool, SQL_INTELLIGENCE_IDENTIFIERS, topic_id, identifier_limit),
+        _pool_fetch(
+            pool,
+            SQL_INTELLIGENCE_IDENTIFIERS,
+            topic_id,
+            identifier_limit,
+            boilerplate_min_items,
+        ),
         _pool_fetch(pool, SQL_INTELLIGENCE_LOCATIONS, topic_id, location_limit),
         _pool_fetch(pool, SQL_INTELLIGENCE_SOURCE_HEALTH, topic_id),
         _pool_fetchrow(pool, SQL_INTELLIGENCE_STATS, topic_id),
@@ -485,6 +546,7 @@ async def get_cluster_provenance(
     topic_id: str,
     *,
     content_limit: int = 30,
+    boilerplate_min_items: int,
 ) -> dict[str, Any] | None:
     """Enriched provenance for one narrative cluster.
 
@@ -495,7 +557,13 @@ async def get_cluster_provenance(
         _pool_fetchrow(pool, SQL_CLUSTER_HEADER, cluster_id, topic_id),
         _pool_fetchrow(pool, SQL_CLUSTER_SIGNAL, cluster_id, topic_id),
         _pool_fetch(pool, SQL_CLUSTER_CONTENT_TIMELINE, cluster_id, topic_id, content_limit),
-        _pool_fetch(pool, SQL_CLUSTER_IDENTIFIERS_RANKED, cluster_id, topic_id),
+        _pool_fetch(
+            pool,
+            SQL_CLUSTER_IDENTIFIERS_RANKED,
+            cluster_id,
+            topic_id,
+            boilerplate_min_items,
+        ),
         _pool_fetch(pool, SQL_CLUSTER_SOURCE_SPREAD, cluster_id, topic_id),
         _pool_fetchrow(pool, SQL_CLUSTER_LINKED_TRACKER, cluster_id),
     )
@@ -524,6 +592,8 @@ async def get_cluster_flow(
     pool: asyncpg.Pool,
     cluster_id: str,
     topic_id: str,
+    *,
+    boilerplate_min_items: int,
 ) -> dict[str, Any]:
     """Information flow graph for one cluster — source nodes + temporal edges.
 
@@ -532,7 +602,13 @@ async def get_cluster_flow(
     """
     nodes_rows, shared_rows = await asyncio.gather(
         _pool_fetch(pool, SQL_CLUSTER_FLOW_NODES, cluster_id, topic_id),
-        _pool_fetch(pool, SQL_CLUSTER_FLOW_SHARED_IDENTIFIERS, cluster_id, topic_id),
+        _pool_fetch(
+            pool,
+            SQL_CLUSTER_FLOW_SHARED_IDENTIFIERS,
+            cluster_id,
+            topic_id,
+            boilerplate_min_items,
+        ),
     )
 
     nodes = [dict(r) for r in nodes_rows]

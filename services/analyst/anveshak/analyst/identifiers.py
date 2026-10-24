@@ -155,6 +155,27 @@ _RE_URL = re.compile(
     re.IGNORECASE,
 )
 
+# SPONSORED LINK: an ad widget scraped in with an article body, issue #78.
+# Crawl4AI renders each ad as one markdown link whose text carries the
+# widget's "Sponsored" label, e.g. [SponsoredSponsored Learn More](url "title")
+# or [22 Stars ... [See photos]Trips-shop | SponsoredSponsored ](url). Its
+# target URL is the advertiser's, not an identifier from the story. Link text
+# may hold one level of nested brackets. Every repeat is bounded so a page of
+# unbalanced brackets cannot backtrack for long.
+_LINK_TEXT_PART = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])"
+_RE_SPONSORED_LINK = re.compile(
+    r"\["
+    + _LINK_TEXT_PART
+    + r"{0,300}?Sponsored"
+    + _LINK_TEXT_PART
+    + r"{0,300}\]\(\s*(?P<target>[^\s()]{1,2000})(?:[^()\n]|\([^()\n]*\)){0,2000}\)"
+)
+
+# Only article pages carry ad widgets. Anyone can write the same markup into a
+# post, so on any other platform a "Sponsored" link is the author's own text,
+# and hiding its target would let a campaign hide its own link.
+_AD_WIDGET_PLATFORMS = frozenset({"rss", "web"})
+
 # GSTIN: 2-digit state code + 10-char PAN + 1 entity + Z + 1 check
 _RE_GSTIN = re.compile(
     r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d])\b",
@@ -426,6 +447,31 @@ def _has_prefix(text: str, match_start: int) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _split_sponsored_links(text: str, platform: str) -> tuple[str, str]:
+    """Separate the target URLs of scraped ad links from the rest of the text.
+
+    Only the target URL is taken out. The link text and title stay, so an
+    identifier written inside an ad is still extracted; the advertiser's URL
+    is not. Text from a platform without ad widgets is returned unchanged.
+
+    Returns the text with every ad target URL removed, and those URLs joined
+    one per line.
+    """
+    if platform.lower() not in _AD_WIDGET_PLATFORMS:
+        return text, ""
+    targets: list[str] = []
+    parts: list[str] = []
+    last = 0
+    for m in _RE_SPONSORED_LINK.finditer(text):
+        targets.append(m.group("target"))
+        parts.append(text[last : m.start("target")])
+        last = m.end("target")
+    if not targets:
+        return text, ""
+    parts.append(text[last:])
+    return "".join(parts), "\n".join(targets)
+
+
 def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     """Extract actionable identifiers from text.
 
@@ -437,6 +483,32 @@ def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     Returns:
         List of IdentifierMatch, deduplicated by (type, normalized_value).
     """
+    # An ad's target URL is the advertiser's, so it never becomes an
+    # identifier. The same URL named in the story itself is still extracted.
+    body, _ = _split_sponsored_links(text or "", platform)
+    return _extract(body, platform)
+
+
+def sponsored_only_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
+    """Identifiers that come only from the text's ad target URLs.
+
+    These are what extract_identifiers produced for the text before it learned
+    to skip ads, and no longer produces. A backfill deletes them from rows
+    extracted earlier.
+    """
+    body, targets = _split_sponsored_links(text or "", platform)
+    if not targets:
+        return []
+    kept = {(m.identifier_type, m.normalized_value) for m in _extract(body, platform)}
+    return [
+        m
+        for m in _extract(targets, platform)
+        if (m.identifier_type, m.normalized_value) not in kept
+    ]
+
+
+def _extract(text: str, platform: str) -> list[IdentifierMatch]:
+    """Run every identifier pattern over text, with no ad handling."""
     if not text or not text.strip():
         return []
 
