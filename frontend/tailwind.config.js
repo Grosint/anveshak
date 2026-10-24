@@ -24,7 +24,19 @@ export default {
         'cred-low':        'var(--credibility-low)',
       },
       fontFamily: {
-        mono: ['JetBrains Mono', 'Fira Code', 'ui-monospace', 'monospace'],
+        // Neither named font is bundled. Chrome ignores ui-monospace, so
+        // without the platform fonts after it a case number falls through to
+        // the browser's serif Courier.
+        mono: [
+          'JetBrains Mono',
+          'Fira Code',
+          'ui-monospace',
+          'SFMono-Regular',
+          'Menlo',
+          'Consolas',
+          'Liberation Mono',
+          'monospace',
+        ],
       },
       borderRadius: {
         DEFAULT: '6px',
