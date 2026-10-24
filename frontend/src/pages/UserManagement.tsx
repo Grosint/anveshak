@@ -269,7 +269,7 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className={embedded ? 'px-4 pt-3 pb-3 border-b border-anveshak-border' : 'px-6 pt-6 pb-4 border-b border-anveshak-border'}>
+      <div className={embedded ? 'px-6 pt-3 pb-3 border-b border-anveshak-border' : 'px-6 pt-6 pb-4 border-b border-anveshak-border'}>
         {!embedded && (
         <div className="flex items-center justify-between gap-4">
           <div>
