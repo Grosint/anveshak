@@ -2,6 +2,9 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recha
 
 // Hardcoded hex — Recharts can't resolve CSS var()
 const BAR_COLOR = '#14b8a6' // teal
+// Hover band behind the active row. Recharts defaults to light grey, which
+// glares on the dark card; this is the slate-700 the tooltip border uses.
+const CURSOR_FILL = '#334155'
 
 // Every language gets a labelled row, so the chart grows with the row count
 // instead of letting Recharts drop labels to fit a fixed height.
@@ -28,7 +31,7 @@ export function LanguageBreakdownChart({ data }: LanguageBreakdownChartProps) {
             No language data
           </div>
         ) : (
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height={height}>
             <BarChart data={sorted} layout="vertical" margin={{ left: 5, right: 20 }}>
               <XAxis type="number" tick={{ fontSize: 10, fill: '#94a3b8' }} allowDecimals={false} />
               <YAxis
@@ -41,6 +44,7 @@ export function LanguageBreakdownChart({ data }: LanguageBreakdownChartProps) {
                 axisLine={false}
               />
               <Tooltip
+                cursor={{ fill: CURSOR_FILL, fillOpacity: 0.4 }}
                 contentStyle={{
                   backgroundColor: '#0f172a',
                   border: '1px solid #334155',
