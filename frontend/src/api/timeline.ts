@@ -30,9 +30,12 @@ export interface ConstrainedPlatform {
   item_count: number
 }
 
+/** Postgres DATE_TRUNC unit for one bucket. Weeks start on Monday, in UTC. */
+export type TimelineBucketUnit = 'day' | 'week'
+
 export interface SentimentTimeline {
   topic_id: string
-  bucket: 'day' | 'week'
+  bucket: TimelineBucketUnit
   days: number
   as_percentage: boolean
   buckets: TimelineBucket[]

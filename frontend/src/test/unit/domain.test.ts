@@ -17,7 +17,10 @@ import {
   NO_TEXT_EXTRACTED,
   compareByUrgency,
   resolveWorkspaceView,
+  fillTimelineGaps,
+  isIsolatedReading,
 } from '../../lib/domain'
+import type { TimelineBucket } from '../../api/timeline'
 import { makeSignal, makeContentItem, makeTopic } from '../factories'
 
 // ── inferSeverity ───────────────────────────────────────────────────────
@@ -362,5 +365,162 @@ describe('contentDisplayText (issue #77)', () => {
   it('says no text was extracted rather than rendering an empty headline', () => {
     const item = makeContentItem({ title: null, clean_text: '  \n ' })
     expect(contentDisplayText(item)).toEqual({ headline: NO_TEXT_EXTRACTED, excerpt: null, hasText: false })
+  })
+})
+
+// ── fillTimelineGaps (issue #79) ────────────────────────────────────────
+
+describe('fillTimelineGaps (issue #79)', () => {
+  function bucket(at: string, overrides: Partial<TimelineBucket> = {}): TimelineBucket {
+    return {
+      bucket: at,
+      supporting: 3,
+      opposing: 2,
+      neutral: 1,
+      unsupported_language: 0,
+      unscored: 4,
+      total: 10,
+      mean_hostility: 0.4,
+      hostility_sample_count: 6,
+      ...overrides,
+    }
+  }
+
+  const NOW = new Date('2026-09-12T15:30:00Z')
+
+  it('inserts an empty bucket for every day with no data', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-09-08T00:00:00Z'), bucket('2026-09-12T00:00:00Z')],
+      'day',
+      { days: 4, now: NOW },
+    )
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-09-08',
+      '2026-09-09',
+      '2026-09-10',
+      '2026-09-11',
+      '2026-09-12',
+    ])
+  })
+
+  it('keeps the real buckets untouched', () => {
+    const real = bucket('2026-09-08T00:00:00Z', { supporting: 12 })
+    const filled = fillTimelineGaps([real], 'day', { days: 4, now: NOW })
+    expect(filled[0]).toBe(real)
+  })
+
+  // An empty bucket is no volume and no hostility observed. A hostility of
+  // 0.0 would draw calm that nobody measured.
+  it('fills with zero volume and no hostility', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-12T00:00:00Z')], 'day', {
+      days: 1,
+      now: NOW,
+    })
+    expect(filled[0]).toEqual({
+      bucket: '2026-09-11T00:00:00Z',
+      supporting: 0,
+      opposing: 0,
+      neutral: 0,
+      unsupported_language: 0,
+      unscored: 0,
+      total: 0,
+      mean_hostility: null,
+      hostility_sample_count: 0,
+    })
+  })
+
+  // The case from the issue: five weeks between 07-30 and 09-08 vanished.
+  it('restores a multi-week gap at its true width', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-07-30T00:00:00Z'), bucket('2026-09-08T00:00:00Z')],
+      'day',
+      { days: 90, now: NOW },
+    )
+    const keys = filled.map((b) => b.bucket.slice(0, 10))
+    expect(keys.indexOf('2026-09-08') - keys.indexOf('2026-07-30')).toBe(40)
+  })
+
+  it('spans the whole requested range, not only the data', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-10T00:00:00Z')], 'day', {
+      days: 14,
+      now: NOW,
+    })
+    expect(filled[0].bucket.slice(0, 10)).toBe('2026-08-29')
+    expect(filled.at(-1)?.bucket.slice(0, 10)).toBe('2026-09-12')
+    expect(filled).toHaveLength(15)
+  })
+
+  // Postgres DATE_TRUNC('week') starts weeks on Monday.
+  it('steps weekly buckets a week at a time from Monday', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-08-03T00:00:00Z'), bucket('2026-08-24T00:00:00Z')],
+      'week',
+      { days: 30, now: NOW },
+    )
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-08-03',
+      '2026-08-10',
+      '2026-08-17',
+      '2026-08-24',
+      '2026-08-31',
+      '2026-09-07',
+    ])
+  })
+
+  it('keeps a bucket that falls outside the computed window', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-13T00:00:00Z')], 'day', {
+      days: 1,
+      now: NOW,
+    })
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-09-11',
+      '2026-09-12',
+      '2026-09-13',
+    ])
+  })
+
+  it('returns nothing when there is no data, so the empty state still shows', () => {
+    expect(fillTimelineGaps([], 'day', { days: 90, now: NOW })).toEqual([])
+  })
+})
+
+describe('isIsolatedReading (issue #79)', () => {
+  function withHostility(values: (number | null)[]): TimelineBucket[] {
+    return values.map((mean_hostility, i) => ({
+      bucket: `2026-09-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+      supporting: 0,
+      opposing: 0,
+      neutral: 0,
+      unsupported_language: 0,
+      unscored: 0,
+      total: 0,
+      mean_hostility,
+      hostility_sample_count: mean_hostility == null ? 0 : 1,
+    }))
+  }
+
+  it('is true for a reading with no reading either side', () => {
+    expect(isIsolatedReading(withHostility([null, 0.4, null]), 1)).toBe(true)
+  })
+
+  it('is true at either end of the series', () => {
+    const buckets = withHostility([0.4, null, 0.2])
+    expect(isIsolatedReading(buckets, 0)).toBe(true)
+    expect(isIsolatedReading(buckets, 2)).toBe(true)
+  })
+
+  it('is false for a reading the line already joins to a neighbour', () => {
+    const buckets = withHostility([0.4, 0.5, null])
+    expect(isIsolatedReading(buckets, 0)).toBe(false)
+    expect(isIsolatedReading(buckets, 1)).toBe(false)
+  })
+
+  // 0.0 is a real reading of no hostility, not a missing one.
+  it('treats a reading of 0.0 as a reading', () => {
+    expect(isIsolatedReading(withHostility([0, 0.3]), 1)).toBe(false)
+  })
+
+  it('is false for a bucket with no reading', () => {
+    expect(isIsolatedReading(withHostility([null, null]), 0)).toBe(false)
   })
 })

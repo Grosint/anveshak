@@ -5,7 +5,8 @@
  * footnote is the point of the publication-time work: an analyst who cannot
  * see how much was excluded cannot judge the chart.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { cloneElement } from 'react'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SentimentTimeline } from '../../components/intelligence/SentimentTimeline'
@@ -15,13 +16,21 @@ vi.mock('../../api/timeline', () => ({
   timelineApi: { get: (...args: any[]) => mockGet(...args) },
 }))
 
-// Recharts measures its container, which jsdom reports as zero.
+// Recharts measures its container, which jsdom reports as zero. Handing the
+// chart a fixed size, as ResponsiveContainer would, makes it draw its SVG.
+// Bars and line dots are drawn at their final geometry only once the entry
+// animation finishes, which never happens under jsdom, so it is switched off.
 vi.mock('recharts', async () => {
   const actual = await vi.importActual<any>('recharts')
+  for (const series of [actual.Bar, actual.Line]) {
+    series.defaultProps = { ...series.defaultProps, isAnimationActive: false }
+  }
   return {
     ...actual,
     ResponsiveContainer: ({ children }: any) => (
-      <div style={{ width: 800, height: 300 }}>{children}</div>
+      <div style={{ width: 800, height: 300 }}>
+        {cloneElement(children, { width: 800, height: 300 })}
+      </div>
     ),
   }
 })
@@ -212,5 +221,106 @@ describe('Unscored volume', () => {
     for (const label of ['Supporting', 'Opposing', 'Neutral', 'Unsupported language', 'Not yet scored']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
+  })
+})
+
+// Issue #79. The x-axis is categorical, so a day with no content took no
+// space and a five-week gap collapsed into two neighbouring dates.
+describe('Gaps in the data', () => {
+  function dayWith(at: string) {
+    return {
+      bucket: at,
+      supporting: 5,
+      opposing: 3,
+      neutral: 1,
+      unsupported_language: 0,
+      unscored: 0,
+      total: 9,
+      mean_hostility: 0.3,
+      hostility_sample_count: 9,
+    }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-12T12:00:00Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function axisTicks(container: HTMLElement): string[] {
+    return Array.from(
+      container.querySelectorAll('.recharts-xAxis .recharts-cartesian-axis-tick-value'),
+    ).map((tick) => tick.textContent ?? '')
+  }
+
+  it('draws a multi-week gap at its true width', async () => {
+    mockGet.mockResolvedValue(
+      makeTimeline({
+        buckets: [
+          dayWith('2026-07-29T00:00:00Z'),
+          dayWith('2026-07-30T00:00:00Z'),
+          dayWith('2026-09-08T00:00:00Z'),
+        ],
+      }),
+    )
+    const { container } = renderTimeline()
+    await waitFor(() => expect(axisTicks(container).length).toBeGreaterThan(0))
+
+    // One bar per day with data, taken from one series of the stack.
+    const bars = Array.from(
+      container.querySelectorAll('.recharts-bar-rectangle path[name="Supporting"]'),
+    ).map((bar) => Number(bar.getAttribute('x')))
+    expect(bars).toHaveLength(3)
+    const [july29, july30, september8] = bars
+    const oneDay = july30 - july29
+    expect(oneDay).toBeGreaterThan(0)
+    // 07-30 to 09-08 is 40 days, so it takes 40 days of axis.
+    expect(september8 - july30).toBeCloseTo(40 * oneDay, 3)
+  })
+
+  it('spaces axis labels evenly', async () => {
+    mockGet.mockResolvedValue(
+      makeTimeline({
+        buckets: [dayWith('2026-07-30T00:00:00Z'), dayWith('2026-09-08T00:00:00Z')],
+      }),
+    )
+    const { container } = renderTimeline()
+    await waitFor(() => expect(axisTicks(container).length).toBeGreaterThan(0))
+    const days = axisTicks(container).map((tick) => Date.parse(`2026-${tick}T00:00:00Z`))
+    expect(days.length).toBeGreaterThan(2)
+    const steps = new Set(days.slice(1).map((day, i) => day - days[i]))
+    expect(steps.size).toBe(1)
+  })
+
+  it('dates axis labels with the year when the range crosses one', async () => {
+    vi.setSystemTime(new Date('2027-01-10T12:00:00Z'))
+    mockGet.mockResolvedValue(
+      makeTimeline({
+        buckets: [dayWith('2026-12-20T00:00:00Z'), dayWith('2027-01-05T00:00:00Z')],
+      }),
+    )
+    const { container } = renderTimeline()
+    await waitFor(() => expect(axisTicks(container).length).toBeGreaterThan(0))
+    const ticks = axisTicks(container)
+    expect(ticks[0]).toMatch(/^2026-\d{2}-\d{2}$/)
+    expect(ticks.at(-1)).toMatch(/^2027-\d{2}-\d{2}$/)
+  })
+
+  it('does not draw the hostility line across a gap', async () => {
+    mockGet.mockResolvedValue(
+      makeTimeline({
+        buckets: [dayWith('2026-07-30T00:00:00Z'), dayWith('2026-09-08T00:00:00Z')],
+      }),
+    )
+    const { container } = renderTimeline()
+    await waitFor(() => expect(axisTicks(container).length).toBeGreaterThan(0))
+    // A line from 07-30 to 09-08 would invent five weeks of hostility.
+    // Each isolated reading is drawn as a dot instead.
+    const line = container.querySelector('.recharts-line-curve')
+    expect(line?.getAttribute('d') ?? '').not.toMatch(/L/)
+    expect(container.querySelectorAll('.recharts-line-dot')).toHaveLength(2)
   })
 })

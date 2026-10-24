@@ -8,6 +8,7 @@
 import type { Signal } from '../api/signals'
 import type { ContentItem, ContentFilters } from '../api/content'
 import type { Topic } from '../api/topics'
+import type { TimelineBucket, TimelineBucketUnit } from '../api/timeline'
 
 // ── Actor View ──────────────────────────────────────────────────────────
 
@@ -305,6 +306,84 @@ export function resolveTimeRange(
     ? new Date(customTo + 'T23:59:59Z').toISOString()
     : until
   return { since, until: customUntil }
+}
+
+// ── Sentiment Timeline ──────────────────────────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+// Mirrors Postgres DATE_TRUNC in UTC: midnight for a day, Monday midnight
+// for a week.
+function truncateBucket(time: number, unit: TimelineBucketUnit): number {
+  const midnight = Math.floor(time / DAY_MS) * DAY_MS
+  if (unit === 'day') return midnight
+  const daysSinceMonday = (new Date(midnight).getUTCDay() + 6) % 7
+  return midnight - daysSinceMonday * DAY_MS
+}
+
+function emptyBucket(time: number): TimelineBucket {
+  return {
+    bucket: new Date(time).toISOString().replace('.000Z', 'Z'),
+    supporting: 0,
+    opposing: 0,
+    neutral: 0,
+    unsupported_language: 0,
+    unscored: 0,
+    total: 0,
+    // No hostility was observed. 0.0 would draw calm that nobody measured.
+    mean_hostility: null,
+    hostility_sample_count: 0,
+  }
+}
+
+/**
+ * One bucket per day or week across the requested range, issue #79.
+ *
+ * The API returns only buckets that hold content, and the chart's x-axis is
+ * categorical, so a missing day took no space: five silent weeks collapsed
+ * and the dates either side sat together as neighbours. Filling every
+ * bucket makes spacing proportional to time, so a gap shows at its true
+ * width. The range runs from `days` before `now` to `now`, widened to cover
+ * any bucket outside it so no data is dropped.
+ *
+ * No data returns no buckets, so the caller's empty state still applies.
+ */
+export function fillTimelineGaps(
+  buckets: TimelineBucket[],
+  unit: TimelineBucketUnit,
+  window: { days: number; now: Date },
+): TimelineBucket[] {
+  if (buckets.length === 0) return []
+
+  const byTime = new Map<number, TimelineBucket>()
+  for (const bucket of buckets) {
+    byTime.set(truncateBucket(Date.parse(bucket.bucket), unit), bucket)
+  }
+
+  const step = unit === 'day' ? DAY_MS : 7 * DAY_MS
+  const now = window.now.getTime()
+  const times = [...byTime.keys()]
+  const start = Math.min(truncateBucket(now - window.days * DAY_MS, unit), ...times)
+  const end = Math.max(truncateBucket(now, unit), ...times)
+
+  const filled: TimelineBucket[] = []
+  for (let time = start; time <= end; time += step) {
+    filled.push(byTime.get(time) ?? emptyBucket(time))
+  }
+  return filled
+}
+
+/**
+ * A hostility reading with no reading on either side, issue #79.
+ *
+ * The hostility line breaks wherever a bucket has none, because a line drawn
+ * across a gap invents values nobody observed. A reading with no neighbour
+ * then has no line segment at all, so the chart marks it with a dot or it
+ * would vanish.
+ */
+export function isIsolatedReading(buckets: TimelineBucket[], index: number): boolean {
+  const hasReading = (i: number) => buckets[i]?.mean_hostility != null
+  return hasReading(index) && !hasReading(index - 1) && !hasReading(index + 1)
 }
 
 // ── Source health ───────────────────────────────────────────────────────

@@ -10,7 +10,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { timelineApi } from '../../api/timeline'
+import { timelineApi, type TimelineBucket } from '../../api/timeline'
+import { fillTimelineGaps, isIsolatedReading } from '../../lib/domain'
 import { Spinner } from '../ui/Spinner'
 
 /**
@@ -29,13 +30,36 @@ import { Spinner } from '../ui/Spinner'
 const DAY_OPTIONS = [14, 30, 90, 180, 365] as const
 
 // Bucket keys are ISO timestamps at midnight UTC. Only the date part carries
-// meaning, so the time is never shown.
+// meaning, so the time is never shown. Month and day alone are ambiguous once
+// the range crosses a new year, so the year is added then, and fewer labels
+// are drawn to make room for it.
 function formatAxisDate(bucket: string): string {
   return bucket.slice(5, 10)
 }
 
-function formatTooltipDate(bucket: string): string {
+function formatFullDate(bucket: string): string {
   return bucket.slice(0, 10)
+}
+
+// Every bucket is a category, so a 90-day range has 91 of them. Recharts'
+// default thinning picks ticks unevenly to keep the last one, which reads as
+// irregular spacing on an axis whose point is that spacing means time. A
+// fixed step keeps the labels evenly spaced.
+const MAX_AXIS_TICKS = 12
+const MAX_AXIS_TICKS_WITH_YEAR = 8
+
+function xAxisTickProps(buckets: TimelineBucket[]): {
+  tickFormatter: (bucket: string) => string
+  interval: number
+} {
+  const first = buckets[0]?.bucket.slice(0, 4)
+  const last = buckets[buckets.length - 1]?.bucket.slice(0, 4)
+  const crossesYear = first !== last
+  const maxTicks = crossesYear ? MAX_AXIS_TICKS_WITH_YEAR : MAX_AXIS_TICKS
+  return {
+    tickFormatter: crossesYear ? formatFullDate : formatAxisDate,
+    interval: Math.max(0, Math.ceil(buckets.length / maxTicks) - 1),
+  }
 }
 
 // Hostility shares the tooltip with three volume counts. Left unformatted it
@@ -71,6 +95,31 @@ const UNSCORED_SERIES = [
 
 const ALL_SERIES = [...SCORED_SERIES, ...UNSCORED_SERIES] as const
 
+const HOSTILITY_COLOUR = 'var(--chart-4, #ef4444)'
+
+interface HostilityDotProps {
+  cx?: number
+  cy?: number
+  index: number
+}
+
+// Dots only the readings the broken line cannot draw. See isIsolatedReading.
+function hostilityDot(buckets: TimelineBucket[]) {
+  return function HostilityDot({ cx, cy, index }: HostilityDotProps) {
+    if (!isIsolatedReading(buckets, index) || cx == null || cy == null) return <g key={index} />
+    return (
+      <circle
+        key={index}
+        className="recharts-line-dot"
+        cx={cx}
+        cy={cy}
+        r={2.5}
+        fill={HOSTILITY_COLOUR}
+      />
+    )
+  }
+}
+
 export function SentimentTimeline({ topicId }: { topicId: string }) {
   const [days, setDays] = useState<number>(90)
   const [asPercentage, setAsPercentage] = useState(false)
@@ -81,7 +130,11 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
     staleTime: 60_000,
   })
 
-  const buckets = data?.buckets ?? []
+  // Every day or week in the range gets a bucket, so a gap in the data
+  // takes its true width on the axis rather than collapsing.
+  const buckets = data
+    ? fillTimelineGaps(data.buckets, data.bucket, { days: data.days, now: new Date() })
+    : []
   const hasData = buckets.length > 0
 
   return (
@@ -124,7 +177,7 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
         <ul className="flex flex-wrap gap-3 mb-1.5" aria-label="Series key">
           {[
             ...ALL_SERIES,
-            { key: 'mean_hostility', label: 'Mean hostility', colour: 'var(--chart-4, #ef4444)' },
+            { key: 'mean_hostility', label: 'Mean hostility', colour: HOSTILITY_COLOUR },
           ].map(
             (series) => (
               <li key={series.key} className="flex items-center gap-1.5 text-[10px] text-text-secondary">
@@ -158,7 +211,7 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
               <XAxis
                 dataKey="bucket"
                 tick={{ fontSize: 10, fill: '#94a3b8' }}
-                tickFormatter={formatAxisDate}
+                {...xAxisTickProps(buckets)}
               />
               <YAxis
                 yAxisId="volume"
@@ -181,7 +234,7 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
                   fontSize: '11px',
                 }}
                 labelStyle={{ color: '#94a3b8' }}
-                labelFormatter={formatTooltipDate}
+                labelFormatter={formatFullDate}
                 formatter={formatTooltipValue}
               />
               {ALL_SERIES.map((series) => (
@@ -199,9 +252,8 @@ export function SentimentTimeline({ topicId }: { topicId: string }) {
                 type="monotone"
                 dataKey="mean_hostility"
                 name="Mean hostility"
-                stroke="var(--chart-4, #ef4444)"
-                dot={false}
-                connectNulls
+                stroke={HOSTILITY_COLOUR}
+                dot={hostilityDot(buckets)}
               />
             </ComposedChart>
           </ResponsiveContainer>
