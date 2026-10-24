@@ -128,6 +128,18 @@ export function severityMeasurement(signal: Signal): SeverityMeasurement {
 
 // ── Signal titles ───────────────────────────────────────────────────────
 
+// ── People ──────────────────────────────────────────────────────────────
+
+/**
+ * How a person the API names by id is shown.
+ *
+ * The username when the API resolved one. An id with no user behind it, such
+ * as a deleted account, reads as unknown: a raw id means nothing to an analyst.
+ */
+export function personLabel(name: string | null | undefined): string {
+  return name || 'Unknown user'
+}
+
 /**
  * Shorten a source name for display.
  *

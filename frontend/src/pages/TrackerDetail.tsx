@@ -17,6 +17,7 @@ import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
 import { ConcludeModal } from '../components/trackers/ConcludeModal'
 import { asText } from '../lib/scalar'
+import { personLabel } from '../lib/domain'
 
 type Tab = 'overview' | 'content' | 'pending' | 'notes' | 'signals' | 'reports' | 'audit'
 
@@ -74,13 +75,17 @@ function formatDate(iso: string): string {
   })
 }
 
-function formatAuditDetail(action: string, detail: Record<string, unknown>): string {
+function formatAuditDetail(entry: TrackerAuditEntry): string {
+  const { action, detail } = entry
+  if (action === 'content_added') return 'Added an item'
   if (action === 'content_confirmed') return `Confirmed item`
   if (action === 'content_rejected') return `Rejected item`
   if (action === 'note_added') return 'Added a note'
   if (action === 'status_changed') return `Status → ${asText(detail.status, 'unknown')}`
   if (action === 'priority_changed') return `Priority → ${asText(detail.priority, 'unknown')}`
-  if (action === 'assigned') return `Assigned to ${asText(detail.assigned_to, 'unassigned')}`
+  if (action === 'assigned') {
+    return detail.assigned_to ? `Assigned to ${personLabel(entry.assigned_to_name)}` : 'Unassigned'
+  }
   if (action === 'created') return `Case created`
   if (action === 'signal_linked') return `Linked signal`
   if (action === 'promoted_from_situation') {
@@ -287,7 +292,7 @@ export default function TrackerDetail() {
                 </Link>
               )}
               {tracker.assigned_to && (
-                <span>Assigned: <span className="text-text-secondary">{tracker.assigned_to}</span></span>
+                <span>Assigned: <span className="text-text-secondary">{personLabel(tracker.assigned_to_name)}</span></span>
               )}
             </div>
           </div>
@@ -406,7 +411,7 @@ export default function TrackerDetail() {
                 {tracker.concluded_at && (
                   <p className="text-xs text-text-muted mt-2">
                     Concluded {formatDate(tracker.concluded_at)}
-                    {tracker.concluded_by && ` by ${tracker.concluded_by}`}
+                    {tracker.concluded_by && ` by ${personLabel(tracker.concluded_by_name)}`}
                   </p>
                 )}
               </div>
@@ -553,7 +558,7 @@ export default function TrackerDetail() {
                 {[...notes].reverse().map((note: TrackerNote) => (
                   <div key={note.id} className="bg-anveshak-card border border-anveshak-border rounded-lg p-4">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-medium text-text-secondary">{note.user_id}</span>
+                      <span className="text-xs font-medium text-text-secondary">{personLabel(note.user_name)}</span>
                       <span className="text-xs text-text-muted">{formatDate(note.created_at)}</span>
                     </div>
                     <p className="text-sm text-text-primary whitespace-pre-wrap">{note.body}</p>
@@ -673,10 +678,10 @@ export default function TrackerDetail() {
                       <span className="text-xs text-text-muted">{formatDate(entry.created_at)}</span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="text-xs text-text-secondary">{entry.actor_id}</span>
+                      <span className="text-xs text-text-secondary">{personLabel(entry.actor_name)}</span>
                       {entry.detail && Object.keys(entry.detail).length > 0 && (
                         <span className="text-xs text-text-muted">
-                          {formatAuditDetail(entry.action, entry.detail)}
+                          {formatAuditDetail(entry)}
                         </span>
                       )}
                     </div>

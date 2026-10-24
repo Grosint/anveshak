@@ -311,7 +311,7 @@ ON CONFLICT (id) DO NOTHING;
 -- =============================================================================
 
 INSERT INTO trackers (id, case_number, org_id, topic_id, origin_cluster_id, title, external_case_ref, centroid, centroid_threshold, status, priority, assigned_to, created_by, concluded_by, concluded_at, closing_summary, created_at, updated_at, labels) VALUES
-('cap-trk-0001', 'ANV-2026-0041', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
+('cap-trk-0001', 'TRK-2026-0041', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
  'aca139d6-2fd4-5b01-978d-e5eeb8f8d71e',
  'Mahapanchayat mobilisation calls, Patna and Delhi',
  'FIR 214/2026 PS Kotwali Patna', NULL, 0.70, 'active', 'high',
@@ -319,7 +319,7 @@ INSERT INTO trackers (id, case_number, org_id, topic_id, origin_cluster_id, titl
  NULL, NULL, NULL, '2026-07-17 13:00:00+00', '2026-07-21 09:20:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 
-('cap-trk-0002', 'ANV-2026-0042', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
+('cap-trk-0002', 'TRK-2026-0042', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
  '3f6c4900-d1c5-5eba-837b-9c7f20a8f1a4',
  'Fund collection channels behind the recruitment campaign',
  NULL, NULL, 0.65, 'active', 'critical',
@@ -327,7 +327,7 @@ INSERT INTO trackers (id, case_number, org_id, topic_id, origin_cluster_id, titl
  NULL, NULL, NULL, '2026-07-20 10:15:00+00', '2026-09-14 06:45:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 
-('cap-trk-0003', 'ANV-2026-0039', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
+('cap-trk-0003', 'TRK-2026-0039', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
  'f4dbc1d3-d370-5b1b-a8be-0f9a74545f36',
  'Lucknow district unit activity',
  NULL, NULL, 0.70, 'watching', 'medium',
@@ -335,7 +335,7 @@ INSERT INTO trackers (id, case_number, org_id, topic_id, origin_cluster_id, titl
  NULL, NULL, NULL, '2026-06-30 07:40:00+00', '2026-08-22 11:05:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 
-('cap-trk-0004', 'ANV-2026-0028', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
+('cap-trk-0004', 'TRK-2026-0028', 'org-anshul', '6917b8b2-9202-45ec-af1c-5d24b543095b',
  NULL,
  'Edited recruitment-calendar image circulated as official order',
  'FIR 187/2026 PS Cyber Crime Lucknow', NULL, 0.75, 'concluded', 'high',
@@ -344,7 +344,25 @@ INSERT INTO trackers (id, case_number, org_id, topic_id, origin_cluster_id, titl
  'Image traced to a single originating account on 22 July. Vision analysis returned a 0.48 manipulation probability and EXIF showed editor software with a modify time after the claimed capture. Two district pages retracted the post after notice. Referred to the cyber cell under the existing FIR, no further open-source action pending.',
  '2026-07-22 08:00:00+00', '2026-08-28 15:30:00+00',
  '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb)
-ON CONFLICT (id) DO NOTHING;
+-- The case number is refreshed on a re-run, so a database seeded before case
+-- numbers took the generator's TRK-YYYY-NNNN format is brought into line.
+-- Limit: on a database whose sequence already generated one of these numbers
+-- (28 promotions or more before the first seed), the unique index on
+-- case_number rejects the row and the whole seed rolls back. That is loud by
+-- design; renumber the seeded cases above the sequence rather than reuse one.
+ON CONFLICT (id) DO UPDATE SET case_number = EXCLUDED.case_number;
+
+-- Case numbers come from tracker_case_seq, which knows nothing of the numbers
+-- written above. Move it past the highest one so the next generated number
+-- follows them instead of restarting at 0001 and later colliding with them.
+-- GREATEST keeps the sequence from moving backwards on a database that has
+-- already generated numbers of its own.
+SELECT setval('tracker_case_seq', GREATEST(
+    (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM tracker_case_seq),
+    (SELECT COALESCE(MAX(substring(case_number FROM '^TRK-[0-9]{4}-([0-9]+)$')::bigint), 0)
+       FROM trackers),
+    1
+), true);
 
 -- Content attached to the case files. Mixed statuses show the review workflow:
 -- confirmed items are analyst-verified, pending items are centroid matches the
@@ -394,21 +412,24 @@ INSERT INTO tracker_notes (id, tracker_id, user_id, body, created_at, labels) VA
  'One UPI handle appears across 4 distinct sources and 7 items, alongside a TRON wallet in two of the same posts. A single collection endpoint reused across platforms is the strongest structural link in this topic so far. Escalated to critical.',
  '2026-07-21 09:20:00+00', '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb),
 ('cap-note-0004', 'cap-trk-0003', 'a0000000-0000-0000-0000-000000000001',
- 'Low volume, 2 items in six weeks. Holding at watching rather than closing, since the backup channel handle overlaps with tracker ANV-2026-0041.',
+ 'Low volume, 2 items in six weeks. Holding at watching rather than closing, since the backup channel handle overlaps with tracker TRK-2026-0041.',
  '2026-08-22 11:05:00+00', '{"domain": "osint", "owner_org": "anveshak", "classification": "OPEN", "synthetic": true}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
 -- Tracker audit trail. Every state change on a case file is recorded.
 INSERT INTO tracker_audit_log (id, tracker_id, action, actor_id, detail, created_at) VALUES
-('cap-taud-0001', 'cap-trk-0001', 'created',        'a0000000-0000-0000-0000-000000000002', '{"origin_cluster_id": "aca139d6-2fd4-5b01-978d-e5eeb8f8d71e", "case_number": "ANV-2026-0041"}'::jsonb, '2026-07-17 13:00:00+00'),
+('cap-taud-0001', 'cap-trk-0001', 'created',        'a0000000-0000-0000-0000-000000000002', '{"origin_cluster_id": "aca139d6-2fd4-5b01-978d-e5eeb8f8d71e", "case_number": "TRK-2026-0041"}'::jsonb, '2026-07-17 13:00:00+00'),
 ('cap-taud-0002', 'cap-trk-0001', 'assigned',       'a0000000-0000-0000-0000-000000000002', '{"assigned_to": "a0000000-0000-0000-0000-000000000001"}'::jsonb, '2026-07-17 13:01:00+00'),
-('cap-taud-0003', 'cap-trk-0001', 'content_attached','a0000000-0000-0000-0000-000000000001', '{"count": 3, "status": "confirmed"}'::jsonb, '2026-07-17 13:07:00+00'),
-('cap-taud-0004', 'cap-trk-0001', 'priority_changed','a0000000-0000-0000-0000-000000000002', '{"from": "medium", "to": "high", "reason": "turnout claim contradicted by vision count"}'::jsonb, '2026-07-19 11:15:00+00'),
-('cap-taud-0005', 'cap-trk-0002', 'created',        'a0000000-0000-0000-0000-000000000001', '{"case_number": "ANV-2026-0042"}'::jsonb, '2026-07-20 10:15:00+00'),
-('cap-taud-0006', 'cap-trk-0002', 'priority_changed','a0000000-0000-0000-0000-000000000001', '{"from": "high", "to": "critical", "reason": "shared collection endpoint across 4 sources"}'::jsonb, '2026-07-21 09:20:00+00'),
-('cap-taud-0007', 'cap-trk-0004', 'created',        'a0000000-0000-0000-0000-000000000002', '{"case_number": "ANV-2026-0028"}'::jsonb, '2026-07-22 08:00:00+00'),
-('cap-taud-0008', 'cap-trk-0004', 'status_changed', 'a0000000-0000-0000-0000-000000000002', '{"from": "active", "to": "concluded"}'::jsonb, '2026-08-28 15:30:00+00')
-ON CONFLICT (id) DO NOTHING;
+('cap-taud-0003', 'cap-trk-0001', 'content_added',  'a0000000-0000-0000-0000-000000000001', '{"content_item_id": "eb6e6057-f793-434f-899d-561934376896", "attached_by": "manual"}'::jsonb, '2026-07-17 13:07:00+00'),
+('cap-taud-0004', 'cap-trk-0001', 'priority_changed','a0000000-0000-0000-0000-000000000002', '{"priority": "high"}'::jsonb, '2026-07-19 11:15:00+00'),
+('cap-taud-0005', 'cap-trk-0002', 'created',        'a0000000-0000-0000-0000-000000000001', '{"case_number": "TRK-2026-0042"}'::jsonb, '2026-07-20 10:15:00+00'),
+('cap-taud-0006', 'cap-trk-0002', 'priority_changed','a0000000-0000-0000-0000-000000000001', '{"priority": "critical"}'::jsonb, '2026-07-21 09:20:00+00'),
+('cap-taud-0007', 'cap-trk-0004', 'created',        'a0000000-0000-0000-0000-000000000002', '{"case_number": "TRK-2026-0028"}'::jsonb, '2026-07-22 08:00:00+00'),
+('cap-taud-0008', 'cap-trk-0004', 'status_changed', 'a0000000-0000-0000-0000-000000000002', '{"status": "concluded", "closing_summary": "Referred to the cyber cell under the existing FIR."}'::jsonb, '2026-08-28 15:30:00+00')
+-- Refreshed on a re-run, for the case number above and so that a database
+-- seeded before these rows used the actions and detail keys the API writes
+-- is brought into line.
+ON CONFLICT (id) DO UPDATE SET action = EXCLUDED.action, detail = EXCLUDED.detail;
 
 -- =============================================================================
 -- 5. KEYWORD ALERT RULES AND TRIGGERS

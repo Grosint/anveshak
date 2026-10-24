@@ -1,11 +1,13 @@
 {
   "assigned_to": null,
+  "assigned_to_name": null,
   "case_number": "TRK-2026-0001",
   "centroid": null,
   "centroid_threshold": 0.7,
   "closing_summary": null,
   "concluded_at": null,
   "concluded_by": null,
+  "concluded_by_name": null,
   "content_count": 17,
   "created_at": "2026-10-19T09:00:00Z",
   "created_by": "user-org-integration-test",

@@ -8,7 +8,10 @@ pytest.mark.unit — no external dependencies.
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -69,9 +72,9 @@ class TestTrackerSQLConstants:
 
         sql = SQL_GET_TRACKER.lower()
         assert "trackers" in sql
-        assert "content_count" in sql or "tracker_content_items" in sql, (
-            "SQL_GET_TRACKER should compute content/pending counts"
-        )
+        assert (
+            "content_count" in sql or "tracker_content_items" in sql
+        ), "SQL_GET_TRACKER should compute content/pending counts"
 
     def test_sql_get_tracker_includes_topic_name(self):
         """SQL_GET_TRACKER must JOIN topics to get topic_name."""
@@ -178,6 +181,99 @@ class TestCaseNumberGeneration:
         assert case_number == f"TRK-{year}-0001"
 
 
+@pytest.mark.unit
+class TestSeededCaseNumbersMatchTheGenerator:
+    """A seed that writes case numbers must write the generator's format - issue #81.
+
+    It must also move tracker_case_seq past them, or the next generated number
+    restarts below the seeded ones and eventually collides with one.
+    """
+
+    SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+    def _seeds_with_cases(self) -> list[Path]:
+        return [
+            p for p in sorted(self.SCRIPTS.glob("*.sql")) if "INSERT INTO trackers" in p.read_text()
+        ]
+
+    def test_some_seed_writes_cases(self):
+        assert self._seeds_with_cases(), "the check below would pass vacuously"
+
+    def test_every_case_number_in_a_seed_has_the_generated_format(self):
+        for seed in self._seeds_with_cases():
+            text = seed.read_text()
+            numbers = re.findall(r"'([A-Z]{2,5}-\d{4}-\d+)'", text)
+            assert numbers, f"{seed.name} inserts trackers but no case number was found"
+            for number in numbers:
+                assert re.fullmatch(r"TRK-\d{4}-\d{4,}", number), f"{seed.name}: {number}"
+
+    def test_no_seed_reuses_a_sequence_number(self):
+        for seed in self._seeds_with_cases():
+            text = seed.read_text()
+            # Only the trackers insert: the audit log repeats a case's own number.
+            insert = text[text.index("INSERT INTO trackers") :]
+            insert = insert[: insert.index("ON CONFLICT")]
+            sequence = re.findall(r"'TRK-\d{4}-(\d+)'", insert)
+            assert len(set(sequence)) == len(sequence), f"{seed.name} repeats {sequence}"
+
+    def test_every_seed_advances_the_sequence_past_its_cases(self):
+        for seed in self._seeds_with_cases():
+            text = seed.read_text()
+            assert "setval('tracker_case_seq'" in text, seed.name
+            assert text.index("setval('tracker_case_seq'") > text.index("INSERT INTO trackers")
+
+
+@pytest.mark.unit
+class TestSeededAuditEntriesMatchTheApi:
+    """A seeded audit entry reads like one the API wrote.
+
+    The Case page words an entry from its action and detail keys. A seeded
+    `content_attached`, an action the API never writes, rendered as raw JSON,
+    and a priority change keyed `from`/`to` rendered as "Priority -> unknown".
+    """
+
+    SEED = Path(__file__).resolve().parents[2] / "scripts" / "seed_youth_grievance_capabilities.sql"
+    REPOSITORY = (
+        Path(__file__).resolve().parents[2]
+        / "services"
+        / "api"
+        / "anveshak"
+        / "api"
+        / "db"
+        / "trackers.py"
+    )
+    # The detail key the Case page reads for each action that has one.
+    DETAIL_KEYS = {
+        "priority_changed": "priority",
+        "status_changed": "status",
+        "assigned": "assigned_to",
+    }
+
+    def _seeded_entries(self) -> list[tuple[str, str]]:
+        text = self.SEED.read_text()
+        insert = text[text.index("INSERT INTO tracker_audit_log") :]
+        insert = insert[: insert.index("ON CONFLICT")]
+        return re.findall(
+            r"\('cap-taud-\d+', '[^']+', '(\w+)',\s*'[^']+', '(\{.*?\})'::jsonb", insert
+        )
+
+    def test_some_entries_are_seeded(self):
+        assert len(self._seeded_entries()) >= 8
+
+    def test_every_seeded_action_is_one_the_api_writes(self):
+        written = set(
+            re.findall(r'_log_audit\(\s*conn,\s*[^,]+,\s*"(\w+)"', self.REPOSITORY.read_text())
+        )
+        assert {"created", "priority_changed", "status_changed"} <= written
+        for action, _ in self._seeded_entries():
+            assert action in written, action
+
+    def test_every_seeded_detail_carries_the_key_the_case_page_reads(self):
+        for action, detail in self._seeded_entries():
+            if action in self.DETAIL_KEYS:
+                assert self.DETAIL_KEYS[action] in json.loads(detail), (action, detail)
+
+
 # ---------------------------------------------------------------------------
 # 3. Repository functions
 # ---------------------------------------------------------------------------
@@ -252,13 +348,26 @@ class TestTrackerRepository:
 
         conn = AsyncMock()
         conn.execute = AsyncMock()
+        conn.fetchrow = AsyncMock(
+            return_value=asyncpg_record(
+                {
+                    "id": "note-1",
+                    "tracker_id": "trk-1",
+                    "user_id": "user-1",
+                    "user_name": "demo@anveshak.local",
+                    "body": "This is a note",
+                    "created_at": datetime.now(timezone.utc),
+                }
+            )
+        )
 
         result = await add_note(conn, "trk-1", "user-1", "This is a note")
-        assert result is not None
         assert result["body"] == "This is a note"
         assert result["user_id"] == "user-1"
-        assert "id" in result
-        assert "created_at" in result
+        assert result["user_name"] == "demo@anveshak.local"
+        # The note is read back by the id it was inserted under.
+        inserted_id = conn.execute.call_args_list[0].args[1]
+        assert conn.fetchrow.call_args.args[1] == inserted_id
 
     @pytest.mark.asyncio
     async def test_reject_content_inserts_exclusion(self):
@@ -377,18 +486,18 @@ class TestNotesImmutability:
         # There must be no SQL constant for updating notes
         attrs = [a for a in dir(trackers) if a.startswith("SQL_")]
         update_note = [a for a in attrs if "UPDATE" in a and "NOTE" in a]
-        assert len(update_note) == 0, (
-            f"Notes are immutable — no UPDATE SQL allowed, found: {update_note}"
-        )
+        assert (
+            len(update_note) == 0
+        ), f"Notes are immutable — no UPDATE SQL allowed, found: {update_note}"
 
     def test_no_delete_note_sql(self):
         from anveshak.api.db import trackers
 
         attrs = [a for a in dir(trackers) if a.startswith("SQL_")]
         delete_note = [a for a in attrs if "DELETE" in a and "NOTE" in a]
-        assert len(delete_note) == 0, (
-            f"Notes are immutable — no DELETE SQL allowed, found: {delete_note}"
-        )
+        assert (
+            len(delete_note) == 0
+        ), f"Notes are immutable — no DELETE SQL allowed, found: {delete_note}"
 
 
 # ---------------------------------------------------------------------------
@@ -445,9 +554,9 @@ class TestTrackerMatching:
         from anveshak.analyst import scheduler
 
         source = inspect.getsource(scheduler.lifespan)
-        assert "tracker_matching_loop" in source, (
-            "tracker_matching_loop must be registered in lifespan task list"
-        )
+        assert (
+            "tracker_matching_loop" in source
+        ), "tracker_matching_loop must be registered in lifespan task list"
 
     @pytest.mark.asyncio
     async def test_tracker_matching_skips_when_no_trackers(self):

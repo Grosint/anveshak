@@ -242,7 +242,10 @@ async def assign_tracker(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     await trackers_db.verify_tracker_access(db, tracker_id, user)
-    await trackers_db.update_tracker_assignment(db, tracker_id, req.assigned_to, user["sub"])
+    try:
+        await trackers_db.update_tracker_assignment(db, tracker_id, req.assigned_to, user["sub"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {"status": "ok"}
 
 

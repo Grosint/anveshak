@@ -15,8 +15,11 @@ export interface Tracker {
   status: 'watching' | 'active' | 'concluded'
   priority: 'low' | 'medium' | 'high' | 'critical'
   assigned_to?: string
+  /** The assignee's username; null when no user exists behind `assigned_to`. */
+  assigned_to_name?: string | null
   created_by: string
   concluded_by?: string
+  concluded_by_name?: string | null
   concluded_at?: string
   closing_summary?: string
   content_count: number
@@ -49,6 +52,7 @@ export interface TrackerNote {
   id: string
   tracker_id: string
   user_id: string
+  user_name: string | null
   body: string
   created_at: string
 }
@@ -99,7 +103,10 @@ export interface TrackerAuditEntry {
   tracker_id: string
   action: string
   actor_id: string
+  actor_name: string | null
   detail: Record<string, unknown>
+  /** Named for an `assigned` entry, whose detail carries only the assignee's id. */
+  assigned_to_name: string | null
   created_at: string
 }
 

@@ -38,6 +38,8 @@ SQL_INSERT_TRACKER = """
 SQL_GET_TRACKER = """
     SELECT t.*,
            tp.name AS topic_name,
+           assignee.username AS assigned_to_name,
+           concluder.username AS concluded_by_name,
            (SELECT COUNT(*) FROM tracker_content_items tci
             WHERE tci.tracker_id = t.id AND tci.status = 'confirmed') AS content_count,
            (SELECT COUNT(*) FROM tracker_content_items tci
@@ -48,6 +50,8 @@ SQL_GET_TRACKER = """
             WHERE tn.tracker_id = t.id) AS note_count
     FROM trackers t
     LEFT JOIN topics tp ON tp.id = t.topic_id
+    LEFT JOIN users assignee ON assignee.id = t.assigned_to AND assignee.org_id = t.org_id
+    LEFT JOIN users concluder ON concluder.id = t.concluded_by AND concluder.org_id = t.org_id
     WHERE t.id = $1
 """
 
@@ -56,6 +60,8 @@ SQL_GET_TRACKER_ORG = "SELECT org_id FROM trackers WHERE id = $1"
 SQL_LIST_TRACKERS_BY_ORG = """
     SELECT t.*,
            tp.name AS topic_name,
+           assignee.username AS assigned_to_name,
+           concluder.username AS concluded_by_name,
            (SELECT COUNT(*) FROM tracker_content_items tci
             WHERE tci.tracker_id = t.id AND tci.status = 'confirmed') AS content_count,
            (SELECT COUNT(*) FROM tracker_content_items tci
@@ -63,6 +69,8 @@ SQL_LIST_TRACKERS_BY_ORG = """
            COUNT(*) OVER() AS total
     FROM trackers t
     LEFT JOIN topics tp ON tp.id = t.topic_id
+    LEFT JOIN users assignee ON assignee.id = t.assigned_to AND assignee.org_id = t.org_id
+    LEFT JOIN users concluder ON concluder.id = t.concluded_by AND concluder.org_id = t.org_id
     WHERE t.org_id = $1
     ORDER BY t.updated_at DESC
     LIMIT $2 OFFSET $3
@@ -71,6 +79,8 @@ SQL_LIST_TRACKERS_BY_ORG = """
 SQL_LIST_TRACKERS_BY_TOPIC = """
     SELECT t.*,
            tp.name AS topic_name,
+           assignee.username AS assigned_to_name,
+           concluder.username AS concluded_by_name,
            (SELECT COUNT(*) FROM tracker_content_items tci
             WHERE tci.tracker_id = t.id AND tci.status = 'confirmed') AS content_count,
            (SELECT COUNT(*) FROM tracker_content_items tci
@@ -78,6 +88,8 @@ SQL_LIST_TRACKERS_BY_TOPIC = """
            COUNT(*) OVER() AS total
     FROM trackers t
     LEFT JOIN topics tp ON tp.id = t.topic_id
+    LEFT JOIN users assignee ON assignee.id = t.assigned_to AND assignee.org_id = t.org_id
+    LEFT JOIN users concluder ON concluder.id = t.concluded_by AND concluder.org_id = t.org_id
     WHERE t.topic_id = $1 AND t.org_id = $2
     ORDER BY t.updated_at DESC
     LIMIT $3 OFFSET $4
@@ -96,6 +108,14 @@ SQL_UPDATE_TRACKER_PRIORITY = """
 
 SQL_UPDATE_TRACKER_ASSIGNMENT = """
     UPDATE trackers SET assigned_to = $1, updated_at = $2 WHERE id = $3
+"""
+
+SQL_USER_IN_TRACKER_ORG = """
+    SELECT EXISTS (
+        SELECT 1 FROM users u
+        JOIN trackers t ON t.org_id = u.org_id
+        WHERE u.id = $1 AND t.id = $2
+    )
 """
 
 SQL_UPDATE_TRACKER_DETAILS = """
@@ -173,10 +193,22 @@ SQL_INSERT_NOTE = """
 """
 
 SQL_LIST_NOTES = """
-    SELECT id, tracker_id, user_id, body, created_at
-    FROM tracker_notes
-    WHERE tracker_id = $1
-    ORDER BY created_at DESC
+    SELECT tn.id, tn.tracker_id, tn.user_id, u.username AS user_name,
+           tn.body, tn.created_at
+    FROM tracker_notes tn
+    JOIN trackers t ON t.id = tn.tracker_id
+    LEFT JOIN users u ON u.id = tn.user_id AND u.org_id = t.org_id
+    WHERE tn.tracker_id = $1
+    ORDER BY tn.created_at DESC
+"""
+
+SQL_GET_NOTE = """
+    SELECT tn.id, tn.tracker_id, tn.user_id, u.username AS user_name,
+           tn.body, tn.created_at
+    FROM tracker_notes tn
+    JOIN trackers t ON t.id = tn.tracker_id
+    LEFT JOIN users u ON u.id = tn.user_id AND u.org_id = t.org_id
+    WHERE tn.id = $1
 """
 
 # -- Signals --
@@ -203,11 +235,20 @@ SQL_INSERT_AUDIT_LOG = """
     ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
 """
 
+# An "assigned" entry records the assignee's id in detail; it is named here so
+# the log reads as people rather than ids. Every user join in this module is
+# confined to the Case's own org, so an id from elsewhere never resolves to a
+# username another org could read.
 SQL_LIST_AUDIT_LOG = """
-    SELECT id, tracker_id, action, actor_id, detail, created_at
-    FROM tracker_audit_log
-    WHERE tracker_id = $1
-    ORDER BY created_at DESC
+    SELECT l.id, l.tracker_id, l.action, l.actor_id, actor.username AS actor_name,
+           l.detail, assignee.username AS assigned_to_name, l.created_at
+    FROM tracker_audit_log l
+    JOIN trackers t ON t.id = l.tracker_id
+    LEFT JOIN users actor ON actor.id = l.actor_id AND actor.org_id = t.org_id
+    LEFT JOIN users assignee
+           ON assignee.id = l.detail->>'assigned_to' AND assignee.org_id = t.org_id
+    WHERE l.tracker_id = $1
+    ORDER BY l.created_at DESC
     LIMIT $2 OFFSET $3
 """
 
@@ -478,6 +519,14 @@ async def update_tracker_priority(
 async def update_tracker_assignment(
     conn: DBConnection, tracker_id: str, assigned_to: str | None, user_id: str
 ) -> None:
+    """Assign a Case, or unassign it with None.
+
+    Raises ValueError unless the assignee is a user of the Case's own org.
+    """
+    if assigned_to is not None and not await conn.fetchval(
+        SQL_USER_IN_TRACKER_ORG, assigned_to, tracker_id
+    ):
+        raise ValueError("assigned_to is not a user of this organisation")
     now = datetime.now(UTC)
     await conn.execute(SQL_UPDATE_TRACKER_ASSIGNMENT, assigned_to, now, tracker_id)
     await _log_audit(conn, tracker_id, "assigned", user_id, {"assigned_to": assigned_to})
@@ -593,13 +642,11 @@ async def add_note(conn: DBConnection, tracker_id: str, user_id: str, body: str)
         _LABELS_JSON,
     )
     await _log_audit(conn, tracker_id, "note_added", user_id, {"note_id": note_id})
-    return {
-        "id": note_id,
-        "tracker_id": tracker_id,
-        "user_id": user_id,
-        "body": body,
-        "created_at": now,
-    }
+    row = await conn.fetchrow(SQL_GET_NOTE, note_id)
+    if row is None:
+        # Inserted in this same transaction, so only a broken read gets here.
+        raise RuntimeError(f"Note {note_id} not found after it was added")
+    return dict(row)
 
 
 async def list_notes(conn: DBConnection, tracker_id: str) -> list[dict[str, Any]]:
