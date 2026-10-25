@@ -16,12 +16,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /usr/local/bin/uv
 ENV UV_SYSTEM_PYTHON=1 \
     UV_NO_CACHE=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-COPY pyproject.toml /workspace/pyproject.toml
+# Hold every install below to the versions uv.lock pins. Without this each
+# build resolves the open ranges in pyproject.toml against PyPI afresh, so the
+# image drifts from what the tests ran on, and one new release can break it.
+# UV_CONSTRAINT applies to every `uv pip install`, including any added later,
+# and PIP_CONSTRAINT to anything that still goes through pip.
+# See tests/unit/test_dockerfile_dependency_lock.py.
+COPY pyproject.toml uv.lock /workspace/
+RUN uv export --project /workspace --frozen --no-dev --all-packages --all-extras \
+        --no-emit-workspace --no-hashes --output-file /workspace/constraints.txt
+ENV UV_CONSTRAINT=/workspace/constraints.txt \
+    PIP_CONSTRAINT=/workspace/constraints.txt
 COPY sdk/ /workspace/sdk/
 RUN uv pip install --system /workspace/sdk/
 
@@ -29,11 +39,14 @@ WORKDIR /workspace/services/vision
 COPY services/vision/pyproject.toml .
 COPY services/vision/anveshak/ anveshak/
 # Install torch + torchvision CPU-only FIRST so uv doesn't pull CUDA wheels.
-# onnxscript is needed for ONNX model export in vision-init.
-RUN uv pip install --system \
+# --no-deps keeps their own dependencies off the CPU index, which does not
+# carry every version the lock pins; the next install takes them from PyPI.
+# The onnx-export extra carries optimum and onnxscript for ONNX model export
+# in vision-init, so the lock pins them too.
+RUN uv pip install --system --no-deps \
         torch torchvision \
         --index-url https://download.pytorch.org/whl/cpu \
-    && uv pip install --system . onnxscript "optimum[onnxruntime,exporters]"
+    && uv pip install --system ".[onnx-export]"
 
 # ===== Stage 2: runtime — OpenCV + ffmpeg, no build tools =====
 FROM python:3.12-slim AS runtime

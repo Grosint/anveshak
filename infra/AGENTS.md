@@ -31,6 +31,15 @@ Repo-wide rules are in [../AGENTS.md](../AGENTS.md).
 - Build context paths resolve relative to the compose file location, not CWD
 - The SDK workspace must be inside the build context, so set context depth to reach the project root, for example `context: ../..` from `infra/`
 
+## Python image dependencies
+
+- Every Python service image installs the versions `uv.lock` pins, never a fresh resolution of the ranges in `pyproject.toml`
+- The builder stage exports the lock with `uv export --frozen --all-extras` and sets `UV_CONSTRAINT` and `PIP_CONSTRAINT` before its first install
+- A package the image needs goes in a `pyproject.toml`, as an optional extra if the host venv must not get it, never by name on an install line
+- The uv image is pinned to a version, never `latest`
+- `tests/unit/test_dockerfile_dependency_lock.py` enforces all four.
+  See: `.agents/skills/learned/references/docker-build-ignores-uv-lock.md`
+
 ## Overlay files
 
 - Core user-facing features go in base `compose.yml`, never in overlay files

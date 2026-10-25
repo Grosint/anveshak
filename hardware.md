@@ -637,8 +637,14 @@ is an invariant test rather than a note.
 Both services install torch from the PyTorch CPU index rather than from PyPI:
 
 ```dockerfile
-RUN uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+RUN uv pip install --system --no-deps torch --index-url https://download.pytorch.org/whl/cpu
 ```
+
+The version is the one `uv.lock` pins, because the build sets `UV_CONSTRAINT` from the lock before this line.
+`2.14.1+cpu` satisfies the locked `torch==2.14.1`.
+`--no-deps` leaves torch's own dependencies to the next install, which takes them from PyPI under the same constraints, since the CPU index does not carry every version the lock pins.
+To move torch, change the lock with `uv lock --upgrade-package torch`, not the Dockerfile.
+See `.agents/skills/learned/references/docker-build-ignores-uv-lock.md`.
 
 The default PyPI torch wheel declares the CUDA runtime as hard dependencies.
 That was once an x86_64-only problem, but current torch ships CUDA-enabled aarch64 wheels too, so an ARM CPU-only host pulls them as well.

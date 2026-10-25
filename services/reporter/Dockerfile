@@ -18,12 +18,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /usr/local/bin/uv
 ENV UV_SYSTEM_PYTHON=1 \
     UV_NO_CACHE=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-COPY pyproject.toml /workspace/pyproject.toml
+# Hold every install below to the versions uv.lock pins. Without this each
+# build resolves the open ranges in pyproject.toml against PyPI afresh, so the
+# image drifts from what the tests ran on, and one new release can break it.
+# UV_CONSTRAINT applies to every `uv pip install`, including any added later,
+# and PIP_CONSTRAINT to anything that still goes through pip.
+# See tests/unit/test_dockerfile_dependency_lock.py.
+COPY pyproject.toml uv.lock /workspace/
+RUN uv export --project /workspace --frozen --no-dev --all-packages --all-extras \
+        --no-emit-workspace --no-hashes --output-file /workspace/constraints.txt
+ENV UV_CONSTRAINT=/workspace/constraints.txt \
+    PIP_CONSTRAINT=/workspace/constraints.txt
 COPY sdk/ /workspace/sdk/
 RUN uv pip install --system /workspace/sdk/
 
