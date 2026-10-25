@@ -152,7 +152,7 @@ async def create_source(
         ok, err = await _probe_rss(req.url_or_handle)
         if not ok:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"RSS feed not reachable: {err}",
             )
         initial_health = "healthy"
@@ -169,12 +169,12 @@ async def create_source(
         parsed = urlparse(req.url_or_handle)
         if not parsed.netloc.endswith(".onion"):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Dark web sources must use .onion URLs",
             )
         if parsed.scheme not in ("http", "https"):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Dark web sources must use http:// or https:// scheme",
             )
         initial_health = "unverified"  # health checked by scraper via Tor
