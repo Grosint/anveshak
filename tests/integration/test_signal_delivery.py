@@ -264,9 +264,9 @@ async def test_ws_auth_rejects_analyst_without_org():
     ws.accept.assert_not_awaited()
     ws.close.assert_awaited_once()
     close_kwargs = ws.close.call_args
-    assert "4003" in str(
-        close_kwargs
-    ), f"Expected close(code=4003) for missing org_id, got {close_kwargs}"
+    assert "4003" in str(close_kwargs), (
+        f"Expected close(code=4003) for missing org_id, got {close_kwargs}"
+    )
 
 
 # ---------------------------------------------------------------------------

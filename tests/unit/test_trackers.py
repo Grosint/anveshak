@@ -72,9 +72,9 @@ class TestTrackerSQLConstants:
 
         sql = SQL_GET_TRACKER.lower()
         assert "trackers" in sql
-        assert (
-            "content_count" in sql or "tracker_content_items" in sql
-        ), "SQL_GET_TRACKER should compute content/pending counts"
+        assert "content_count" in sql or "tracker_content_items" in sql, (
+            "SQL_GET_TRACKER should compute content/pending counts"
+        )
 
     def test_sql_get_tracker_includes_topic_name(self):
         """SQL_GET_TRACKER must JOIN topics to get topic_name."""
@@ -486,18 +486,18 @@ class TestNotesImmutability:
         # There must be no SQL constant for updating notes
         attrs = [a for a in dir(trackers) if a.startswith("SQL_")]
         update_note = [a for a in attrs if "UPDATE" in a and "NOTE" in a]
-        assert (
-            len(update_note) == 0
-        ), f"Notes are immutable — no UPDATE SQL allowed, found: {update_note}"
+        assert len(update_note) == 0, (
+            f"Notes are immutable — no UPDATE SQL allowed, found: {update_note}"
+        )
 
     def test_no_delete_note_sql(self):
         from anveshak.api.db import trackers
 
         attrs = [a for a in dir(trackers) if a.startswith("SQL_")]
         delete_note = [a for a in attrs if "DELETE" in a and "NOTE" in a]
-        assert (
-            len(delete_note) == 0
-        ), f"Notes are immutable — no DELETE SQL allowed, found: {delete_note}"
+        assert len(delete_note) == 0, (
+            f"Notes are immutable — no DELETE SQL allowed, found: {delete_note}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -554,9 +554,9 @@ class TestTrackerMatching:
         from anveshak.analyst import scheduler
 
         source = inspect.getsource(scheduler.lifespan)
-        assert (
-            "tracker_matching_loop" in source
-        ), "tracker_matching_loop must be registered in lifespan task list"
+        assert "tracker_matching_loop" in source, (
+            "tracker_matching_loop must be registered in lifespan task list"
+        )
 
     @pytest.mark.asyncio
     async def test_tracker_matching_skips_when_no_trackers(self):

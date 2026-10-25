@@ -130,9 +130,9 @@ class TestSecurityContext:
             name = dep["metadata"]["name"]
             if name in ("postgres", "redis"):
                 continue
-            assert (
-                has_non_root
-            ), f"{filename}/{name}: must set runAsNonRoot: true in securityContext"
+            assert has_non_root, (
+                f"{filename}/{name}: must set runAsNonRoot: true in securityContext"
+            )
 
 
 # ===================================================================
@@ -274,9 +274,9 @@ class TestOllamaManifest:
             volumes = dep["spec"]["template"]["spec"].get("volumes", [])
             volume_names = [v.get("name", "") for v in volumes]
             # Must have a volume for model storage
-            assert any(
-                "model" in n.lower() or "ollama" in n.lower() for n in volume_names
-            ), "Ollama must have a volume for model storage"
+            assert any("model" in n.lower() or "ollama" in n.lower() for n in volume_names), (
+                "Ollama must have a volume for model storage"
+            )
 
 
 class TestPostgresSizing:
