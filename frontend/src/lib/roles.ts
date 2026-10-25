@@ -15,6 +15,20 @@ export function isPlatformAdmin(role: string | undefined): boolean {
   return role === SUPER_ADMIN
 }
 
+/**
+ * Why the signed-in user may not edit or delete a user, or null when they may.
+ * The API refuses the same two cases (issue #85): nobody changes their own
+ * account from the Users tab, and no super-admin account is changed or deleted.
+ */
+export function userLockReason(
+  target: { id: string; role: string },
+  signedInId: string | undefined,
+): string | null {
+  if (target.id === signedInId) return 'You cannot change or delete your own account'
+  if (isPlatformAdmin(target.role)) return 'A super-admin account cannot be changed or deleted'
+  return null
+}
+
 /** Where a role lands after sign-in, and where a page it may not open sends it. */
 export function homePath(role: string | undefined): string {
   return isPlatformAdmin(role) ? '/settings/organizations' : '/topics'

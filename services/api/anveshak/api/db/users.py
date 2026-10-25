@@ -27,6 +27,8 @@ SQL_LIST_USERS_BY_ORG = """
     ORDER BY created_at
 """
 
+SQL_GET_USER = "SELECT id, role, org_id FROM users WHERE id = $1"
+
 SQL_CREATE_USER = """
     INSERT INTO users (id, username, password_hash, role, org_id, created_at, updated_at, labels)
     VALUES ($1, $2, $3, $4, $5, $6, $7,
@@ -48,6 +50,12 @@ async def list_users(conn: DBConnection) -> list[dict[str, Any]]:
     """Return all users without password_hash."""
     rows = await conn.fetch(SQL_LIST_USERS)
     return [dict(r) for r in rows]
+
+
+async def get_user(conn: DBConnection, user_id: str) -> dict[str, Any] | None:
+    """Return a user's id, role and org_id, or None when no such user exists."""
+    row = await conn.fetchrow(SQL_GET_USER, user_id)
+    return dict(row) if row else None
 
 
 async def create_user(
@@ -97,6 +105,7 @@ async def update_user_role(
     conn: DBConnection,
     user_id: str,
     role: str,
-) -> None:
-    """Update a user's role."""
-    await conn.execute(SQL_UPDATE_ROLE, role, user_id)
+) -> bool:
+    """Update a user's role. Returns True if a user was updated."""
+    result = await conn.execute(SQL_UPDATE_ROLE, role, user_id)
+    return result.endswith(" 1")

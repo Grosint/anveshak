@@ -2635,7 +2635,8 @@ export interface paths {
         };
         /**
          * List Users
-         * @description List all users (admin/super-admin). Returns users without password hashes.
+         * @description List users without password hashes: every user for the super-admin,
+         *     the caller's own organisation for an organisation admin.
          */
         get: operations["list_users_api_v1_users_get"];
         put?: never;
