@@ -176,6 +176,17 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     mem_limit: 1g
+    # Docker's default 64MB /dev/shm is too small for the shared memory a
+    # parallel query or VACUUM allocates, which then fails with "could not
+    # resize shared memory segment". shared_buffers is sized for this
+    # container's 1g limit, a quarter of it, rather than left at the 128MB
+    # default, and effective_cache_size tells the planner what the container
+    # can actually cache rather than the 4GB default (#83).
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    command: >
+      postgres
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB}
     environment:
       POSTGRES_DB: anveshak
       POSTGRES_USER: anveshak

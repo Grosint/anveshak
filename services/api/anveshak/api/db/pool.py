@@ -47,6 +47,9 @@ async def create_pool() -> asyncpg.Pool:
         min_size=2,
         max_size=settings.postgres_pool_size,
         init=_init_connection,
+        # Issue #83: JIT compilation took 5s of a 15s overview query. API
+        # queries are short and index-backed, so compiling them never pays off.
+        server_settings={"jit": "off"},
     )
     log.info("database.pool_created", max_size=settings.postgres_pool_size)
     return _pool

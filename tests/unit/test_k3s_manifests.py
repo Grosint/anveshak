@@ -130,9 +130,9 @@ class TestSecurityContext:
             name = dep["metadata"]["name"]
             if name in ("postgres", "redis"):
                 continue
-            assert has_non_root, (
-                f"{filename}/{name}: must set runAsNonRoot: true in securityContext"
-            )
+            assert (
+                has_non_root
+            ), f"{filename}/{name}: must set runAsNonRoot: true in securityContext"
 
 
 # ===================================================================
@@ -274,6 +274,37 @@ class TestOllamaManifest:
             volumes = dep["spec"]["template"]["spec"].get("volumes", [])
             volume_names = [v.get("name", "") for v in volumes]
             # Must have a volume for model storage
-            assert any("model" in n.lower() or "ollama" in n.lower() for n in volume_names), (
-                "Ollama must have a volume for model storage"
-            )
+            assert any(
+                "model" in n.lower() or "ollama" in n.lower() for n in volume_names
+            ), "Ollama must have a volume for model storage"
+
+
+class TestPostgresSizing:
+    """k3s has no ${VAR} interpolation, so its postgres sizing is written out.
+    It must stay in step with compose.prod.yml, which sizes the same 2Gi
+    container (#83)."""
+
+    @staticmethod
+    def _settings(args: list[str]) -> dict[str, str]:
+        pairs = [a.split("=", 1) for a in args if "=" in a]
+        return {k: v for k, v in pairs}
+
+    def test_k3s_postgres_matches_prod_compose_sizing(self):
+        import re
+
+        deployment = _find_deployments(_load_yaml_docs(K3S_DIR / "postgres.yml"))[0]
+        k3s = self._settings(_get_container(deployment)["args"])
+
+        prod = Path("infra/compose.prod.yml").read_text()
+        for name in ("shared_buffers", "effective_cache_size"):
+            match = re.search(rf"-c {name}=\$\{{[A-Z_]+:-([^}}]+)\}}", prod)
+            assert match, f"compose.prod.yml no longer sets {name} from env"
+            assert k3s[name] == match.group(1), name
+
+    def test_k3s_postgres_has_room_in_dev_shm(self):
+        pod = _find_deployments(_load_yaml_docs(K3S_DIR / "postgres.yml"))[0]["spec"]["template"]
+        mounts = {m["name"]: m["mountPath"] for m in pod["spec"]["containers"][0]["volumeMounts"]}
+        volumes = {v["name"]: v for v in pod["spec"]["volumes"]}
+
+        shm = next(name for name, path in mounts.items() if path == "/dev/shm")
+        assert volumes[shm]["emptyDir"]["medium"] == "Memory"

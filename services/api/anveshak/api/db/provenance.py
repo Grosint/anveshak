@@ -133,20 +133,37 @@ SQL_INTELLIGENCE_IDENTIFIERS = f"""
     LIMIT $2
 """  # nosec B608
 
-SQL_INTELLIGENCE_LOCATIONS = """
+# Issue #83. Migration 014 indexes LOWER(entity_text) for these types, and
+# the planner uses that partial index only while this list stays inside its
+# predicate. tests/unit/test_intelligence_overview_indexes.py checks it does.
+LOCATION_ENTITY_TYPES = ("GPE", "LOC", "FAC")
+_LOCATION_TYPES_SQL = ", ".join(f"'{t}'" for t in LOCATION_ENTITY_TYPES)
+
+# Starts from the few hundred geocoded names and reads each one's mentions
+# from idx_entities_location_text, rather than joining every location mention
+# in the table. An item analysed more than once, before analyse_content
+# stopped racing itself, holds the same entity many times over, so the
+# mentions are reduced to distinct items before the topic check. A name the
+# backfill could not resolve is stored at 0,0 and is left out, as the
+# location map leaves it out.
+SQL_INTELLIGENCE_LOCATIONS = f"""
     SELECT gl.entity_text_normalized AS location_name,
            gl.latitude, gl.longitude,
-           COUNT(DISTINCT ee.content_item_id) AS content_count
+           COUNT(DISTINCT ci.id) AS content_count
     FROM geocoded_locations gl
-    JOIN extracted_entities ee
-        ON LOWER(ee.entity_text) = LOWER(gl.entity_text_normalized)
-        AND ee.entity_type IN ('GPE', 'LOC', 'FAC')
-    JOIN content_items ci ON ee.content_item_id = ci.id
+    CROSS JOIN LATERAL (
+        SELECT DISTINCT ee.content_item_id
+        FROM extracted_entities ee
+        WHERE LOWER(ee.entity_text) = LOWER(gl.entity_text_normalized)
+          AND ee.entity_type IN ({_LOCATION_TYPES_SQL})
+    ) mention
+    JOIN content_items ci ON ci.id = mention.content_item_id
     WHERE ci.topic_id = $1
+      AND gl.geocode_source != 'unresolved'
     GROUP BY gl.entity_text_normalized, gl.latitude, gl.longitude
-    ORDER BY content_count DESC
+    ORDER BY content_count DESC, gl.entity_text_normalized
     LIMIT $2
-"""
+"""  # nosec B608
 
 SQL_INTELLIGENCE_SOURCE_HEALTH = """
     SELECT s.id, s.name, s.platform, s.health_status,
