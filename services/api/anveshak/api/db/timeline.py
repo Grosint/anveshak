@@ -26,9 +26,12 @@ from ..settings import settings
 
 # stance and hostility are columns rather than labels JSONB precisely so this
 # query can group by day across the whole content table. See migration 006.
+# Truncated in UTC, not the session time zone: the frontend fills gaps and
+# labels the axis from UTC midnights, so a session in Asia/Kolkata would
+# otherwise label every bar a day early without failing (#84).
 SQL_TIMELINE_BUCKETS = """
     SELECT
-        DATE_TRUNC($4, ci.published_at)                          AS bucket,
+        DATE_TRUNC($4, ci.published_at, 'UTC')                   AS bucket,
         COUNT(*) FILTER (WHERE ci.stance = 'supporting')         AS supporting,
         COUNT(*) FILTER (WHERE ci.stance = 'opposing')           AS opposing,
         COUNT(*) FILTER (WHERE ci.stance = 'neutral')            AS neutral,

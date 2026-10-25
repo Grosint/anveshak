@@ -99,13 +99,14 @@ SQL_ACTOR_CONTENT = """
 # Activity over time uses publication time where the platform supplied one
 # and falls back to collection time, because an empty activity chart is less
 # useful than one that says which points are approximate. The API reports the
-# fallback count alongside, so the analyst can tell.
+# fallback count alongside, so the analyst can tell. Days are UTC days, as
+# the Sentiment Timeline's are, whatever the session time zone (#84).
 SQL_ACTOR_ACTIVITY = """
     SELECT
-        DATE_TRUNC('day', COALESCE(ci.published_at, ci.captured_at)) AS day,
-        COUNT(*)                                                     AS post_count,
-        COUNT(*) FILTER (WHERE ci.published_at IS NULL)              AS approximate_count,
-        SUM(COALESCE((ci.labels->'engagement'->>'likes')::int, 0))   AS total_likes
+        DATE_TRUNC('day', COALESCE(ci.published_at, ci.captured_at), 'UTC') AS day,
+        COUNT(*)                                                            AS post_count,
+        COUNT(*) FILTER (WHERE ci.published_at IS NULL)                     AS approximate_count,
+        SUM(COALESCE((ci.labels->'engagement'->>'likes')::int, 0))          AS total_likes
     FROM content_items ci
     JOIN sources s ON s.id = ci.source_id
     WHERE ci.topic_id = $1

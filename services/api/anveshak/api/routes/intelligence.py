@@ -376,9 +376,11 @@ SQL_UNRESOLVED_NAMES_V2 = """
     LIMIT 50
 """
 
+# Weeks are cast to a date, so the timestamp is moved to UTC before it is
+# truncated rather than truncated with a time zone argument (#84).
 SQL_LOCATION_TIMELINE = """
     SELECT gl.entity_text_normalized AS name,
-           date_trunc('week', ci.captured_at)::date AS week,
+           date_trunc('week', ci.captured_at AT TIME ZONE 'UTC')::date AS week,
            COUNT(DISTINCT ee.content_item_id) AS mention_count
     FROM extracted_entities ee
     JOIN content_items ci ON ee.content_item_id = ci.id
@@ -391,7 +393,7 @@ SQL_LOCATION_TIMELINE = """
       AND ee.confidence >= 0.8
       AND gl.geocode_source != 'unresolved'
       AND ci.captured_at >= NOW() - INTERVAL '30 days'
-    GROUP BY gl.entity_text_normalized, date_trunc('week', ci.captured_at)::date
+    GROUP BY gl.entity_text_normalized, week
     ORDER BY gl.entity_text_normalized, week
 """
 

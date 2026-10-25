@@ -102,7 +102,7 @@ SQL_SIGNALS = """
 # Topic either directly or through the join table, and a chart that read only
 # one of them would show a different arc from the workbench.
 SQL_TIMELINE_BUCKETS = """
-    SELECT DATE_TRUNC('day', ci.published_at) AS bucket, COUNT(*) AS items
+    SELECT DATE_TRUNC('day', ci.published_at, 'UTC') AS bucket, COUNT(*) AS items
     FROM content_items ci
     WHERE ci.org_id = $1
       AND (

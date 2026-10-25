@@ -83,7 +83,7 @@ SQL_ORPHANED_CONTENT = """
 """
 
 SQL_EXPIRED_CONTENT_ITEMS = """
-    SELECT ci.id, ci.topic_id, TO_CHAR(ci.captured_at, 'YYYY-MM') AS month
+    SELECT ci.id, ci.topic_id, TO_CHAR(ci.captured_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month
     FROM content_items ci
     WHERE ci.captured_at < NOW() - MAKE_INTERVAL(days => $1)
       AND ci.narrative_cluster_id IS NOT NULL
