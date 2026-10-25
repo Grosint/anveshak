@@ -221,12 +221,12 @@ async def test_independent_source_count_reflects_platforms(
 
     assert rows, "At least one cluster should exist"
     best = rows[0]
-    assert best["independent_source_count"] == 3, (
-        f"Expected 3 independent sources, got {best['independent_source_count']}"
-    )
-    assert best["item_count"] > best["independent_source_count"], (
-        "item_count should exceed platform count (9 items vs 3 platforms)"
-    )
+    assert (
+        best["independent_source_count"] == 3
+    ), f"Expected 3 independent sources, got {best['independent_source_count']}"
+    assert (
+        best["item_count"] > best["independent_source_count"]
+    ), "item_count should exceed platform count (9 items vs 3 platforms)"
 
 
 @pytest.mark.integration
@@ -308,9 +308,9 @@ async def test_no_duplicate_signal_within_24h(db_pool, topic_threshold_2, source
         )
 
     # Signals created on second pass should all be deduplicated
-    assert signal_count == len(broadcast_1), (
-        f"Duplicate signals created: {signal_count} in DB vs {len(broadcast_1)} on first pass"
-    )
+    assert signal_count == len(
+        broadcast_1
+    ), f"Duplicate signals created: {signal_count} in DB vs {len(broadcast_1)} on first pass"
 
 
 @pytest.mark.integration
@@ -353,9 +353,11 @@ async def test_signal_delivery_loop_pushes_within_10s(
 
     # Run signal_delivery_loop in background; capture broadcast calls
     delivered: list[dict] = []
+    delivered_orgs: list[str] = []
 
-    async def capture_broadcast(payload: dict) -> None:
+    async def capture_broadcast(payload: dict, org_id: str) -> None:
         delivered.append(payload)
+        delivered_orgs.append(org_id)
 
     loop_task = asyncio.create_task(signal_delivery_loop(db_pool, capture_broadcast))
 
@@ -379,6 +381,11 @@ async def test_signal_delivery_loop_pushes_within_10s(
     assert delivered[0]["type"] == "signal"
     assert "signal_id" in delivered[0]
     assert "severity" in delivered[0]
+    async with db_pool.acquire() as conn:
+        topic_org = await conn.fetchval(
+            "SELECT org_id FROM topics WHERE id = $1", topic_threshold_2
+        )
+    assert delivered_orgs[0] == topic_org, "Signal must go to its own topic's org only"
 
 
 async def _wait_for_delivery(delivered: list, poll_interval: float = 0.1) -> None:
@@ -442,9 +449,9 @@ async def test_production_load_100_articles_5_narratives(
 
     assert len(rows) == 5
     for row in rows:
-        assert row["independent_source_count"] == 4, (
-            f"Expected ISC=4, got {row['independent_source_count']}"
-        )
+        assert (
+            row["independent_source_count"] == 4
+        ), f"Expected ISC=4, got {row['independent_source_count']}"
         assert row["item_count"] == 20, f"Expected 20 items per cluster, got {row['item_count']}"
 
 

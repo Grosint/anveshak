@@ -56,9 +56,14 @@ class MockWebSocket {
 
 // ── Mock AuthContext ────────────────────────────────────────────────────
 
-const mockAuth = {
+const mockAuth: {
+  token: string
+  isAuthenticated: boolean
+  user: { role?: string } | null
+} = {
   token: 'test-jwt-token',
   isAuthenticated: true,
+  user: { role: 'analyst' },
 }
 
 vi.mock('../../contexts/auth', () => ({
@@ -122,6 +127,7 @@ beforeEach(() => {
   // Reset auth mock
   mockAuth.token = 'test-jwt-token'
   mockAuth.isAuthenticated = true
+  mockAuth.user = { role: 'analyst' }
 })
 
 afterEach(() => {
@@ -154,6 +160,16 @@ describe('WSProvider — connection', () => {
     renderWS()
     const ws = latestWS()
     expect(ws.url).toMatch(/^ws:\/\//)
+  })
+
+  // Signals belong to an organisation and the super-admin belongs to none, so
+  // the API refuses its socket (4003). Connecting would only retry forever.
+  // Issue #82.
+  it('does not connect for the super-admin', () => {
+    renderWS({ user: { role: 'super-admin' } })
+    expect(MockWebSocket.instances).toHaveLength(0)
+    act(() => { vi.advanceTimersByTime(30_000) })
+    expect(MockWebSocket.instances).toHaveLength(0)
   })
 
   it('does not connect when not authenticated', () => {

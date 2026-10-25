@@ -264,6 +264,57 @@ async def test_ws_auth_rejects_analyst_without_org():
     ws.accept.assert_not_awaited()
     ws.close.assert_awaited_once()
     close_kwargs = ws.close.call_args
-    assert "4003" in str(close_kwargs), (
-        f"Expected close(code=4003) for missing org_id, got {close_kwargs}"
-    )
+    assert "4003" in str(
+        close_kwargs
+    ), f"Expected close(code=4003) for missing org_id, got {close_kwargs}"
+
+
+# ---------------------------------------------------------------------------
+# D5: A signal reaches only the sessions of its topic's organisation
+# ---------------------------------------------------------------------------
+
+OTHER_ORG_ID = "org-integration-test-other"
+
+
+@pytest.fixture
+async def other_org(db_pool):
+    """A second organisation, removed again after the test."""
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO organizations (id, name, slug, created_at, updated_at, labels)
+            VALUES ($1, 'Integration Test Other Org', 'integration-test-other', NOW(), NOW(), $2)
+            ON CONFLICT (id) DO NOTHING
+            """,
+            OTHER_ORG_ID,
+            LABELS_JSON,
+        )
+    yield OTHER_ORG_ID
+    async with db_pool.acquire() as conn:
+        await conn.execute("DELETE FROM organizations WHERE id = $1", OTHER_ORG_ID)
+
+
+async def test_delivery_reaches_only_the_topics_org(db_pool, make_topic, ensure_org, other_org):
+    """An undelivered signal goes to its own org's session and never to another org's."""
+    from services.api.anveshak.api.routes.signals import _Session, _sessions, broadcast_signal
+    from services.api.anveshak.api.signal_delivery import SQL_UNDELIVERED_SIGNALS, _deliver_one
+
+    topic_id = await make_topic(org_id=ensure_org)
+    own_ws, other_ws = AsyncMock(), AsyncMock()
+    now = datetime.now(UTC)
+    _sessions.clear()
+    _sessions["own"] = _Session(websocket=own_ws, connected_at=now, org_id=ensure_org)
+    _sessions["other"] = _Session(websocket=other_ws, connected_at=now, org_id=other_org)
+    try:
+        async with db_pool.acquire() as conn:
+            sig_id = await _insert_signal(conn, topic_id, description="own org only")
+            rows = [r for r in await conn.fetch(SQL_UNDELIVERED_SIGNALS) if r["id"] == sig_id]
+            assert len(rows) == 1
+            assert rows[0]["org_id"] == ensure_org
+            await _deliver_one(conn, rows[0], broadcast_signal)
+    finally:
+        _sessions.clear()
+
+    own_ws.send_json.assert_awaited_once()
+    assert own_ws.send_json.await_args.args[0]["signal_id"] == sig_id
+    other_ws.send_json.assert_not_awaited()

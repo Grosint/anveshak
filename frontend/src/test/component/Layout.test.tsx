@@ -136,6 +136,11 @@ describe('Layout sidebar navigation', () => {
     expect(screen.getByRole('heading', { name: 'Search Identifiers' })).toBeInTheDocument()
   })
 
+  it('shows the signal connection indicator', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.getByLabelText('WebSocket connected')).toBeInTheDocument()
+  })
+
   it('shows no platform administration note', () => {
     renderWithProviders(<Layout />)
     expect(screen.queryByText(/platform administration/i)).not.toBeInTheDocument()
@@ -206,6 +211,11 @@ describe('Layout for the super-admin', () => {
   it('says why the intelligence pages are missing', () => {
     renderWithProviders(<Layout />)
     expect(screen.getByText(/topics, signals and cases belong to an organisation/i)).toBeInTheDocument()
+  })
+
+  it('shows no signal connection indicator, since it receives no signals', () => {
+    renderWithProviders(<Layout />)
+    expect(screen.queryByLabelText(/websocket/i)).not.toBeInTheDocument()
   })
 
   it('names the role in the footer', () => {

@@ -1,7 +1,8 @@
 """Unit tests for WebSocket org boundary check — HIGH-8.
 
-A non-super-admin JWT missing org_id should be rejected with code 4003.
-Super-admin (role=super-admin) can connect without org_id to see all signals.
+A JWT missing org_id is rejected with code 4003, whatever its role.
+The super-admin belongs to no organisation and reads no organisation's data
+(issue #82), so it is refused too rather than shown every org's signals.
 """
 
 from __future__ import annotations
@@ -38,26 +39,18 @@ class TestWebSocketOrgBoundary:
         assert close_code == 4003
 
     @pytest.mark.asyncio
-    async def test_super_admin_without_org_id_accepted(self):
-        """Super-admin can connect without org_id — sees all signals."""
+    async def test_super_admin_without_org_id_rejected(self):
+        """Super-admin has no org, so it gets close 4003 and never sees a signal."""
         from anveshak.api.routes.signals import signal_websocket
 
         ws = _make_ws()
-        payload = {"sub": "admin-1", "role": "super-admin"}  # no org_id, but super-admin
+        payload = {"sub": "admin-1", "role": "super-admin"}  # no org_id
 
-        with (
-            patch("anveshak.api.auth.jwt.verify_token", return_value=payload) as _,
-            patch("anveshak.api.db.pool.get_pool", return_value=None),
-        ):
-            # Will accept and enter ping loop — mock sleep to break it
-            ws.send_json = AsyncMock(side_effect=Exception("break loop"))
-            try:
-                await signal_websocket(ws, "session-1", token="fake.jwt")
-            except Exception:
-                pass
+        with patch("anveshak.api.auth.jwt.verify_token", return_value=payload):
+            await signal_websocket(ws, "session-1", token="fake.jwt")
 
-        ws.accept.assert_called_once()
-        ws.close.assert_not_called()
+        ws.accept.assert_not_called()
+        ws.close.assert_called_once_with(code=4003)
 
     @pytest.mark.asyncio
     async def test_analyst_with_org_id_accepted(self):

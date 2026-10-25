@@ -117,6 +117,8 @@ SQL_LIST_SIGNALS_BY_ORG = """
     LIMIT $3 OFFSET $4
 """
 
+SQL_GET_SIGNAL_TOPIC = "SELECT topic_id FROM signals WHERE id = $1"
+
 SQL_GET_SIGNAL_BY_ID = """
     SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
            s.status, s.created_at,
@@ -267,7 +269,7 @@ SQL_MISSED_SIGNALS = """
     JOIN topics t ON t.id = s.topic_id
     WHERE s.created_at > $1
       AND s.status = 'new'
-      AND (t.org_id = $2 OR t.org_id IS NULL)
+      AND t.org_id = $2
     ORDER BY s.created_at ASC
     LIMIT 100
 """
@@ -386,6 +388,12 @@ async def _batch_enrich(conn: DBConnection, signals: list[dict[str, Any]]) -> li
             s["last_seen"] = tl.get("last_seen")
 
     return signals
+
+
+async def get_signal_topic_id(conn: DBConnection, signal_id: str) -> str | None:
+    """The topic a signal belongs to, which decides who may see it. None if no signal."""
+    row = await conn.fetchrow(SQL_GET_SIGNAL_TOPIC, signal_id)
+    return row["topic_id"] if row else None
 
 
 async def get_signal(
@@ -640,7 +648,9 @@ async def daily_signal_counts(
 async def get_missed_signals(
     conn: DBConnection,
     since: Any,
-    org_id: str | None = None,
+    *,
+    org_id: str,
 ) -> list[dict[str, Any]]:
+    """Signals since `since` for one organisation's reconnecting session."""
     rows = await conn.fetch(SQL_MISSED_SIGNALS, since, org_id)
     return [dict(r) for r in rows]

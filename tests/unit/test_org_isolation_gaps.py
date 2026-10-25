@@ -24,15 +24,19 @@ class TestSignalConnectionsOrgCheck:
     """get_signal_connections must verify the signal's topic belongs to user's org."""
 
     def test_route_fetches_signal_topic_before_graph(self):
-        """Route code must fetch signal's topic_id and call verify_topic_access."""
+        """Route code must check the signal's topic before returning graph data.
+
+        tests/unit/test_signal_rest_org_scope.py tests the behaviour of the
+        shared check for this and every other single-signal route.
+        """
         import inspect
 
         from anveshak.api.routes.signals import get_signal_connections
 
         source = inspect.getsource(get_signal_connections)
-        assert "verify_topic_access" in source or "topic_id" in source, (
-            "get_signal_connections must check org via topic before returning graph data"
-        )
+        assert (
+            "_verify_signal_access" in source
+        ), "get_signal_connections must check org via topic before returning graph data"
 
 
 # ---------------------------------------------------------------------------
@@ -48,12 +52,12 @@ class TestMissedSignalsOrgFilter:
         from anveshak.api.db.signals import SQL_MISSED_SIGNALS
 
         sql = SQL_MISSED_SIGNALS.lower()
-        assert "org_id" in sql, (
-            "SQL_MISSED_SIGNALS must filter by org_id to prevent cross-org replay"
-        )
-        assert "topics" in sql or "join" in sql, (
-            "SQL_MISSED_SIGNALS must JOIN topics to access org_id"
-        )
+        assert (
+            "org_id" in sql
+        ), "SQL_MISSED_SIGNALS must filter by org_id to prevent cross-org replay"
+        assert (
+            "topics" in sql or "join" in sql
+        ), "SQL_MISSED_SIGNALS must JOIN topics to access org_id"
 
     def test_get_missed_signals_accepts_org_id(self):
         """Function signature must accept org_id parameter."""
@@ -79,9 +83,9 @@ class TestCrossTopicSignalOrgFilter:
         from anveshak.api.db.signals import SQL_SIGNAL_CROSS_TOPIC
 
         sql = SQL_SIGNAL_CROSS_TOPIC.lower()
-        assert "org_id" in sql, (
-            "SQL_SIGNAL_CROSS_TOPIC must filter by org_id to prevent cross-org topic leak"
-        )
+        assert (
+            "org_id" in sql
+        ), "SQL_SIGNAL_CROSS_TOPIC must filter by org_id to prevent cross-org topic leak"
 
 
 # ---------------------------------------------------------------------------
@@ -113,9 +117,9 @@ class TestTemplatesListOrgFilter:
         from anveshak.api.db.templates import SQL_LIST_TEMPLATES
 
         sql = SQL_LIST_TEMPLATES.lower()
-        assert "org_id" in sql, (
-            "SQL_LIST_TEMPLATES must filter by org_id (builtins=NULL visible to all)"
-        )
+        assert (
+            "org_id" in sql
+        ), "SQL_LIST_TEMPLATES must filter by org_id (builtins=NULL visible to all)"
 
     def test_list_templates_accepts_org_id(self):
         """Function must accept org_id to filter custom templates."""

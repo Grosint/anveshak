@@ -28,7 +28,12 @@ class TestListSignalsTopicFilter:
         db = AsyncMock()
         user = _fake_user()
 
-        with patch("anveshak.api.routes.signals.signals_db") as mock_db:
+        with (
+            patch("anveshak.api.routes.signals.signals_db") as mock_db,
+            patch(
+                "anveshak.api.routes.signals.topics_db.verify_topic_access", AsyncMock()
+            ) as verify,
+        ):
             mock_db.list_signals_by_org = AsyncMock(return_value=([], 0))
             mock_db.list_signals = AsyncMock(return_value=([], 0))
 
@@ -47,6 +52,8 @@ class TestListSignalsTopicFilter:
             mock_db.list_signals_by_org.assert_not_awaited()
             # Must call topic-scoped query
             mock_db.list_signals.assert_awaited_once_with(db, "new", 50, 0, topic_id="topic-123")
+            # The topic must belong to the caller's org
+            verify.assert_awaited_once_with(db, "topic-123", user)
 
     @pytest.mark.asyncio
     async def test_org_user_without_topic_id_calls_org_scoped_query(self):

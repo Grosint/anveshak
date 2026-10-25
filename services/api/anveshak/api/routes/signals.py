@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Optional
 
@@ -33,20 +34,34 @@ router = APIRouter(prefix="/api/v1/signals", tags=["signals"])
 # WebSocket connection registry
 # ---------------------------------------------------------------------------
 
-# Map of analyst_session_id → (WebSocket, connected_at datetime)
-_sessions: dict[str, tuple[WebSocket, datetime]] = {}
+
+@dataclass(frozen=True)
+class _Session:
+    """A connected analyst session and the organisation its token belongs to."""
+
+    websocket: WebSocket
+    connected_at: datetime
+    org_id: str
 
 
-async def broadcast_signal(signal: dict) -> None:
-    """Push a new signal to all connected analyst sessions (criteria 2.18).
+# Map of analyst_session_id to its session
+_sessions: dict[str, _Session] = {}
 
+
+async def broadcast_signal(signal: dict, org_id: str) -> None:
+    """Push a new signal to the connected sessions of its organisation (criteria 2.18).
+
+    org_id is the organisation of the signal's topic. A session of any other
+    organisation never sees the signal, so its description cannot leak.
     Dead connections are cleaned up. Schema per criteria 2.19:
     {"type": "signal", "signal_id": ..., "topic_id": ..., "severity": ...}
     """
     dead: list[str] = []
-    for session_id, (ws, _) in list(_sessions.items()):
+    for session_id, session in list(_sessions.items()):
+        if session.org_id != org_id:
+            continue
         try:
-            await ws.send_json(signal)
+            await session.websocket.send_json(signal)
         except Exception:
             dead.append(session_id)
 
@@ -88,20 +103,25 @@ async def signal_websocket(
         await websocket.close(code=4001)
         return
 
-    # Enforce org boundary: super-admin sees all, others MUST have org_id
-    user_role = user_payload.get("role", "")
-    if user_role == "super-admin":
-        ws_org_id = None  # intentional: super-admin sees all orgs' signals
-    else:
-        ws_org_id = user_payload.get("org_id")
-        if not ws_org_id:
-            await websocket.close(code=4003)
-            return
+    # Signals belong to an organisation, so a caller with none gets none. That
+    # includes the super-admin, which reads no organisation's data (issue #82).
+    ws_org_id = user_payload.get("org_id")
+    if not ws_org_id:
+        log.info(
+            "signals.ws_refused",
+            session_id=analyst_session_id,
+            role=user_payload.get("role", ""),
+            reason="no organisation in token",
+        )
+        await websocket.close(code=4003)
+        return
 
     await websocket.accept()
 
     connected_at = datetime.now(UTC)
-    _sessions[analyst_session_id] = (websocket, connected_at)
+    _sessions[analyst_session_id] = _Session(
+        websocket=websocket, connected_at=connected_at, org_id=ws_org_id
+    )
     log.info("signals.ws_connected", session_id=analyst_session_id)
 
     # Replay missed signals if client provides a reconnect timestamp (criteria 2.20)
@@ -171,6 +191,7 @@ async def list_signals(
         )
         return paginate_rows(items, len(items), 0, len(items) or limit)
     if topic_id:
+        await topics_db.verify_topic_access(db, topic_id, user)
         items, total = await signals_db.list_signals(db, status, limit, offset, topic_id=topic_id)
         return paginate_rows(items, total, offset, limit)
     if is_super_admin(user):
@@ -196,6 +217,21 @@ async def daily_signal_counts(
     return await signals_db.daily_signal_counts(db, status, since, until, org_id=org_id)
 
 
+async def _verify_signal_access(db: DBConnection, signal_id: str, user: dict) -> None:
+    """404 unless the signal exists and its topic belongs to the caller's org.
+
+    A foreign signal answers the same 404 as a missing one, so its existence
+    does not leak either.
+    """
+    topic_id = await signals_db.get_signal_topic_id(db, signal_id)
+    if topic_id is None:
+        raise HTTPException(status_code=404, detail="Signal not found")
+    try:
+        await topics_db.verify_topic_access(db, topic_id, user)
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail="Signal not found") from exc
+
+
 @router.get("/{signal_id}")
 async def get_signal(
     signal_id: str,
@@ -203,6 +239,7 @@ async def get_signal(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Fetch a single signal by ID."""
+    await _verify_signal_access(db, signal_id, user)
     signal = await signals_db.get_signal(db, signal_id)
     if not signal:
         raise HTTPException(status_code=404, detail="Signal not found")
@@ -216,15 +253,7 @@ async def get_signal_connections(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Return graph data (nodes + edges) for a signal's connections."""
-    # Verify org access via signal's topic_id before returning graph data
-    signal_row = await db.fetchrow(
-        "SELECT topic_id FROM signals WHERE id = $1",
-        signal_id,
-    )
-    if not signal_row:
-        raise HTTPException(status_code=404, detail="Signal not found")
-    if signal_row["topic_id"]:
-        await topics_db.verify_topic_access(db, signal_row["topic_id"], user)
+    await _verify_signal_access(db, signal_id, user)
     return await signals_db.get_signal_connections(db, signal_id)
 
 
@@ -236,6 +265,7 @@ async def acknowledge_signal(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     """Transition signal: new → acknowledged (criteria 2.15)."""
+    await _verify_signal_access(db, signal_id, user)
     row = await signals_db.acknowledge_signal(db, signal_id, datetime.now(UTC))
     if not row:
         raise HTTPException(status_code=404, detail="Signal not found or not in 'new' state")
@@ -258,6 +288,7 @@ async def dismiss_signal(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     """Transition signal: new|acknowledged → dismissed (criteria 2.16)."""
+    await _verify_signal_access(db, signal_id, user)
     row = await signals_db.dismiss_signal(db, signal_id, datetime.now(UTC))
     if not row:
         raise HTTPException(

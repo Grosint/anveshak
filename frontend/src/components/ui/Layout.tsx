@@ -88,13 +88,15 @@ export default function Layout() {
         <div className="px-4 py-4 border-b border-anveshak-border">
           <div className="flex items-center gap-2">
             <span className="text-anveshak-accent font-bold text-lg tracking-tight">Anveshak</span>
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                wsStatus === 'connected' ? 'bg-cred-high pulse-ring' : 'bg-text-muted'
-              }`}
-              title={`WebSocket: ${wsStatus}`}
-              aria-label={`WebSocket ${wsStatus}`}
-            />
+            {!platformAdmin && (
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  wsStatus === 'connected' ? 'bg-cred-high pulse-ring' : 'bg-text-muted'
+                }`}
+                title={`WebSocket: ${wsStatus}`}
+                aria-label={`WebSocket ${wsStatus}`}
+              />
+            )}
           </div>
           <p className="text-xs text-text-muted mt-0.5">OSINT Platform</p>
         </div>

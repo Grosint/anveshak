@@ -14,6 +14,7 @@ import {
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAuth } from './auth'
+import { isPlatformAdmin } from '../lib/roles'
 import {
   WSContext,
   type MessageHandler,
@@ -40,7 +41,10 @@ function buildWsUrl(token: string, since?: string): string {
 }
 
 export function WSProvider({ children }: { children: ReactNode }) {
-  const { token, isAuthenticated } = useAuth()
+  const { token, isAuthenticated, user } = useAuth()
+  // Signals belong to an organisation and the super-admin belongs to none, so
+  // the API refuses its socket with 4003. Issue #82.
+  const receivesSignals = isAuthenticated && !isPlatformAdmin(user?.role)
   const queryClient = useQueryClient()
   const wsRef = useRef<WebSocket | null>(null)
   const handlersRef = useRef<Set<MessageHandler>>(new Set())
@@ -101,7 +105,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
   }, [connect])
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    if (!receivesSignals) return
     unmounted.current = false
     connect()
     return () => {
@@ -110,7 +114,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
       wsRef.current?.close()
       statusRef.current = 'disconnected'
     }
-  }, [isAuthenticated, connect])
+  }, [receivesSignals, connect])
 
   const subscribe = useCallback((handler: MessageHandler) => {
     handlersRef.current.add(handler)

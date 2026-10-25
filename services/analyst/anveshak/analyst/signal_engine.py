@@ -57,15 +57,6 @@ SQL_BREACHING_CLUSTERS = """
       AND nc.archived_at IS NULL
 """
 
-SQL_MISSED_SIGNALS = """
-    SELECT id, topic_id, cluster_id, signal_type, description, status,
-           created_at
-    FROM signals
-    WHERE created_at > $1
-      AND status = 'new'
-    ORDER BY created_at ASC
-"""
-
 _SIGNAL_TYPE_MULTI_SOURCE = "multi_source_convergence"
 _SIGNAL_TYPE_CROSS_TOPIC = "cross_topic_convergence"
 # Named for what it measures. The old name described a proxy.
@@ -437,17 +428,3 @@ async def signal_engine_loop(pool: asyncpg.Pool, broadcast: BroadcastFn) -> None
             log.error("signal_engine.cycle_error", error=str(exc))
 
         await asyncio.sleep(settings.signal_check_interval_s)
-
-
-# ---------------------------------------------------------------------------
-# Missed-signal replay (criteria 2.20)
-# ---------------------------------------------------------------------------
-
-
-async def fetch_missed_signals(
-    conn: DBConnection,
-    since: datetime,
-) -> list[dict]:
-    """Return signals created after `since` for replay on WebSocket reconnect."""
-    rows = await conn.fetch(SQL_MISSED_SIGNALS, since)
-    return [dict(r) for r in rows]
