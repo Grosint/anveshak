@@ -123,7 +123,7 @@ async def test_list_by_foreign_topic_gets_404() -> None:
         patch(f"{ROUTES}.signals_db") as signals_db,
         patch(f"{ROUTES}.topics_db.verify_topic_access", AsyncMock(side_effect=_not_found)),
     ):
-        signals_db.list_signals = AsyncMock(return_value=([], 0))
+        signals_db.list_signals_by_topic = AsyncMock(return_value=([], 0))
 
         with pytest.raises(HTTPException) as exc:
             await list_signals(
@@ -138,4 +138,4 @@ async def test_list_by_foreign_topic_gets_404() -> None:
             )
 
     assert exc.value.status_code == 404
-    signals_db.list_signals.assert_not_awaited()
+    signals_db.list_signals_by_topic.assert_not_awaited()

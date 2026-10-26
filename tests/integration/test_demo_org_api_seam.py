@@ -221,21 +221,33 @@ class TestOrganisationIsolationAtTheSeam:
 
 
 # ---------------------------------------------------------------------------
-# 3. The super-admin is platform-wide
+# 3. The super-admin administers the platform and reads no organisation's data
 # ---------------------------------------------------------------------------
 
 
 class TestSeededSuperAdmin:
-    async def test_super_admin_sees_both_organisations_topics(
+    @pytest.mark.parametrize("path", ["/api/v1/topics", "/api/v1/sources"])
+    async def test_super_admin_reads_no_organisations_data(
+        self, client: httpx.AsyncClient, seeded: dict[str, str], path: str
+    ) -> None:
+        # Issue #86: these listed every organisation's rows for the super-admin.
+        login = await _login(
+            client, SEED_ENV["ANVESHAK_DEMO_SUPERADMIN_USERNAME"], SUPERADMIN_PASSWORD
+        )
+        assert login.status_code == 200, login.text
+        response = await client.get(path, headers=_auth(login.json()["access_token"]))
+        assert response.status_code == 403, response.text
+
+    async def test_super_admin_reads_no_organisations_topic(
         self, client: httpx.AsyncClient, seeded: dict[str, str]
     ) -> None:
         login = await _login(
             client, SEED_ENV["ANVESHAK_DEMO_SUPERADMIN_USERNAME"], SUPERADMIN_PASSWORD
         )
-        assert login.status_code == 200, login.text
-        topics = await client.get("/api/v1/topics", headers=_auth(login.json()["access_token"]))
-        ids = {t["id"] for t in topics.json()}
-        assert {seeded["own_topic"], seeded["other_topic"]} <= ids
+        token = login.json()["access_token"]
+        for topic_id in (seeded["own_topic"], seeded["other_topic"]):
+            response = await client.get(f"/api/v1/topics/{topic_id}", headers=_auth(token))
+            assert response.status_code in (403, 404), response.text
 
     async def test_super_admin_may_create_an_organisation(
         self,

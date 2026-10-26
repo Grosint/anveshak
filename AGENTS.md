@@ -373,6 +373,15 @@ The API sets `SET LOCAL app.current_org` per request, which is transaction-scope
 Background services use the `anveshak_worker` role with `BYPASSRLS`.
 See: `.agents/skills/learned/references/dual-layer-rls-safety-net.md`
 
+### The super-admin reads no organisation's data
+
+The super-admin administers the platform: organisations and user accounts.
+It carries no `org_id`, and a caller with no `org_id` is refused, never treated as "every organisation".
+No access check returns early for it, and no repository function has an unscoped variant for it to call.
+An organisation-scoped route never lists `super-admin` in its `require_role()`.
+`tests/contracts/test_super_admin_route_admission.py` walks every route and fails on one that admits the super-admin, unless the route is declared platform administration in `PLATFORM_ROUTES` with a reason.
+See issues #82 and #86.
+
 ### Source visibility, global sources with org-scoped access
 
 Sources are global entities, since an RSS feed is the same feed for everyone.

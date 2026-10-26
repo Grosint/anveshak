@@ -16,7 +16,7 @@ from typing import Any
 
 import structlog
 from anveshak.db import DBConnection
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from ..auth.rbac import require_role
 from ..db import actors as actors_db
@@ -45,16 +45,7 @@ async def get_actor(
     well, because a handle is addressable by name rather than by an opaque
     identifier.
     """
-    await topics_db.verify_topic_access(db, topic_id, user)
-
-    # Scope on the topic's own organisation. verify_topic_access has already
-    # established the caller may see this topic, and a super-admin carries no
-    # org_id of their own, so reading it from the topic keeps the second
-    # isolation layer intact for both cases.
-    org_row = await db.fetchrow(topics_db.SQL_GET_TOPIC_ORG, topic_id)
-    if org_row is None:
-        raise HTTPException(status_code=404, detail="Topic not found")
-    org_id: str = org_row["org_id"]
+    org_id = await topics_db.verify_topic_access(db, topic_id, user)
 
     summary = await actors_db.get_actor_summary(db, topic_id, handle, org_id=org_id)
     content = await actors_db.list_actor_content(

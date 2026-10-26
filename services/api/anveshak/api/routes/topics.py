@@ -12,7 +12,7 @@ from arq.connections import RedisSettings
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from ..auth.rbac import get_user_org, is_super_admin, require_org_context, require_role
+from ..auth.rbac import get_user_org, require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import sources as sources_db
 from ..db import topics as topics_db
@@ -109,12 +109,9 @@ async def create_topic(
 @router.get("")
 async def list_topics(
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("viewer", "analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
-    if is_super_admin(user):
-        return await topics_db.list_topics(db)
-    # Super-admin took the branch above, so require an org here rather than
-    # passing None and returning an empty list.
+    # A token with no org is broken: 400 beats silently listing nothing.
     return await topics_db.list_topics_by_org(db, require_org_context(user))
 
 

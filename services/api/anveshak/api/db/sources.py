@@ -35,14 +35,6 @@ _TOPIC_LINKS_JOIN = """
     ) tc ON tc.source_id = s.id
 """
 
-_ALL_REPORT_WARNINGS_JOIN = """
-    LEFT JOIN (
-        SELECT source_id, COUNT(*) AS report_warning_count
-        FROM report_source_warnings
-        GROUP BY source_id
-    ) wc ON wc.source_id = s.id
-"""
-
 # Sources are global, so a source's warnings span every org that reports on
 # it. Count only warnings on reports of the org bound to $1.
 _ORG_REPORT_WARNINGS_JOIN = """
@@ -55,16 +47,6 @@ _ORG_REPORT_WARNINGS_JOIN = """
         GROUP BY w.source_id
     ) wc ON wc.source_id = s.id
 """
-
-SQL_LIST_SOURCES = f"""
-    SELECT {_SOURCE_LIST_COLUMNS},
-           COUNT(*) OVER() AS total
-    FROM sources s
-    {_TOPIC_LINKS_JOIN}
-    {_ALL_REPORT_WARNINGS_JOIN}
-    ORDER BY s.credibility_score DESC
-    LIMIT $1 OFFSET $2
-"""  # nosec B608
 
 SQL_LIST_SOURCES_BY_ORG = f"""
     SELECT {_SOURCE_LIST_COLUMNS},
@@ -102,15 +84,6 @@ SQL_GET_AUDIT_LOG = """
     WHERE source_id = $1
     ORDER BY created_at DESC
 """
-
-SQL_LIST_SOURCES_BELOW = f"""
-    SELECT {_SOURCE_LIST_COLUMNS}
-    FROM sources s
-    {_TOPIC_LINKS_JOIN}
-    {_ALL_REPORT_WARNINGS_JOIN}
-    WHERE s.credibility_score < $1
-    ORDER BY s.credibility_score ASC
-"""  # nosec B608
 
 SQL_LIST_SOURCES_BELOW_BY_ORG = f"""
     SELECT {_SOURCE_LIST_COLUMNS}
@@ -265,17 +238,6 @@ async def log_creation_baseline(
     )
 
 
-async def list_sources(
-    conn: DBConnection,
-    limit: int = 50,
-    offset: int = 0,
-) -> tuple[list[dict[str, Any]], int]:
-    rows = await conn.fetch(SQL_LIST_SOURCES, limit, offset)
-    total = rows[0]["total"] if rows else 0
-    items = [{k: v for k, v in dict(r).items() if k != "total"} for r in rows]
-    return items, total
-
-
 async def list_sources_by_org(
     conn: DBConnection,
     org_id: str,
@@ -293,18 +255,24 @@ async def verify_source_access(
     conn: DBConnection,
     source_id: str,
     user: dict,
-) -> None:
-    """Raise 404 if source is not visible to user's org (unless super-admin)."""
-    from ..auth.rbac import get_user_org, is_super_admin
+) -> str:
+    """Raise 404 unless the source is visible to the caller's organisation.
 
-    if is_super_admin(user):
-        return
+    A caller with no organisation, the super-admin included, is refused
+    before the read: it reads no organisation's data (issue #86). Returns
+    the caller's organisation, to which the source is visible.
+    """
+    from fastapi import HTTPException
+
+    from ..auth.rbac import get_user_org
+
     org_id = get_user_org(user)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="Source not found")
     exists = await conn.fetchval(SQL_CHECK_SOURCE_VISIBILITY, org_id, source_id)
     if not exists:
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=404, detail="Source not found")
+    return org_id
 
 
 async def get_source_score(conn: DBConnection, source_id: str) -> float | None:
@@ -356,12 +324,6 @@ async def toggle_source_active(
 
 async def get_audit_log(conn: DBConnection, source_id: str) -> list[dict[str, Any]]:
     rows = await conn.fetch(SQL_GET_AUDIT_LOG, source_id)
-    return [dict(r) for r in rows]
-
-
-async def list_sources_below(conn: DBConnection, threshold: float) -> list[dict[str, Any]]:
-    """Return sources with credibility_score < threshold, ascending (worst first)."""
-    rows = await conn.fetch(SQL_LIST_SOURCES_BELOW, threshold)
     return [dict(r) for r in rows]
 
 

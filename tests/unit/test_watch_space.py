@@ -81,9 +81,8 @@ class TestApiAcceptsTheMarker:
 
     def test_list_query_exposes_the_marker(self):
         """The interface cannot identify a Watch Space unless the list says so."""
-        from anveshak.api.db.topics import SQL_LIST_TOPICS, SQL_LIST_TOPICS_BY_ORG
+        from anveshak.api.db.topics import SQL_LIST_TOPICS_BY_ORG
 
-        assert "is_watch_space" in SQL_LIST_TOPICS
         assert "is_watch_space" in SQL_LIST_TOPICS_BY_ORG
 
 

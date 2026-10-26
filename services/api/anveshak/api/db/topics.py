@@ -26,50 +26,6 @@ SQL_INSERT_TOPIC = """
 # scheduled_report_type, created_at, updated_at, labels_json, org_id,
 # identifier_signal_threshold, is_watch_space, parent_topic_id
 
-SQL_LIST_TOPICS = """
-    SELECT t.id, t.name, t.status, t.signal_threshold, t.credibility_min, t.created_at,
-           t.is_watch_space, t.parent_topic_id,
-           (SELECT COUNT(DISTINCT x.id) FROM (
-               SELECT ci.id FROM content_items ci WHERE ci.topic_id = t.id
-               UNION
-               SELECT tci.content_item_id FROM topic_content_items tci WHERE tci.topic_id = t.id
-           ) x) AS content_count,
-           COUNT(DISTINCT sig.id) FILTER (WHERE sig.status = 'new') AS signal_count,
-           (SELECT COUNT(DISTINCT x2.id) FROM (
-               SELECT ci2.id FROM content_items ci2
-               WHERE ci2.topic_id = t.id AND ci2.captured_at >= NOW() - INTERVAL '24 hours'
-               UNION
-               SELECT tci2.content_item_id FROM topic_content_items tci2
-               JOIN content_items ci3 ON ci3.id = tci2.content_item_id
-               WHERE tci2.topic_id = t.id AND ci3.captured_at >= NOW() - INTERVAL '24 hours'
-           ) x2) AS new_content_24h,
-           (SELECT CASE COALESCE(
-               MIN(CASE src.health_status
-                   WHEN 'down' THEN 1
-                   WHEN 'degraded' THEN 2
-                   ELSE 3
-               END), 3)
-               WHEN 1 THEN 'down'
-               WHEN 2 THEN 'degraded'
-               ELSE 'healthy'
-            END
-            FROM topic_sources ts2
-            JOIN sources src ON src.id = ts2.source_id
-            WHERE ts2.topic_id = t.id
-           ) AS worst_source_health,
-           (SELECT MAX(la.captured_at) FROM (
-               SELECT ci4.captured_at FROM content_items ci4 WHERE ci4.topic_id = t.id
-               UNION ALL
-               SELECT ci5.captured_at FROM topic_content_items tci3
-               JOIN content_items ci5 ON ci5.id = tci3.content_item_id
-               WHERE tci3.topic_id = t.id
-           ) la) AS last_activity
-    FROM topics t
-    LEFT JOIN signals sig ON sig.topic_id = t.id
-    GROUP BY t.id
-    ORDER BY t.created_at DESC
-"""
-
 SQL_LIST_TOPICS_BY_ORG = """
     SELECT t.id, t.name, t.status, t.signal_threshold, t.credibility_min, t.created_at,
            t.is_watch_space, t.parent_topic_id,
@@ -303,11 +259,6 @@ async def insert_topic(
     )
 
 
-async def list_topics(conn: DBConnection) -> list[dict[str, Any]]:
-    rows = await conn.fetch(SQL_LIST_TOPICS)
-    return [dict(r) for r in rows]
-
-
 async def list_topics_by_org(
     conn: DBConnection,
     org_id: str,
@@ -321,17 +272,25 @@ async def verify_topic_access(
     conn: DBConnection,
     topic_id: str,
     user: dict,
-) -> None:
-    """Raise 404 if topic doesn't belong to user's org (unless super-admin)."""
-    from ..auth.rbac import get_user_org, is_super_admin
+) -> str:
+    """Raise 404 unless the topic belongs to the caller's organisation.
 
-    if is_super_admin(user):
-        return
-    row = await conn.fetchrow(SQL_GET_TOPIC_ORG, topic_id)
-    if not row or row["org_id"] != get_user_org(user):
-        from fastapi import HTTPException
+    A caller with no organisation, the super-admin included, is refused
+    before the read: it reads no organisation's data (issue #86). Returns
+    the caller's organisation, which is then the topic's too.
+    """
+    from fastapi import HTTPException
 
+    from ..auth.rbac import get_user_org
+
+    org_id = get_user_org(user)
+    if not org_id:
         raise HTTPException(status_code=404, detail="Topic not found")
+    row = await conn.fetchrow(SQL_GET_TOPIC_ORG, topic_id)
+    if not row or row["org_id"] != org_id:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    return org_id
+    return org_id
 
 
 async def get_topic(conn: DBConnection, topic_id: str) -> dict[str, Any] | None:

@@ -125,16 +125,18 @@ class TestTopicOrgIsolation:
         # Should not raise
         await verify_topic_access(db_conn, topic_a, user_a)
 
-    async def test_verify_topic_access_super_admin_bypass(self, db_conn):
-        """Super-admin bypasses topic access check."""
+    async def test_verify_topic_access_refuses_the_super_admin(self, db_conn):
+        """The super-admin belongs to no organisation and reads no topic (#86)."""
         from anveshak.api.db.topics import verify_topic_access
+        from fastapi import HTTPException
 
         org_a = await _create_org(db_conn, "Org A", f"org-a-{uuid.uuid4().hex[:6]}")
         topic_a = await _create_topic(db_conn, "Topic Alpha", org_a)
 
         super_admin = {"sub": "sa-1", "role": "super-admin"}
-        # Should not raise — super-admin sees all
-        await verify_topic_access(db_conn, topic_a, super_admin)
+        with pytest.raises(HTTPException) as exc_info:
+            await verify_topic_access(db_conn, topic_a, super_admin)
+        assert exc_info.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +185,7 @@ class TestSourceOrgIsolation:
         a request per source (#76), and a warning on another org's report is
         that org's business, not a number the first org gets to see.
         """
-        from anveshak.api.db.sources import list_sources, list_sources_by_org
+        from anveshak.api.db.sources import list_sources_by_org
 
         org_a = await _create_org(db_conn, "Org A", f"org-a-{uuid.uuid4().hex[:6]}")
         org_b = await _create_org(db_conn, "Org B", f"org-b-{uuid.uuid4().hex[:6]}")
@@ -205,13 +207,6 @@ class TestSourceOrgIsolation:
 
         assert counts_a == {shared: 2, quiet: 0}
         assert counts_b == {shared: 3}
-
-        # Super-admin sees every org, so every warning counts.
-        total = await db_conn.fetchval("SELECT COUNT(*) FROM sources")
-        all_rows, _ = await list_sources(db_conn, limit=total, offset=0)
-        counts_all = {r["id"]: r["report_warning_count"] for r in all_rows}
-        assert counts_all[shared] == 5
-        assert counts_all[quiet] == 0
 
     async def test_low_credibility_list_shows_own_org_sources_only(self, db_conn):
         """credibility_below lists only the org's sources, with the org's warning count."""

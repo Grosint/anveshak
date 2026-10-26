@@ -19,7 +19,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 
-from ..auth.rbac import get_user_org, is_super_admin, require_org_context, require_role
+from ..auth.rbac import require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import signals as signals_db
 from ..db import topics as topics_db
@@ -185,20 +185,18 @@ async def list_signals(
     if since is not None or until is not None:
         _since = since or datetime.min.replace(tzinfo=UTC)
         _until = until or datetime.now(UTC)
-        _org_id = None if is_super_admin(user) else get_user_org(user)
+        org_id = require_org_context(user)
+        if topic_id:
+            await topics_db.verify_topic_access(db, topic_id, user)
         items = await signals_db.list_signals_filtered(
-            db, status, _since, _until, topic_id=topic_id, org_id=_org_id
+            db, status, _since, _until, topic_id=topic_id, org_id=org_id
         )
         return paginate_rows(items, len(items), 0, len(items) or limit)
     if topic_id:
         await topics_db.verify_topic_access(db, topic_id, user)
-        items, total = await signals_db.list_signals(db, status, limit, offset, topic_id=topic_id)
+        items, total = await signals_db.list_signals_by_topic(db, status, topic_id, limit, offset)
         return paginate_rows(items, total, offset, limit)
-    if is_super_admin(user):
-        items, total = await signals_db.list_signals(db, status, limit, offset)
-        return paginate_rows(items, total, offset, limit)
-    # Super-admin already returned above, so a non-super-admin with no org is a
-    # broken token: 400 beats silently listing nothing.
+    # A token with no org is broken: 400 beats silently listing nothing.
     org_id = require_org_context(user)
     items, total = await signals_db.list_signals_by_org(db, status, org_id, limit, offset)
     return paginate_rows(items, total, offset, limit)
@@ -213,7 +211,7 @@ async def daily_signal_counts(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Return per-day signal counts for the calendar strip (no LIMIT, lightweight)."""
-    org_id = None if is_super_admin(user) else get_user_org(user)
+    org_id = require_org_context(user)
     return await signals_db.daily_signal_counts(db, status, since, until, org_id=org_id)
 
 

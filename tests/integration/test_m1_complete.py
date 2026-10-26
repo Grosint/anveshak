@@ -17,7 +17,7 @@ from anveshak.analyst.credibility import (
 )
 from anveshak.analyst.settings import AnalystSettings
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import LABELS_JSON, TEST_ORG_ID
 
 settings = AnalystSettings()
 
@@ -312,14 +312,21 @@ async def test_report_source_warning_no_duplicates(db_pool, make_topic, make_sou
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_list_sources_below_returns_only_low_credibility(db_pool, make_source):
-    """list_sources_below(40) must return only sources with score < 40."""
+    """list_sources_below_by_org(40) must return only sources with score < 40."""
     low_id = await make_source(name="Low Source", credibility_score=25.0)
     high_id = await make_source(name="High Source", credibility_score=85.0)
 
-    from anveshak.api.db.sources import list_sources_below
+    from anveshak.api.db.sources import list_sources_below_by_org
 
     async with db_pool.acquire() as conn:
-        results = await list_sources_below(conn, 40.0)
+        for source_id in (low_id, high_id):
+            await conn.execute(
+                "INSERT INTO org_sources (org_id, source_id) VALUES ($1, $2)"
+                " ON CONFLICT DO NOTHING",
+                TEST_ORG_ID,
+                source_id,
+            )
+        results = await list_sources_below_by_org(conn, TEST_ORG_ID, 40.0)
 
     result_ids = [r["id"] for r in results]
     assert low_id in result_ids, "Source with score 25 should appear in credibility_below=40"

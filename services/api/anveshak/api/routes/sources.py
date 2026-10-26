@@ -19,7 +19,7 @@ from anveshak.source_rubric import (
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from ..auth.rbac import is_super_admin, require_org_context, require_role
+from ..auth.rbac import require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import sources as sources_db
 from ..db.pool import get_db
@@ -271,24 +271,14 @@ async def list_sources(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("analyst", "admin")),
 ):
+    # A token with no org is broken: 400 beats silently listing nothing.
+    org_id = require_org_context(user)
     if credibility_below is not None:
-        if is_super_admin(user):
-            items = await sources_db.list_sources_below(db, credibility_below)
-        else:
-            items = await sources_db.list_sources_below_by_org(
-                db, require_org_context(user), credibility_below
-            )
+        items = await sources_db.list_sources_below_by_org(db, org_id, credibility_below)
         return paginate_rows(items, len(items), 0, len(items) or limit)
-    if is_super_admin(user):
-        items, total = await sources_db.list_sources(db, limit, offset)
-    else:
-        # Super-admin took the branch above, so require an org here rather than
-        # passing None and returning an empty list.
-        items, total = await sources_db.list_sources_by_org(
-            db, require_org_context(user), limit, offset
-        )
+    items, total = await sources_db.list_sources_by_org(db, org_id, limit, offset)
     return paginate_rows(items, total, offset, limit)
 
 

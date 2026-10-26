@@ -707,14 +707,21 @@ async def list_audit_log(
 # -- Access control --
 
 
-async def verify_tracker_access(conn: DBConnection, tracker_id: str, user: dict) -> None:
-    """Raise 404 if tracker doesn't belong to user's org."""
-    from ..auth.rbac import get_user_org, is_super_admin
+async def verify_tracker_access(conn: DBConnection, tracker_id: str, user: dict) -> str:
+    """Raise 404 unless the tracker belongs to the caller's organisation.
 
-    if is_super_admin(user):
-        return
-    row = await conn.fetchrow(SQL_GET_TRACKER_ORG, tracker_id)
-    if not row or row["org_id"] != get_user_org(user):
-        from fastapi import HTTPException
+    A caller with no organisation, the super-admin included, is refused
+    before the read: it reads no organisation's data (issue #86). Returns
+    the caller's organisation, which is then the tracker's too.
+    """
+    from fastapi import HTTPException
 
+    from ..auth.rbac import get_user_org
+
+    org_id = get_user_org(user)
+    if not org_id:
         raise HTTPException(status_code=404, detail="Tracker not found")
+    row = await conn.fetchrow(SQL_GET_TRACKER_ORG, tracker_id)
+    if not row or row["org_id"] != org_id:
+        raise HTTPException(status_code=404, detail="Tracker not found")
+    return org_id

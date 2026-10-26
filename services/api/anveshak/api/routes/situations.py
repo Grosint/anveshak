@@ -50,7 +50,7 @@ from arq.connections import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from ..auth.rbac import get_user_org, is_super_admin, require_role
+from ..auth.rbac import require_role
 from ..db import audit as audit_db
 from ..db import situations as situations_db
 from ..db import topics as topics_db
@@ -89,19 +89,10 @@ async def _caller_org(db: DBConnection, topic_id: str, user: dict) -> str:
     """The organisation the Situation SQL filters on, after the access check.
 
     It is the caller's organisation, not the Topic's, so it is a second check
-    rather than a restatement of the first. Only a super-admin, who belongs
-    to no single organisation, reads as the Topic's.
+    rather than a restatement of the first. A caller with no organisation,
+    the super-admin included, is refused (issue #86).
     """
-    await topics_db.verify_topic_access(db, topic_id, user)
-    org_id = get_user_org(user)
-    if is_super_admin(user):
-        org_row = await db.fetchrow(topics_db.SQL_GET_TOPIC_ORG, topic_id)
-        if org_row is None:
-            raise HTTPException(status_code=404, detail="Topic not found")
-        org_id = org_row["org_id"]
-    if org_id is None:
-        raise HTTPException(status_code=404, detail="Topic not found")
-    return org_id
+    return await topics_db.verify_topic_access(db, topic_id, user)
 
 
 @router.get("/{topic_id}/situations", response_model=list[SituationSummary])

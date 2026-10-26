@@ -10,23 +10,6 @@ from anveshak.db import DBConnection
 # SQL constants
 # ---------------------------------------------------------------------------
 
-SQL_LIST_SIGNALS = """
-    SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
-           s.status, s.created_at,
-           nc.label AS cluster_label,
-           nc.independent_source_count,
-           nc.item_count AS cluster_item_count,
-           nc.executive_summary,
-           t.name AS topic_name,
-           COUNT(*) OVER() AS total
-    FROM signals s
-    LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
-    LEFT JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-    ORDER BY s.created_at DESC
-    LIMIT $2 OFFSET $3
-"""
-
 SQL_LIST_SIGNALS_BY_TOPIC = """
     SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
            s.status, s.created_at,
@@ -42,24 +25,6 @@ SQL_LIST_SIGNALS_BY_TOPIC = """
     WHERE s.status = $1 AND s.topic_id = $2
     ORDER BY s.created_at DESC
     LIMIT $3 OFFSET $4
-"""
-
-SQL_LIST_SIGNALS_SINCE = """
-    SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
-           s.status, s.created_at,
-           nc.label AS cluster_label,
-           nc.independent_source_count,
-           nc.item_count AS cluster_item_count,
-           nc.executive_summary,
-           t.name AS topic_name
-    FROM signals s
-    LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
-    LEFT JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-      AND s.created_at >= $2
-      AND s.created_at <= $3
-    ORDER BY s.created_at DESC
-    LIMIT 5000
 """
 
 SQL_LIST_SIGNALS_SINCE_BY_ORG = """
@@ -96,6 +61,7 @@ SQL_LIST_SIGNALS_SINCE_BY_TOPIC = """
       AND s.created_at >= $2
       AND s.created_at <= $3
       AND s.topic_id = $4
+      AND t.org_id = $5
     ORDER BY s.created_at DESC
     LIMIT 200
 """
@@ -274,17 +240,6 @@ SQL_MISSED_SIGNALS = """
     LIMIT 100
 """
 
-SQL_DAILY_COUNTS = """
-    SELECT DATE(s.created_at) AS signal_date, COUNT(*) AS count
-    FROM signals s
-    JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-      AND s.created_at >= $2
-      AND s.created_at <= $3
-    GROUP BY DATE(s.created_at)
-    ORDER BY signal_date
-"""
-
 SQL_DAILY_COUNTS_BY_ORG = """
     SELECT DATE(s.created_at) AS signal_date, COUNT(*) AS count
     FROM signals s
@@ -409,17 +364,15 @@ async def get_signal(
     return enriched[0] if enriched else None
 
 
-async def list_signals(
+async def list_signals_by_topic(
     conn: DBConnection,
     status: str,
+    topic_id: str,
     limit: int = 50,
     offset: int = 0,
-    topic_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    if topic_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_BY_TOPIC, status, topic_id, limit, offset)
-    else:
-        rows = await conn.fetch(SQL_LIST_SIGNALS, status, limit, offset)
+    """One topic's signals. The caller has already run verify_topic_access."""
+    rows = await conn.fetch(SQL_LIST_SIGNALS_BY_TOPIC, status, topic_id, limit, offset)
     total = rows[0]["total"] if rows else 0
     items = [{k: v for k, v in dict(r).items() if k != "total"} for r in rows]
     return await _batch_enrich(conn, items), total
@@ -445,15 +398,16 @@ async def list_signals_filtered(
     since: Any,
     until: Any,
     *,
+    org_id: str,
     topic_id: str | None = None,
-    org_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Signals in a time range for one organisation, optionally one topic of it."""
     if topic_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_TOPIC, status, since, until, topic_id)
-    elif org_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_ORG, status, since, until, org_id)
+        rows = await conn.fetch(
+            SQL_LIST_SIGNALS_SINCE_BY_TOPIC, status, since, until, topic_id, org_id
+        )
     else:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE, status, since, until)
+        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_ORG, status, since, until, org_id)
     signals = [dict(r) for r in rows]
     return await _batch_enrich(conn, signals)
 
@@ -635,13 +589,10 @@ async def daily_signal_counts(
     since: Any,
     until: Any,
     *,
-    org_id: str | None = None,
+    org_id: str,
 ) -> list[dict[str, Any]]:
-    """Return per-day signal counts for the calendar strip."""
-    if org_id:
-        rows = await conn.fetch(SQL_DAILY_COUNTS_BY_ORG, status, since, until, org_id)
-    else:
-        rows = await conn.fetch(SQL_DAILY_COUNTS, status, since, until)
+    """Return one organisation's per-day signal counts for the calendar strip."""
+    rows = await conn.fetch(SQL_DAILY_COUNTS_BY_ORG, status, since, until, org_id)
     return [{"date": r["signal_date"].isoformat(), "count": r["count"]} for r in rows]
 
 

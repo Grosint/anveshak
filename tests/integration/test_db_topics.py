@@ -16,7 +16,7 @@ from anveshak.api.db.topics import (
     get_topic,
     get_topic_entities,
     insert_topic,
-    list_topics,
+    list_topics_by_org,
     topic_exists,
     update_topic_status,
 )
@@ -146,7 +146,7 @@ async def test_update_topic_status(db_pool, ensure_org):
 
 
 async def test_list_topics_includes_counts(db_pool, ensure_org):
-    """list_topics returns content_count and signal_count from JOINs."""
+    """list_topics_by_org returns content_count and signal_count from JOINs."""
     topic_id = str(uuid.uuid4())
     now = datetime.now(UTC)
 
@@ -166,7 +166,7 @@ async def test_list_topics_includes_counts(db_pool, ensure_org):
             LABELS_JSON,
             org_id=TEST_ORG_ID,
         )
-        result = await list_topics(conn)
+        result = await list_topics_by_org(conn, TEST_ORG_ID)
 
     try:
         matching = [t for t in result if t["id"] == topic_id]
