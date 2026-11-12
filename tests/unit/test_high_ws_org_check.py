@@ -22,21 +22,23 @@ def _make_ws():
     return ws
 
 
+def _token(role: str, org_id: str | None) -> str:
+    from anveshak.api.auth.jwt import create_access_token
+
+    return create_access_token(subject="user-1", role=role, org_id=org_id)
+
+
 class TestWebSocketOrgBoundary:
     @pytest.mark.asyncio
     async def test_analyst_without_org_id_rejected(self):
-        """Non-super-admin with missing org_id → close 4003."""
+        """Non-super-admin with missing org_id → close 4003, nothing sent."""
         from anveshak.api.routes.signals import signal_websocket
 
         ws = _make_ws()
-        payload = {"sub": "user-1", "role": "analyst"}  # no org_id!
+        await signal_websocket(ws, "session-1", token=_token("analyst", None), redis=None)
 
-        with patch("anveshak.api.auth.jwt.verify_token", return_value=payload) as _:
-            await signal_websocket(ws, "session-1", token="fake.jwt")
-
-        ws.close.assert_called_once()
-        close_code = ws.close.call_args[1].get("code") or ws.close.call_args[0][0]
-        assert close_code == 4003
+        ws.close.assert_awaited_once_with(code=4003)
+        ws.send_json.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_super_admin_without_org_id_rejected(self):
@@ -44,30 +46,23 @@ class TestWebSocketOrgBoundary:
         from anveshak.api.routes.signals import signal_websocket
 
         ws = _make_ws()
-        payload = {"sub": "admin-1", "role": "super-admin"}  # no org_id
+        await signal_websocket(ws, "session-1", token=_token("super-admin", None), redis=None)
 
-        with patch("anveshak.api.auth.jwt.verify_token", return_value=payload):
-            await signal_websocket(ws, "session-1", token="fake.jwt")
-
-        ws.accept.assert_not_called()
-        ws.close.assert_called_once_with(code=4003)
+        ws.close.assert_awaited_once_with(code=4003)
+        ws.send_json.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_analyst_with_org_id_accepted(self):
-        """Normal analyst with org_id → accepted."""
+        """Normal analyst with org_id → accepted, held open and pinged."""
         from anveshak.api.routes.signals import signal_websocket
 
         ws = _make_ws()
-        payload = {"sub": "user-1", "role": "analyst", "org_id": "org-1"}
-
+        ws.send_json = AsyncMock(side_effect=Exception("break loop"))
         with (
-            patch("anveshak.api.auth.jwt.verify_token", return_value=payload) as _,
-            patch("anveshak.api.db.pool.get_pool", return_value=None),
+            patch("anveshak.api.routes.signals.WS_PING_INTERVAL_S", 0.0),
+            pytest.raises(Exception, match="break loop"),
         ):
-            ws.send_json = AsyncMock(side_effect=Exception("break loop"))
-            try:
-                await signal_websocket(ws, "session-1", token="fake.jwt")
-            except Exception:
-                pass
+            await signal_websocket(ws, "session-1", token=_token("analyst", "org-1"), redis=None)
 
-        ws.accept.assert_called_once()
+        ws.accept.assert_awaited_once()
+        ws.close.assert_not_awaited()

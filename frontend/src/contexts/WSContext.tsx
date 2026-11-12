@@ -3,7 +3,8 @@
  *
  * API endpoint: WS /api/v1/signals/ws/{session_id}?token={jwt}&since={iso}
  * Auth: JWT via query param (confirmed from signals.py — WS can't send headers)
- * Reconnect: exponential back-off 1s → 2s → 4s → 8s (capped)
+ * Reconnect: exponential back-off 1s → 2s → 4s → 8s (capped), except after a
+ *   close code that reconnecting cannot fix: those sign out or stop (issue #87)
  * Missed signals: `since` param sends last-disconnect ISO timestamp on reconnect
  */
 import {
@@ -17,6 +18,7 @@ import { useAuth } from './auth'
 import { isPlatformAdmin } from '../lib/roles'
 import {
   WSContext,
+  actionForClose,
   type MessageHandler,
   type WSContextValue,
   type WSMessage,
@@ -41,7 +43,7 @@ function buildWsUrl(token: string, since?: string): string {
 }
 
 export function WSProvider({ children }: { children: ReactNode }) {
-  const { token, isAuthenticated, user } = useAuth()
+  const { token, isAuthenticated, user, logout } = useAuth()
   // Signals belong to an organisation and the super-admin belongs to none, so
   // the API refuses its socket with 4003. Issue #82.
   const receivesSignals = isAuthenticated && !isPlatformAdmin(user?.role)
@@ -87,9 +89,15 @@ export function WSProvider({ children }: { children: ReactNode }) {
       handlersRef.current.forEach((h) => h(msg))
     }
 
-    ws.onclose = () => {
+    ws.onclose = (evt) => {
       if (unmounted.current) return
       statusRef.current = 'disconnected'
+      const action = actionForClose(evt.code)
+      if (action === 'sign-out') {
+        logout()
+        return
+      }
+      if (action === 'stop') return
       disconnectedAt.current = new Date().toISOString()
       reconnectTimer.current = setTimeout(() => {
         retryDelay.current = Math.min(retryDelay.current * 2, 8000)
@@ -98,7 +106,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
     }
 
     ws.onerror = () => ws.close()
-  }, [token, queryClient])
+  }, [token, queryClient, logout])
 
   useEffect(() => {
     connectRef.current = connect

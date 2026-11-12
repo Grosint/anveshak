@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 from anveshak.db import DBConnection
@@ -19,6 +19,12 @@ from fastapi import (
     WebSocketDisconnect,
 )
 
+from ..auth.jwt import (
+    TokenRefusalReason,
+    TokenRefusedError,
+    authenticate_token,
+    is_token_revoked_fail_open,
+)
 from ..auth.rbac import require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import signals as signals_db
@@ -74,6 +80,70 @@ async def broadcast_signal(signal: dict, org_id: str) -> None:
 # WebSocket endpoint (criteria 2.17, 2.18, 2.20)
 # ---------------------------------------------------------------------------
 
+# Close codes the workbench acts on. Invalid, expired and revoked tokens mean
+# the analyst must sign in again; no organisation means there is nothing to
+# deliver. None of them is worth a reconnect. Issue #87.
+WS_CLOSE_TOKEN_INVALID = 4001
+WS_CLOSE_TOKEN_EXPIRED = 4002
+WS_CLOSE_NO_ORG = 4003
+WS_CLOSE_TOKEN_REVOKED = 4004
+
+_CLOSE_CODE_FOR_REFUSAL: dict[TokenRefusalReason, int] = {
+    "invalid": WS_CLOSE_TOKEN_INVALID,
+    "expired": WS_CLOSE_TOKEN_EXPIRED,
+    "revoked": WS_CLOSE_TOKEN_REVOKED,
+}
+
+# A keep-alive ping goes out this often, and revocation is re-checked before
+# each one, so a revoked token loses its socket within one interval.
+WS_PING_INTERVAL_S = 30.0
+
+
+def _ws_redis(websocket: WebSocket) -> Any:
+    """Redis for the revocation check, the same pool REST routes use."""
+    return getattr(websocket.app.state, "arq_pool", None)
+
+
+async def _refuse(websocket: WebSocket, session_id: str, code: int, reason: str) -> None:
+    """Close a socket that will never be registered, with a code the browser sees.
+
+    Closing before accept makes the server answer the handshake with HTTP 403,
+    which a browser reports as close code 1006, indistinguishable from a
+    network drop, so the workbench would reconnect forever. Accepting first
+    lets the code through. Nothing is sent and nothing is registered, because
+    the token has already been refused.
+    """
+    log.info("signals.ws_refused", session_id=session_id, code=code, reason=reason)
+    await websocket.accept()
+    await websocket.close(code=code)
+
+
+async def _hold_until_token_ends(
+    websocket: WebSocket, session_id: str, *, exp: float, jti: str, redis: Any
+) -> None:
+    """Ping the socket until its token expires or is revoked, then close it.
+
+    The token is checked at connect and again before every ping: expiry by its
+    exp claim, revocation through the same Redis blocklist REST uses. Returns
+    when the socket has been closed; WebSocketDisconnect propagates.
+    """
+    while True:
+        remaining = exp - datetime.now(UTC).timestamp()
+        if remaining > 0:
+            await asyncio.sleep(min(WS_PING_INTERVAL_S, remaining))
+        reason: TokenRefusalReason
+        if datetime.now(UTC).timestamp() >= exp:
+            reason = "expired"
+        elif await is_token_revoked_fail_open(redis, jti):
+            reason = "revoked"
+        else:
+            await websocket.send_json({"type": "ping"})
+            continue
+        code = _CLOSE_CODE_FOR_REFUSAL[reason]
+        log.info("signals.ws_closed", session_id=session_id, code=code, reason=f"token {reason}")
+        await websocket.close(code=code)
+        return
+
 
 @router.websocket("/ws/{analyst_session_id}")
 async def signal_websocket(
@@ -83,82 +153,88 @@ async def signal_websocket(
     since: str | None = Query(
         default=None, description="ISO datetime — replay missed signals after this timestamp"
     ),
+    redis: Any = Depends(_ws_redis),
 ):
     """WebSocket endpoint for real-time signal delivery to analyst sessions.
 
-    - Authenticated via ?token= query param (criteria 2.17)
+    - Authenticated via ?token= query param (criteria 2.17), by the same check
+      REST uses, revocation included
     - On connect: replays signals missed since `since` timestamp (criteria 2.20)
-    - Sends keep-alive ping every 30s
+    - Sends keep-alive ping every 30s, re-checking revocation before each
+    - Closes when the token expires or is revoked (issue #87)
     - Status flow: new → acknowledged → dismissed (criteria 2.14)
     """
-    from ..auth.jwt import verify_token
-
     try:
-        user_payload = verify_token(token)
-    except Exception:
-        await websocket.close(code=4001)
-        return
-
-    if not isinstance(user_payload, dict):
-        await websocket.close(code=4001)
+        user_payload = await authenticate_token(token, redis)
+    except TokenRefusedError as refused:
+        await _refuse(
+            websocket,
+            analyst_session_id,
+            _CLOSE_CODE_FOR_REFUSAL[refused.reason],
+            f"token {refused.reason}",
+        )
         return
 
     # Signals belong to an organisation, so a caller with none gets none. That
     # includes the super-admin, which reads no organisation's data (issue #82).
     ws_org_id = user_payload.get("org_id")
     if not ws_org_id:
-        log.info(
-            "signals.ws_refused",
-            session_id=analyst_session_id,
-            role=user_payload.get("role", ""),
-            reason="no organisation in token",
-        )
-        await websocket.close(code=4003)
+        await _refuse(websocket, analyst_session_id, WS_CLOSE_NO_ORG, "no organisation in token")
         return
 
     await websocket.accept()
 
-    connected_at = datetime.now(UTC)
-    _sessions[analyst_session_id] = _Session(
-        websocket=websocket, connected_at=connected_at, org_id=ws_org_id
-    )
+    session = _Session(websocket=websocket, connected_at=datetime.now(UTC), org_id=ws_org_id)
+    _sessions[analyst_session_id] = session
     log.info("signals.ws_connected", session_id=analyst_session_id)
 
-    # Replay missed signals if client provides a reconnect timestamp (criteria 2.20)
-    if since:
-        try:
-            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
-            # Fetch from DB using a direct connection — websocket handler can't use Depends
-            pool = get_pool()
-            if pool:
-                async with pool.acquire() as conn:
-                    missed = await signals_db.get_missed_signals(conn, since_dt, org_id=ws_org_id)
-                    for row in missed:
-                        await websocket.send_json(
-                            {
-                                "type": "signal_replay",
-                                "signal_id": row["id"],
-                                "topic_id": row["topic_id"],
-                                "cluster_id": row["cluster_id"],
-                                "signal_type": row["signal_type"],
-                                "created_at": row["created_at"].isoformat(),
-                            }
-                        )
-                    log.info(
-                        "signals.ws_replay_sent",
-                        session_id=analyst_session_id,
-                        count=len(missed),
-                    )
-        except Exception as exc:
-            log.warning("signals.ws_replay_failed", error=str(exc))
-
     try:
-        while True:
-            await asyncio.sleep(30)
-            await websocket.send_json({"type": "ping"})
+        # Replay missed signals if client provides a reconnect timestamp (criteria 2.20)
+        if since:
+            await _replay_missed(websocket, analyst_session_id, since, ws_org_id)
+        await _hold_until_token_ends(
+            websocket,
+            analyst_session_id,
+            exp=float(user_payload["exp"]),
+            jti=user_payload["jti"],
+            redis=redis,
+        )
     except WebSocketDisconnect:
-        _sessions.pop(analyst_session_id, None)
         log.info("signals.ws_disconnected", session_id=analyst_session_id)
+    finally:
+        # A reconnect under the same session id may already have replaced us.
+        if _sessions.get(analyst_session_id) is session:
+            del _sessions[analyst_session_id]
+
+
+async def _replay_missed(websocket: WebSocket, session_id: str, since: str, org_id: str) -> None:
+    """Send the organisation's signals created after `since` (criteria 2.20)."""
+    try:
+        since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        # A direct connection, released after the replay. A Depends(get_db)
+        # connection would be held for the whole life of the socket.
+        pool = get_pool()
+        if pool is None:
+            log.warning("signals.ws_replay_skipped", session_id=session_id, reason="no db pool")
+            return
+        async with pool.acquire() as conn:
+            missed = await signals_db.get_missed_signals(conn, since_dt, org_id=org_id)
+            for row in missed:
+                await websocket.send_json(
+                    {
+                        "type": "signal_replay",
+                        "signal_id": row["id"],
+                        "topic_id": row["topic_id"],
+                        "cluster_id": row["cluster_id"],
+                        "signal_type": row["signal_type"],
+                        "created_at": row["created_at"].isoformat(),
+                    }
+                )
+            log.info("signals.ws_replay_sent", session_id=session_id, count=len(missed))
+    except WebSocketDisconnect:
+        raise
+    except Exception as exc:
+        log.warning("signals.ws_replay_failed", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
