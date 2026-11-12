@@ -97,8 +97,8 @@ API/DB/Redis     qwen3:32b          YOLO+CLIP+DIRE+embeddings
 3. Clone repo, copy `.env`, update domain
 4. `docker compose -p anveshak --env-file .env -f infra/compose.yml -f infra/compose.prod.yml up -d`
 5. Restore from GCS backup OR seed fresh
-6. Update DNS A record (anveshak.grosint.in → new IP)
-7. `certbot --nginx -d anveshak.grosint.in`
+6. Update DNS A record (anveshak.grosint.com -> new IP)
+7. `certbot --nginx -d anveshak.grosint.com`
 8. Swap backup script from gsutil to rclone/s3cmd (~10 line change)
 
 ### Pricing Reference
