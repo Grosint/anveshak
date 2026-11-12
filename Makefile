@@ -366,8 +366,8 @@ create-test-db:
 	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak_test -c "CREATE EXTENSION IF NOT EXISTS btree_gin;" 2>/dev/null
 	$(call success,Test database ready)
 
-# Migrations get squashed periodically, and the old revisions move to
-# migrations/archive/. A postgres volume that outlived a squash leaves
+# Migrations get squashed periodically, and the old revisions are deleted.
+# A postgres volume that outlived a squash leaves
 # anveshak_test stamped at a revision alembic can no longer walk from, and
 # `alembic upgrade head` fails with the opaque "Can't locate revision
 # identified by 'NNN'". The test DB holds no data worth keeping, so drop it

@@ -49,7 +49,7 @@ pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
 include = ["services", "sdk"]
-exclude = ["**/__pycache__", "**/migrations/archive", ".venv"]
+exclude = ["**/__pycache__", ".venv"]
 # Standard mode, no blanket suppressions: `make typecheck` currently reports a
 # real backlog rather than a clean bill of health. See docs/venv_rebuild_plan.md.
 typeCheckingMode = "standard"

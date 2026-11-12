@@ -9,6 +9,8 @@ pytest.mark.unit - reads the versioned config file, no external dependencies.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytestmark = pytest.mark.unit
@@ -219,7 +221,7 @@ class TestOrgAudienceColumn:
     def test_migration_gives_an_organisation_a_report_audience(self):
         from tests.helpers.migrations import migrations_sql
 
-        assert "ADD COLUMN IF NOT EXISTS report_audience" in migrations_sql()
+        assert re.search(r"\breport_audience\s+TEXT\b", migrations_sql())
 
     def test_the_topic_fetch_carries_the_organisation_audience(self):
         """The audience rides along on the topic row, so no extra round trip."""

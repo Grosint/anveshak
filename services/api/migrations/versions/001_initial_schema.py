@@ -1,18 +1,40 @@
 """001_initial_schema
 
 Consolidated initial schema for Anveshak OSINT platform.
-Squashed from 13 development migrations (001–013) into a single
-production-ready schema. No production database existed before this.
+This is the production baseline. No production database existed before it.
 
-Tables: 35 (including join tables)
+It was squashed twice. The first squash folded 13 development migrations
+into this file. The second folded in 002-014 of the next development cycle:
+orphan sweep, social handle identifiers, geocoded locations, analyst pins,
+narrative detection (Watch Spaces, Candidate Topics, stance, hostility,
+publication time), report audience, Situations, and the Intelligence
+overview indexes. The originals were deleted and survive only in git
+history.
+
+Two migrations of that cycle had no schema effect on a fresh database and
+are not carried forward. 012 unwrapped double-encoded JSONB rows and 013
+removed repeated signals, so both only rewrote data that a new database
+does not have. 013 also left two backup tables, signals_repeated_013 and
+tracker_signals_repeated_013, which are dropped. Its index on
+signals(cluster_id, signal_type, created_at) is kept, because every
+detector reads it before it fires.
+
+Columns that the squashed migrations added with ALTER TABLE are listed
+after labels, in the order they were added. That keeps the column order of
+a database stamped at the old head identical to one built from this file.
+
+Tables: 43 (including join tables)
 Extensions: vector, pg_trgm, btree_gin, uuid-ossp
-RLS: content_items, topics, users, credibility_audit_log
+RLS: content_items, topics, users, credibility_audit_log,
+     candidate_topics, situations, analyst_pins
 Worker role: anveshak_worker (BYPASSRLS)
 
 Revision ID: 001
 Revises:
-Create Date: 2026-06-25 00:00:00.000000
+Create Date: 2026-11-12 00:00:00.000000
 """
+
+import re
 
 from alembic import op
 
@@ -21,6 +43,43 @@ revision = "001"
 down_revision = None
 branch_labels = None
 depends_on = None
+
+# The types the two partial indexes on extracted_entities cover. Frozen
+# here, as a migration must be. tests/unit/test_intelligence_overview_indexes.py
+# fails when they no longer match the types the API queries, which is the
+# signal that a new migration has to rebuild the index. The planner uses a
+# partial index only while the query's type list falls inside its predicate.
+IDENTIFIER_INDEX_TYPES = (
+    "PHONE_IN",
+    "PHONE_INTL",
+    "UPI",
+    "EMAIL",
+    "CRYPTO_BTC",
+    "CRYPTO_ETH",
+    "CRYPTO_TRC20",
+    "TELEGRAM_HANDLE",
+    "INSTAGRAM_HANDLE",
+    "FACEBOOK_HANDLE",
+    "X_HANDLE",
+    "URL_DOMAIN",
+    "GSTIN",
+    "UDYAM",
+    "PAN",
+    "IFSC",
+    "BANK_ACCOUNT",
+    "SEBI_REG",
+    "AIRCRAFT_ID",
+)
+
+LOCATION_INDEX_TYPES = ("GPE", "LOC", "FAC")
+
+
+def _in_list(types: tuple[str, ...]) -> str:
+    # The values are interpolated into SQL, so only plain type names pass.
+    for t in types:
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", t):
+            raise ValueError(f"not an entity type name: {t!r}")
+    return ", ".join(f"'{t}'" for t in types)
 
 
 def upgrade() -> None:
@@ -45,7 +104,12 @@ def upgrade() -> None:
             is_active  BOOLEAN     NOT NULL DEFAULT TRUE,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            labels     JSONB       NOT NULL DEFAULT '{}'::jsonb
+            labels     JSONB       NOT NULL DEFAULT '{}'::jsonb,
+            -- The audience every report of this organisation is addressed
+            -- to (#57). NULL takes the default in
+            -- infra/configs/audiences/report_actions.yaml. No CHECK: the set
+            -- of audiences lives in a file the customer owns.
+            report_audience TEXT
         )
     """)
 
@@ -86,12 +150,22 @@ def upgrade() -> None:
             org_id                      TEXT        NOT NULL REFERENCES organizations(id),
             created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            labels                      JSONB       NOT NULL DEFAULT '{}'::jsonb
+            labels                      JSONB       NOT NULL DEFAULT '{}'::jsonb,
+            -- Watch Space marker and lineage (#21)
+            is_watch_space              BOOLEAN     NOT NULL DEFAULT FALSE,
+            parent_topic_id             TEXT        REFERENCES topics(id) ON DELETE SET NULL
         )
     """)
     op.execute("CREATE INDEX idx_topics_status ON topics(status)")
     op.execute("CREATE INDEX idx_topics_created_at ON topics(created_at DESC)")
     op.execute("CREATE INDEX idx_topics_org ON topics(org_id)")
+    op.execute(
+        "CREATE INDEX idx_topics_watch_space ON topics(is_watch_space) WHERE is_watch_space = TRUE"
+    )
+    op.execute(
+        "CREATE INDEX idx_topics_parent ON topics(parent_topic_id) "
+        "WHERE parent_topic_id IS NOT NULL"
+    )
 
     # -- sources
     op.execute("""
@@ -236,7 +310,28 @@ def upgrade() -> None:
             forwarded_from_channel_name TEXT,
             created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            labels                      JSONB       NOT NULL DEFAULT '{}'::jsonb
+            labels                      JSONB       NOT NULL DEFAULT '{}'::jsonb,
+            -- Set by the orphan sweep so it does not re-enqueue the same
+            -- item within its cooldown.
+            orphan_enqueued_at          TIMESTAMPTZ,
+            -- Publication time as the platform reported it. NULL when the
+            -- platform gave none: captured_at is collection time and is
+            -- never copied here, so a NULL is honest (#24).
+            published_at                TIMESTAMPTZ,
+            -- Columns rather than labels JSONB, because the Sentiment
+            -- Timeline aggregates them per day across the whole table.
+            stance                      TEXT,
+            hostility                   REAL,
+            -- unsupported_language marks content the model handles poorly,
+            -- so an analyst knows which part of a chart to distrust.
+            CONSTRAINT content_items_stance_check CHECK (
+                stance IS NULL OR stance IN (
+                    'supporting', 'opposing', 'neutral', 'unsupported_language'
+                )
+            ),
+            CONSTRAINT content_items_hostility_range_check CHECK (
+                hostility IS NULL OR (hostility >= 0.0 AND hostility <= 1.0)
+            )
         )
     """)
     op.execute("CREATE UNIQUE INDEX idx_content_items_hash ON content_items(content_hash)")
@@ -268,6 +363,26 @@ def upgrade() -> None:
         "WHERE translated_text IS NOT NULL"
     )
     op.execute("CREATE INDEX idx_content_items_org ON content_items(org_id)")
+    # Orphan sweep: items still waiting for an embedding.
+    op.execute(
+        "CREATE INDEX idx_content_orphan_sweep ON content_items(created_at) WHERE embedding IS NULL"
+    )
+    # The Sentiment Timeline aggregates per topic over publication time and
+    # excludes NULLs, so the partial index matches the query exactly.
+    op.execute(
+        "CREATE INDEX idx_content_items_published ON content_items(topic_id, published_at) "
+        "WHERE published_at IS NOT NULL"
+    )
+    op.execute(
+        "CREATE INDEX idx_content_items_cluster_stance "
+        "ON content_items(narrative_cluster_id, stance) WHERE stance IS NOT NULL"
+    )
+    # The content feed's date filter reads COALESCE(published_at,
+    # captured_at). Neither column index serves that expression.
+    op.execute(
+        "CREATE INDEX idx_content_items_topic_pubtime "
+        "ON content_items(topic_id, (COALESCE(published_at, captured_at)) DESC)"
+    )
 
     # -- signals (FK → topics, narrative_clusters)
     op.execute("""
@@ -294,6 +409,11 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX idx_signals_cross_topic ON signals(signal_type) "
         "WHERE signal_type = 'cross_topic_convergence'"
+    )
+    # Each cluster detector reads the earlier signals of its type on its
+    # cluster before it fires, so it fires again only on new evidence (#73).
+    op.execute(
+        "CREATE INDEX idx_signals_cluster_type ON signals(cluster_id, signal_type, created_at)"
     )
 
     # -- trackers (FK → topics, narrative_clusters)
@@ -424,14 +544,22 @@ def upgrade() -> None:
         "CREATE INDEX idx_entities_text_trgm ON extracted_entities "
         "USING gin(entity_text gin_trgm_ops)"
     )
-    op.execute("""
-        CREATE INDEX idx_entities_identifier_types ON extracted_entities(entity_type, entity_text)
-        WHERE entity_type IN (
-            'PHONE_IN', 'PHONE_INTL', 'UPI', 'EMAIL',
-            'CRYPTO_BTC', 'CRYPTO_ETH', 'CRYPTO_TRC20',
-            'TELEGRAM_HANDLE', 'INSTAGRAM_HANDLE', 'URL_DOMAIN',
-            'GSTIN', 'UDYAM', 'PAN', 'IFSC', 'BANK_ACCOUNT', 'SEBI_REG'
-        )
+    # Key Identifiers. content_item_id is an INCLUDE column so the query is
+    # answered by an index-only scan (#83).
+    op.execute(f"""
+        CREATE INDEX idx_entities_identifier_types
+        ON extracted_entities(entity_type, entity_text)
+        INCLUDE (content_item_id)
+        WHERE entity_type IN ({_in_list(IDENTIFIER_INDEX_TYPES)})
+    """)
+    # Key Locations join on LOWER(entity_text). PostgreSQL plans an
+    # index-only scan only when the plain column is in the index too, even
+    # when the query reads just the expression, so entity_text is INCLUDEd.
+    op.execute(f"""
+        CREATE INDEX idx_entities_location_text
+        ON extracted_entities((LOWER(entity_text)), content_item_id)
+        INCLUDE (entity_text)
+        WHERE entity_type IN ({_in_list(LOCATION_INDEX_TYPES)})
     """)
 
     # -- credibility_audit_log (FK → sources, organizations)
@@ -686,6 +814,145 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX idx_content_archives_topic ON content_archives(topic_id)")
 
+    # -- geocoded_locations
+    # Separate from extracted_entities: one entity text has one geocode, not
+    # one per mention. It is org-agnostic because the same city has the same
+    # coordinates. Provenance is tracked per geocode, and an analyst can
+    # override one without touching the evidence table.
+    op.execute("""
+        CREATE TABLE geocoded_locations (
+            id                     UUID             PRIMARY KEY DEFAULT gen_random_uuid(),
+            entity_text_normalized TEXT             NOT NULL,
+            entity_type            TEXT             NOT NULL,
+            latitude               DOUBLE PRECISION NOT NULL,
+            longitude              DOUBLE PRECISION NOT NULL,
+            geocode_confidence     DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            geocode_source         TEXT             NOT NULL DEFAULT 'geonamescache',
+            alternatives_json      JSONB            DEFAULT '[]'::jsonb,
+            geocoded_at            TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+            labels                 JSONB            NOT NULL DEFAULT '{}'::jsonb,
+            created_at             TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+            updated_at             TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+            UNIQUE (entity_text_normalized, entity_type)
+        )
+    """)
+    op.execute(
+        "CREATE INDEX idx_geocoded_locations_text ON geocoded_locations(entity_text_normalized)"
+    )
+    op.execute("CREATE INDEX idx_geocoded_locations_type ON geocoded_locations(entity_type)")
+
+    # -- analyst_pins (FK → topics, organizations, users)
+    # Manual analyst map annotations.
+    op.execute("""
+        CREATE TABLE analyst_pins (
+            id         TEXT             PRIMARY KEY DEFAULT gen_random_uuid()::text,
+            topic_id   TEXT             NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            org_id     TEXT             NOT NULL REFERENCES organizations(id),
+            latitude   DOUBLE PRECISION NOT NULL,
+            longitude  DOUBLE PRECISION NOT NULL,
+            label      TEXT             NOT NULL DEFAULT '',
+            analyst_id TEXT             NOT NULL REFERENCES users(id),
+            labels     JSONB            NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+        )
+    """)
+    op.execute("CREATE INDEX idx_analyst_pins_topic ON analyst_pins(topic_id)")
+    op.execute("CREATE INDEX idx_analyst_pins_org ON analyst_pins(org_id)")
+
+    # -- candidate_topics (FK → narrative_clusters, topics, organizations)
+    # The Candidate Topic inbox (#21). org_id sits directly on this table
+    # because a candidate is reachable by its own id.
+    #
+    # Detection records every cluster large enough to consider, so that one
+    # which does not yet qualify still accumulates persistence history.
+    # 'recorded' is that state. Only 'pending' rows reach the inbox.
+    op.execute("""
+        CREATE TABLE candidate_topics (
+            id                         TEXT        NOT NULL PRIMARY KEY,
+            cluster_id                 TEXT        NOT NULL
+                REFERENCES narrative_clusters(id) ON DELETE CASCADE,
+            watch_space_id             TEXT        NOT NULL
+                REFERENCES topics(id) ON DELETE CASCADE,
+            org_id                     TEXT        NOT NULL REFERENCES organizations(id),
+            status                     TEXT        NOT NULL DEFAULT 'pending',
+            promoted_topic_id          TEXT        REFERENCES topics(id) ON DELETE SET NULL,
+            independent_source_count   INTEGER     NOT NULL DEFAULT 0,
+            item_count                 INTEGER     NOT NULL DEFAULT 0,
+            contributing_account_count INTEGER     NOT NULL DEFAULT 0,
+            novelty_score              REAL,
+            run_count                  INTEGER     NOT NULL DEFAULT 1,
+            evidence                   JSONB       NOT NULL DEFAULT '{}'::jsonb,
+            labels                     JSONB       NOT NULL DEFAULT '{}'::jsonb,
+            created_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            decided_at                 TIMESTAMPTZ,
+            CONSTRAINT candidate_topics_status_check CHECK (
+                status IN ('recorded', 'pending', 'accepted', 'dismissed')
+            )
+        )
+    """)
+    # One candidate per cluster. A cluster that persists across runs updates
+    # its run_count rather than producing a second inbox row, so a dismissal
+    # survives the next detection pass.
+    op.execute("CREATE UNIQUE INDEX idx_candidate_topics_cluster ON candidate_topics(cluster_id)")
+    op.execute(
+        "CREATE INDEX idx_candidate_topics_inbox "
+        "ON candidate_topics(org_id, status, created_at DESC)"
+    )
+    op.execute("CREATE INDEX idx_candidate_topics_watch_space ON candidate_topics(watch_space_id)")
+
+    # -- situations (FK → organizations, topics)
+    # A Situation is one developing story inside a Topic, assembled from the
+    # Narrative Clusters bound to it (#58, #60). See ADR 0008. Identity is
+    # stored and content is not: the timeline, phase and pooled independent
+    # source count are computed on every read, so a stored arc can never
+    # disagree with its own evidence.
+    #
+    # A Situation is named once over its full membership and frozen with
+    # named_at (#62). named_cluster_ids records the clusters the current
+    # name was chosen from, because turnover is measured against that set
+    # and it cannot be recovered once membership moves on.
+    op.execute("""
+        CREATE TABLE situations (
+            id                TEXT        NOT NULL PRIMARY KEY,
+            org_id            TEXT        NOT NULL REFERENCES organizations(id),
+            topic_id          TEXT        NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            name              TEXT,
+            named_at          TIMESTAMPTZ,
+            name_history      JSONB       NOT NULL DEFAULT '[]'::jsonb,
+            archived_at       TIMESTAMPTZ,
+            created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            labels            JSONB       NOT NULL,
+            named_cluster_ids TEXT[]      NOT NULL DEFAULT '{}'
+        )
+    """)
+    # The list route reads a Topic's live Situations.
+    op.execute(
+        "CREATE INDEX idx_situations_topic_active ON situations(topic_id) WHERE archived_at IS NULL"
+    )
+    op.execute("CREATE INDEX idx_situations_org ON situations(org_id)")
+
+    # -- situation_clusters (FK → situations, narrative_clusters)
+    # A cluster belongs to at most one Situation. The unique index enforces
+    # it, so two binding passes racing on one Topic cannot file the same
+    # cluster under two stories.
+    op.execute("""
+        CREATE TABLE situation_clusters (
+            situation_id  TEXT        NOT NULL
+                REFERENCES situations(id) ON DELETE CASCADE,
+            cluster_id    TEXT        NOT NULL
+                REFERENCES narrative_clusters(id) ON DELETE CASCADE,
+            binding_score REAL,
+            bound_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (situation_id, cluster_id)
+        )
+    """)
+    op.execute(
+        "CREATE UNIQUE INDEX idx_situation_clusters_cluster ON situation_clusters(cluster_id)"
+    )
+
     # ==================================================================
     # Join tables
     # ==================================================================
@@ -867,6 +1134,9 @@ def upgrade() -> None:
     op.execute("ALTER TABLE topics ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE users ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE credibility_audit_log ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE candidate_topics ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE situations ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE analyst_pins ENABLE ROW LEVEL SECURITY")
 
     # RLS policies — pass-through when app.current_org is empty
     op.execute("""
@@ -898,10 +1168,36 @@ def upgrade() -> None:
             OR org_id = current_setting('app.current_org', true)
         )
     """)
+    op.execute("""
+        CREATE POLICY org_isolation_candidate_topics ON candidate_topics
+        USING (
+            current_setting('app.current_org', true) = ''
+            OR org_id = current_setting('app.current_org', true)
+        )
+    """)
+    op.execute("""
+        CREATE POLICY org_isolation_situations ON situations
+        USING (
+            current_setting('app.current_org', true) = ''
+            OR org_id = current_setting('app.current_org', true)
+        )
+    """)
+    op.execute("""
+        CREATE POLICY org_isolation_analyst_pins ON analyst_pins
+        USING (
+            current_setting('app.current_org', true) = ''
+            OR org_id = current_setting('app.current_org', true)
+        )
+    """)
 
-    # Grant worker access to all tables and sequences
+    # Grant worker access to all tables and sequences. This covers only the
+    # tables that exist now. There are no default privileges, so a later
+    # migration that creates a table must GRANT on it itself.
     op.execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO anveshak_worker")
     op.execute("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anveshak_worker")
+    # ALL TABLES includes alembic_version, which Alembic created before this
+    # ran. A background service has no business moving the schema revision.
+    op.execute("REVOKE ALL ON alembic_version FROM anveshak_worker")
 
     # ==================================================================
     # Seed data: built-in scam templates
@@ -1061,6 +1357,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Drop all tables in reverse dependency order
     join_tables = [
+        "situation_clusters",
         "tracker_audit_log",
         "tracker_signals",
         "tracker_notes",
@@ -1075,6 +1372,10 @@ def downgrade() -> None:
         "topic_sources",
     ]
     child_tables = [
+        "situations",
+        "candidate_topics",
+        "analyst_pins",
+        "geocoded_locations",
         "source_assessments",
         "content_archives",
         "failed_jobs",
@@ -1110,9 +1411,25 @@ def downgrade() -> None:
     op.execute("DROP POLICY IF EXISTS org_isolation_topics ON topics")
     op.execute("DROP POLICY IF EXISTS org_isolation_users ON users")
     op.execute("DROP POLICY IF EXISTS org_isolation_credibility_audit ON credibility_audit_log")
+    op.execute("DROP POLICY IF EXISTS org_isolation_candidate_topics ON candidate_topics")
+    op.execute("DROP POLICY IF EXISTS org_isolation_situations ON situations")
+    op.execute("DROP POLICY IF EXISTS org_isolation_analyst_pins ON analyst_pins")
 
     for table in join_tables + child_tables + core_tables:
         op.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
 
     op.execute("DROP SEQUENCE IF EXISTS tracker_case_seq")
+    # A role cannot be dropped while it holds a privilege on anything that
+    # survives, and alembic_version survives a downgrade. A database stamped
+    # before the upgrade revoked that grant still carries it.
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anveshak_worker') THEN
+                REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anveshak_worker;
+                REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anveshak_worker;
+            END IF;
+        END
+        $$
+    """)
     op.execute("DROP ROLE IF EXISTS anveshak_worker")

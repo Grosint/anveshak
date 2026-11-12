@@ -6,10 +6,9 @@ Usage:
     assert "CREATE TABLE organizations" in migrations_sql()
 
 Tests must assert on what the migration set *contains*, never on a
-per-file path. Migrations 002-013 were squashed into
-``001_initial_schema.py`` and the originals moved to
-``services/api/migrations/archive/``; every test that hardcoded a
-version filename broke on that squash. Concatenating the live versions
+per-file path. Development migrations have been squashed into
+``001_initial_schema.py`` twice, and the originals deleted; every
+test that hardcoded a version filename broke on each squash. Concatenating the live versions
 directory survives the next squash too.
 """
 
@@ -25,11 +24,7 @@ MIGRATIONS_DIR = (
 
 @lru_cache(maxsize=1)
 def migrations_sql() -> str:
-    """Source of every live migration, concatenated in version order.
-
-    Excludes ``services/api/migrations/archive/``, which holds superseded
-    pre-squash migrations that no longer run.
-    """
+    """Source of every live migration, concatenated in version order."""
     files = sorted(MIGRATIONS_DIR.glob("*.py"))
     if not files:
         raise AssertionError(f"no migration files found in {MIGRATIONS_DIR}")

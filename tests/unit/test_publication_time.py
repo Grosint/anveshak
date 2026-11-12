@@ -172,20 +172,24 @@ class TestIngestPersistsBothTimestamps:
         assert column_count == len(placeholders)
 
 
-class TestMigrationRecordsTheBackfillDecision:
-    def test_migration_explains_why_existing_rows_stay_null(self):
-        from pathlib import Path
+class TestMigrationKeepsPublicationTimeHonest:
+    def test_migration_explains_why_a_missing_publication_time_is_null(self):
+        """captured_at is never copied in, so a NULL means the platform gave none."""
+        from tests.helpers.migrations import migrations_sql
 
-        migration = Path("services/api/migrations/versions/006_narrative_detection.py").read_text()
-        assert "published_at" in migration
-        assert "NULL" in migration
+        sql = migrations_sql()
+        assert "published_at" in sql
+        assert "captured_at is collection time" in sql
 
     def test_published_at_is_nullable(self):
-        from pathlib import Path
+        import re
 
-        migration = Path("services/api/migrations/versions/006_narrative_detection.py").read_text()
-        assert "published_at TIMESTAMPTZ" in migration
-        assert "published_at TIMESTAMPTZ NOT NULL" not in migration
+        from tests.helpers.migrations import migrations_sql
+
+        declarations = re.findall(r"\bpublished_at\s+TIMESTAMPTZ[^,\n]*", migrations_sql())
+        assert declarations, "no migration declares content_items.published_at"
+        for declaration in declarations:
+            assert "NOT NULL" not in declaration
 
 
 class TestPublicationTimeIsNotAFutureDate:

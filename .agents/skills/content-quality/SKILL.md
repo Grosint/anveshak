@@ -96,7 +96,7 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
 - `content_items.stance` and `content_items.hostility` are the exception on record.
   The Sentiment Timeline aggregates both per day across the whole content table.
   Both are constrained in the schema: stance to a closed set, hostility to 0.0 through 1.0.
-  See migration `006_narrative_detection.py` and `docs/narrative_detection_plan.md`.
+  See `content_items` in `services/api/migrations/versions/001_initial_schema.py` and `docs/narrative_detection_plan.md`.
 
 ## Content Enrichment at Ingest Time
 

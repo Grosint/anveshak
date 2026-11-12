@@ -18,7 +18,7 @@ import pytest
 from anveshak.api.db.signals import (
     acknowledge_signal,
     dismiss_signal,
-    list_signals,
+    list_signals_by_org,
 )
 
 from tests.conftest import LABELS_JSON
@@ -29,6 +29,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+ORG_ID = "org-integration-test"
 
 
 async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) -> None:
@@ -50,7 +52,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         topic_id,
         f"Signal Test {topic_id[:8]}",
         LABELS_JSON,
-        "org-integration-test",
+        ORG_ID,
     )
     await conn.execute(
         """
@@ -86,23 +88,26 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
 
 
 async def test_list_signals_returns_enriched_data(db_conn):
-    """list_signals should return signal with cluster label and topic name from JOINs."""
+    """list_signals_by_org should return signal with cluster label and topic name from JOINs."""
     topic_id = str(uuid.uuid4())
     cluster_id = str(uuid.uuid4())
     signal_id = str(uuid.uuid4())
 
     await _setup_signal(db_conn, topic_id, cluster_id, signal_id)
-    # list_signals is paginated: it returns (rows, total), not a bare list.
-    result, total = await list_signals(db_conn, "new")
+    # Paginated: it returns (rows, total), not a bare list.
+    result, total = await list_signals_by_org(db_conn, "new", ORG_ID)
 
     assert total >= 1
     matching = [s for s in result if s["id"] == signal_id]
-    assert len(matching) == 1, f"Signal {signal_id} not found in list_signals results"
+    assert len(matching) == 1, f"Signal {signal_id} not found in list_signals_by_org results"
     sig = matching[0]
     assert sig["cluster_label"] == "Test Cluster"
     assert sig["topic_name"] == f"Signal Test {topic_id[:8]}"
     assert sig["independent_source_count"] == 3
     assert sig["cluster_item_count"] == 5
+
+    other_org, _ = await list_signals_by_org(db_conn, "new", "org-that-does-not-own-it")
+    assert signal_id not in {s["id"] for s in other_org}
 
 
 async def test_acknowledge_signal_transitions_status(db_conn):
@@ -142,7 +147,7 @@ async def test_dismiss_signal_transitions_status(db_conn):
 
 
 async def test_list_signals_empty_when_no_matching_status(db_conn):
-    """list_signals with status that has no matches → empty page, zero total."""
-    result, total = await list_signals(db_conn, "nonexistent_status")
+    """list_signals_by_org with status that has no matches → empty page, zero total."""
+    result, total = await list_signals_by_org(db_conn, "nonexistent_status", ORG_ID)
     assert result == []
     assert total == 0
