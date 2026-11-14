@@ -1911,10 +1911,15 @@ make ps                        # Check container health
 `make up` is an alias for `make up-dev`.
 The observability stack - Prometheus, Grafana, Loki, Promtail, Alertmanager, cAdvisor and the two exporters - sits behind the Compose `observability` profile.
 It costs around 800 MB of container memory, which a developer laptop running the VM, the models and a browser does not have to spare.
-Start it with `make up-prod`, which also applies the production resource limits in `infra/compose.prod.yml`.
+Start it on a laptop with `make up-obs`.
+On a deployment VM, `make up-prod` also applies the production resource limits in `infra/compose.prod.yml`.
+When the VM's `.env` sets `ANVESHAK_GPU=true`, it adds the nvidia device reservations in `infra/compose.gpu.yml` as well.
+It refuses to run unless the VM's `.env` sets `DEPLOY_ENV=preprod` or `DEPLOY_ENV=production`, which layers the committed profile in `infra/env/` over `.env`.
+See [ADR 0010](adr/0010-preprod-may-use-a-cloud-model.md).
 
 ```bash
-make up-prod                   # Application stack + observability + prod limits
+make up-obs                    # Application stack + observability (laptop)
+make up-prod                   # VM: + prod limits + the DEPLOY_ENV profile
 ```
 
 ### Production (k3s)

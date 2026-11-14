@@ -7,7 +7,11 @@ global:
   scrape_timeout: 10s
   external_labels:
     platform: anveshak
-    environment: ${ENVIRONMENT:-production}
+    # Prometheus expands ${VAR} in external labels, but not the ${VAR:-default}
+    # form, which rendered as an empty label. The default lives in compose,
+    # which passes ENVIRONMENT to this container. Grafana separates preprod
+    # from production on this label (ADR 0010).
+    environment: ${ENVIRONMENT}
 
 # Alerting rules (8G)
 rule_files:

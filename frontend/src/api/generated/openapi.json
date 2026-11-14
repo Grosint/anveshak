@@ -430,6 +430,30 @@
         "title": "CreateUserRequest",
         "type": "object"
       },
+      "DeploymentInfo": {
+        "description": "The environment name and the LLM provider it resolves to.\n\nCarries no key, endpoint or model name. Served without authentication so\nthe login page can show the banner too.",
+        "properties": {
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "llm_provider": {
+            "enum": [
+              "local",
+              "cloud",
+              "refused"
+            ],
+            "title": "Llm Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "llm_provider"
+        ],
+        "title": "DeploymentInfo",
+        "type": "object"
+      },
       "GenerateReportRequest": {
         "properties": {
           "credibility_min": {
@@ -2253,6 +2277,28 @@
         "summary": "Get Vision For Content",
         "tags": [
           "vision"
+        ]
+      }
+    },
+    "/api/v1/deployment": {
+      "get": {
+        "description": "The environment and LLM provider, for the workbench banner.\n\nUnauthenticated, like /health, so the login page shows the banner too.\n/health is not reachable through the frontend proxy, which forwards\n/api/ only.",
+        "operationId": "deployment_api_v1_deployment_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Deployment",
+        "tags": [
+          "health"
         ]
       }
     },
@@ -10545,7 +10591,13 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Health Health Get",
+                  "type": "object"
+                }
               }
             },
             "description": "Successful Response"

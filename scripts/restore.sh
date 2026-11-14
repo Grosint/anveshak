@@ -9,20 +9,39 @@
 #
 # Usage:
 #   ./scripts/restore.sh ./backups/anveshak_20260417_120000
+#   ./scripts/restore.sh --postgres-only ./backups/anveshak_20260417_120000
+#
+# --postgres-only restores the database alone, which is what a deploy
+# rollback needs. Redis is left as it is because it holds live counters, the
+# X read budget among them (rule 11), and rewinding them to the backup would
+# let the platform spend reads it has already spent.
+#
+# Stop every service that writes to PostgreSQL first. A service left running
+# reconnects between the drop and the restore and writes into a half-built
+# database. deploy.sh rollback does this for you.
 #
 # WARNING: This replaces the current database! Back up first if needed.
 # =============================================================================
 
 set -euo pipefail
 
+POSTGRES_ONLY=false
+if [ "${1:-}" = "--postgres-only" ]; then
+    POSTGRES_ONLY=true
+    shift
+fi
+
 if [ $# -lt 1 ]; then
-    echo "Usage: $0 <backup-directory>"
+    echo "Usage: $0 [--postgres-only] <backup-directory>"
     echo "Example: $0 ./backups/anveshak_20260417_120000"
     exit 1
 fi
 
 BACKUP_DIR="$1"
-COMPOSE="docker compose --env-file .env -p anveshak -f infra/compose.yml"
+# `make backup` and `make restore` pass the compose command the stack runs
+# with, deployment profile and prod overlay included (ADR 0010). The default
+# is the development stack, for a direct run on a laptop.
+COMPOSE="${COMPOSE:-docker compose --env-file .env -p anveshak -f infra/compose.yml}"
 
 # Colors
 RED='\033[0;31m'
@@ -65,29 +84,40 @@ read -r
 if [ -f "${BACKUP_DIR}/postgres.dump" ]; then
     log "Restoring PostgreSQL..."
 
-    # Drop and recreate the database
-    ${COMPOSE} exec -T postgres psql -U anveshak -d postgres \
-        -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='anveshak' AND pid <> pg_backend_pid();" \
-        > /dev/null 2>&1 || true
-    ${COMPOSE} exec -T postgres psql -U anveshak -d postgres \
-        -c "DROP DATABASE IF EXISTS anveshak;" > /dev/null 2>&1
-    ${COMPOSE} exec -T postgres psql -U anveshak -d postgres \
-        -c "CREATE DATABASE anveshak OWNER anveshak;" > /dev/null 2>&1
+    # Drop and recreate the database. WITH (FORCE) terminates the sessions
+    # still connected, which a plain DROP refuses to run against.
+    ${COMPOSE} exec -T postgres psql -U anveshak -d postgres -v ON_ERROR_STOP=1 \
+        -c "DROP DATABASE IF EXISTS anveshak WITH (FORCE);" > /dev/null
+    ${COMPOSE} exec -T postgres psql -U anveshak -d postgres -v ON_ERROR_STOP=1 \
+        -c "CREATE DATABASE anveshak OWNER anveshak;" > /dev/null
 
-    # Restore from dump
-    if cat "${BACKUP_DIR}/postgres.dump" | ${COMPOSE} exec -T postgres pg_restore \
+    # Restore from dump. Any error stops the restore and rolls the whole of it
+    # back, so the database is either the backup or visibly empty, never a
+    # partial copy reported as restored.
+    if ${COMPOSE} exec -T postgres pg_restore \
         -U anveshak \
         -d anveshak \
         --no-owner \
         --no-privileges \
-        2>/dev/null; then
+        --exit-on-error \
+        --single-transaction \
+        < "${BACKUP_DIR}/postgres.dump"; then
         ok "PostgreSQL restored"
     else
-        # pg_restore returns non-zero on warnings — check if data is there
-        printf "${YELLOW}  ⚠${NC} pg_restore had warnings (usually harmless)\n"
+        err "pg_restore failed: database anveshak is empty, not restored"
+        exit 1
     fi
 else
+    if [ "${POSTGRES_ONLY}" = true ]; then
+        err "No postgres.dump in ${BACKUP_DIR}"
+        exit 1
+    fi
     printf "${YELLOW}  ⚠${NC} No postgres.dump found — skipping\n"
+fi
+
+if [ "${POSTGRES_ONLY}" = true ]; then
+    printf "\n${GREEN}Restore complete (PostgreSQL only).${NC}\n"
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------
@@ -114,7 +144,7 @@ fi
 if [ -f "${BACKUP_DIR}/media.tar.gz" ]; then
     log "Restoring media assets..."
     docker run --rm \
-        -v anveshak_media_store:/data \
+        -v anveshak_vision_media:/data \
         -v "$(realpath "${BACKUP_DIR}"):/backup:ro" \
         alpine:3.19 \
         sh -c 'cd /data && tar xzf /backup/media.tar.gz' 2>/dev/null

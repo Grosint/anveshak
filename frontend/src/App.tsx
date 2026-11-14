@@ -5,6 +5,7 @@ import { homePath, isPlatformAdmin } from './lib/roles'
 import { WSProvider } from './contexts/WSContext'
 import { ProvenanceProvider } from './contexts/ProvenanceContext'
 import Layout from './components/ui/Layout'
+import DeploymentBanner from './components/ui/DeploymentBanner'
 import Login from './pages/Login'
 import TopicsDashboard from './pages/TopicsDashboard'
 import TopicWorkspace from './pages/TopicWorkspace'
@@ -92,49 +93,55 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <ErrorBoundary>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route
-          element={
-            <ProtectedRoute>
-              <WSProvider>
-                <ProvenanceProvider>
-                  <Layout />
-                </ProvenanceProvider>
-              </WSProvider>
-            </ProtectedRoute>
-          }
-        >
-          <Route path="/" element={<HomeRedirect />} />
-          <Route element={<OrgScopedRoutes />}>
-            <Route path="/topics" element={<TopicsDashboard />} />
-            <Route path="/topics/:topicId" element={<TopicWorkspace />} />
-            <Route path="/topics/:topicId/content" element={<TopicWorkspace />} />
-            <Route path="/topics/:topicId/map" element={<TopicWorkspace />} />
-            <Route path="/topics/:topicId/situations/:situationId" element={<SituationDetail />} />
-            <Route path="/vision" element={<ImageAnalysis />} />
-            <Route path="/signals" element={<SignalsInbox />} />
-            {/* Triage is a different task from monitoring, so the inbox is
-                its own top-level page rather than a tab. Issue #26. */}
-            <Route path="/candidates" element={<CandidateInbox />} />
-            <Route path="/cases" element={<Cases />} />
-            <Route path="/cases/:caseId" element={<CaseDetail />} />
-            {/* Legacy redirects: Trackers → Cases */}
-            <Route path="/trackers" element={<Navigate to="/cases" replace />} />
-            <Route path="/trackers/:trackerId" element={<TrackerRedirect />} />
-          </Route>
-          <Route path="/analytics" element={<Navigate to="/settings/dashboard" replace />} />
-          <Route path="/settings/:tab" element={<Settings />} />
-          <Route path="/settings" element={<Settings />} />
-          {/* Redirects for old routes */}
-          <Route path="/sources" element={<Navigate to="/settings/sources" replace />} />
-          <Route path="/source-health" element={<Navigate to="/settings/sources" replace />} />
-          <Route path="/users" element={<Navigate to="/settings/users" replace />} />
-          <Route path="/reports" element={<Navigate to="/topics" replace />} />
-          <Route path="/schedules" element={<Navigate to="/topics" replace />} />
-        </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      {/* The banner takes its own height; every page fills what is left. */}
+      <div className="flex flex-col h-screen">
+        <DeploymentBanner />
+        <div className="flex-1 min-h-0 overflow-auto">
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route
+              element={
+                <ProtectedRoute>
+                  <WSProvider>
+                    <ProvenanceProvider>
+                      <Layout />
+                    </ProvenanceProvider>
+                  </WSProvider>
+                </ProtectedRoute>
+              }
+            >
+              <Route path="/" element={<HomeRedirect />} />
+              <Route element={<OrgScopedRoutes />}>
+                <Route path="/topics" element={<TopicsDashboard />} />
+                <Route path="/topics/:topicId" element={<TopicWorkspace />} />
+                <Route path="/topics/:topicId/content" element={<TopicWorkspace />} />
+                <Route path="/topics/:topicId/map" element={<TopicWorkspace />} />
+                <Route path="/topics/:topicId/situations/:situationId" element={<SituationDetail />} />
+                <Route path="/vision" element={<ImageAnalysis />} />
+                <Route path="/signals" element={<SignalsInbox />} />
+                {/* Triage is a different task from monitoring, so the inbox is
+                    its own top-level page rather than a tab. Issue #26. */}
+                <Route path="/candidates" element={<CandidateInbox />} />
+                <Route path="/cases" element={<Cases />} />
+                <Route path="/cases/:caseId" element={<CaseDetail />} />
+                {/* Legacy redirects: Trackers → Cases */}
+                <Route path="/trackers" element={<Navigate to="/cases" replace />} />
+                <Route path="/trackers/:trackerId" element={<TrackerRedirect />} />
+              </Route>
+              <Route path="/analytics" element={<Navigate to="/settings/dashboard" replace />} />
+              <Route path="/settings/:tab" element={<Settings />} />
+              <Route path="/settings" element={<Settings />} />
+              {/* Redirects for old routes */}
+              <Route path="/sources" element={<Navigate to="/settings/sources" replace />} />
+              <Route path="/source-health" element={<Navigate to="/settings/sources" replace />} />
+              <Route path="/users" element={<Navigate to="/settings/users" replace />} />
+              <Route path="/reports" element={<Navigate to="/topics" replace />} />
+              <Route path="/schedules" element={<Navigate to="/topics" replace />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
+      </div>
     </ErrorBoundary>
   )
 }

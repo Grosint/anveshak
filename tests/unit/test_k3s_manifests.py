@@ -147,6 +147,7 @@ class TestLivenessProbes:
         "api.yml",
         "analyst.yml",
         "ollama.yml",
+        "redis.yml",
         "scraper.yml",
         "reporter.yml",
         "vision.yml",

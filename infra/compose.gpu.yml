@@ -1,0 +1,36 @@
+# =============================================================================
+# Anveshak - NVIDIA GPU reservations for a deployment VM
+#
+# Hardware is a property of the VM, not of the deployment environment, so this
+# overlay is chosen by the per-VM .env key ANVESHAK_GPU rather than by the
+# preprod or production profile in infra/env/. The Makefile adds it after
+# infra/compose.prod.yml when ANVESHAK_GPU=true, and `make gpu-check` refuses
+# to start the stack when the Docker daemon has no nvidia runtime.
+#
+# Without this file the same services run on CPU. A CPU-only VM cannot load
+# it: Docker refuses a container that reserves a device driver it lacks.
+#
+# Holds the device reservations only. Every other production setting stays in
+# compose.prod.yml, so a GPU VM and a CPU VM differ in nothing else.
+# tests/unit/test_gpu_overlay.py pins that.
+# =============================================================================
+
+services:
+
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  analyse-vision-worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

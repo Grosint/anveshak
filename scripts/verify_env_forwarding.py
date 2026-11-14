@@ -10,6 +10,10 @@ This checks the reverse direction, which is the one that bites: a variable
 documented in `.env.example` that `infra/compose.yml` never references. Either
 compose is missing the forward, or the variable is dead and should be deleted.
 
+It also checks the committed deployment profiles in `infra/env/` (ADR 0010):
+every key a profile sets must be documented in `.env.example` and forwarded by
+compose, or the profile silently changes nothing.
+
 Both failures are reported separately, because the fixes are opposite:
 
   UNFORWARDED  a settings field or os.getenv() reader exists  -> add to compose
@@ -31,6 +35,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 COMPOSE = REPO_ROOT / "infra" / "compose.yml"
+# Committed deployment profiles layered over .env (ADR 0010).
+PROFILE_DIR = REPO_ROOT / "infra" / "env"
+# The profiles that must exist. A missing one would let the check below pass
+# over nothing, which is how a gitignored profile went unnoticed.
+REQUIRED_PROFILES = ("preprod.env", "production.env")
 SOURCE_ROOTS = (REPO_ROOT / "services", REPO_ROOT / "sdk")
 
 # Variables that are deliberately not in compose.yml, with a reason each.
@@ -49,13 +58,20 @@ EXEMPT_VARS: dict[str, str] = {
     "ANVESHAK_DEMO_ADMIN_PASSWORD": "host-only, read by scripts/seed_demo_org.py",
     "ANVESHAK_DEMO_SUPERADMIN_USERNAME": "host-only, read by scripts/seed_demo_org.py",
     "ANVESHAK_DEMO_SUPERADMIN_PASSWORD": "host-only, read by scripts/seed_demo_org.py",
-    "ANVESHAK_ALLOW_DEMO_SEED": "host-only opt-in for seeding demo accounts in production",
+    "ANVESHAK_ALLOW_DEMO_SEED": "host-only opt-in for seeding demo accounts outside development",
     "ANVESHAK_ALLOW_REPLAY_RESET": "host-only guard for scripts/replay_corpus.py --reset",
     # The organisation a host-side run belongs to, read by the corpus import,
     # the Replay, the Source rubric and the demonstration assertions. A service
     # that read it would be a service scoping itself from a file rather than
     # from the request, which is the opposite of how org scope works here.
     "SEED_ORG_ID": "host-only default --org-id for the corpus, Replay and assertion scripts",
+    # The deployment's public domain, set by the committed profiles in
+    # infra/env/. Host-side configuration: `make nginx-install` renders the
+    # host nginx config from it, and no service reads it. API_ALLOWED_ORIGINS
+    # carries the domain-derived value the api does read.
+    "ANVESHAK_DOMAIN": "host-only, rendered into host nginx by make nginx-install",
+    "DEPLOY_ENV": "host-only, picks the infra/env/ profile the Makefile and deploy.sh layer",
+    "ANVESHAK_GPU": "host-only, the Makefile adds infra/compose.gpu.yml when true",
 }
 
 # Matches `FOO=` at the start of a line in a .env file.
@@ -130,6 +146,39 @@ def os_env_readers() -> set[str]:
     return names
 
 
+def profile_keys(path: Path) -> dict[str, int]:
+    """Return {VAR: line number} for every assignment in a profile file."""
+    found: dict[str, int] = {}
+    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+        match = _ENV_ASSIGN.match(line.strip())
+        if match:
+            found.setdefault(match.group(1), lineno)
+    return found
+
+
+def profile_problems() -> list[str]:
+    """Return one line per profile key that is undocumented or unforwarded.
+
+    A profile key absent from .env.example is a setting nobody can look up. A
+    profile key compose never forwards is silently ignored: the profile looks
+    like it changes the deployment and changes nothing.
+    """
+    declared = set(env_example_vars())
+    forwarded = compose_vars()
+    problems: list[str] = []
+    for name in REQUIRED_PROFILES:
+        if not (PROFILE_DIR / name).is_file():
+            problems.append(f"infra/env/{name} is missing; it must be committed (ADR 0010)")
+    for path in sorted(PROFILE_DIR.glob("*.env")):
+        rel = path.relative_to(REPO_ROOT)
+        for var, lineno in sorted(profile_keys(path).items()):
+            if var not in declared:
+                problems.append(f"{var}  ({rel}:{lineno}) is not documented in .env.example")
+            if var not in forwarded and var not in EXEMPT_VARS:
+                problems.append(f"{var}  ({rel}:{lineno}) is never forwarded by infra/compose.yml")
+    return problems
+
+
 def main() -> int:
     declared = env_example_vars()
     forwarded = compose_vars()
@@ -143,9 +192,18 @@ def main() -> int:
             continue
         (unforwarded if var in readers else dead).append((var, lineno))
 
-    if not unforwarded and not dead:
+    profiles = profile_problems()
+
+    if not unforwarded and not dead and not profiles:
         print(f"OK: all {len(declared)} .env.example vars are forwarded in infra/compose.yml")
+        print("OK: every infra/env/*.env profile key is documented and forwarded")
         return 0
+
+    if profiles:
+        print(f"\nPROFILE ({len(profiles)}) - deployment profile keys that change nothing.\n")
+        for line in profiles:
+            print(f"  {line}")
+        print("\n  Fix: document the key in .env.example and forward it in compose.")
 
     if unforwarded:
         print(
@@ -164,7 +222,10 @@ def main() -> int:
             print(f"  {var}  (.env.example:{lineno})")
         print("\n  Fix: delete from .env and .env.example, or wire up a reader.")
 
-    print(f"\nFAILED: {len(unforwarded) + len(dead)} of {len(declared)} vars unaccounted for")
+    print(
+        f"\nFAILED: {len(unforwarded) + len(dead)} of {len(declared)} vars unaccounted for, "
+        f"{len(profiles)} profile problem(s)"
+    )
     return 1
 
 

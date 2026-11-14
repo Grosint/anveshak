@@ -11,6 +11,9 @@ x-common-env: &common-env
   REDIS_URL: redis://redis:6379/0
   OLLAMA_BASE_URL: http://ollama:11434
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # json unless set, so a deployment that forgets it still ships logs Loki
+  # can parse. Development sets console in .env.
+  LOG_FORMAT: ${LOG_FORMAT:-json}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   # Tracing is opt-in. configure_tracing() is a no-op unless OTEL_ENABLED=true,
   # and logs tracing.disabled with the reason when it is off.
@@ -18,22 +21,29 @@ x-common-env: &common-env
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
 
-# Cloud inference is a development convenience, off by default, and refused
-# outside LLM_CLOUD_ALLOWED_ENVIRONMENTS. See docs/adr/0002-cloud-model-guard.md.
+# Cloud inference is off by default, and refused outside
+# LLM_CLOUD_ALLOWED_ENVIRONMENTS. See docs/adr/0002-cloud-model-guard.md and
+# docs/adr/0010-preprod-may-use-a-cloud-model.md.
 #
-# Deliberately not in x-common-env: LLM_CLOUD_API_KEY would then reach the
-# scraper, social, vision and api containers, none of which call an LLM.
-x-llm-env: &llm-env
+# The keyless part, which says which provider a deployment uses. The api reads
+# it to report the provider on /health and in the workbench banner, and to
+# skip the Ollama warm-up when inference is not local. It carries no key.
+x-llm-disclosure-env: &llm-disclosure-env
   LLM_CLOUD_ENABLED: ${LLM_CLOUD_ENABLED:-false}
   LLM_CLOUD_PROVIDER: ${LLM_CLOUD_PROVIDER:-}
   LLM_CLOUD_MODEL: ${LLM_CLOUD_MODEL:-}
-  LLM_CLOUD_API_KEY: ${LLM_CLOUD_API_KEY:-}
   LLM_CLOUD_BASE_URL: ${LLM_CLOUD_BASE_URL:-}
+  LLM_CLOUD_ALLOWED_ENVIRONMENTS: ${LLM_CLOUD_ALLOWED_ENVIRONMENTS:-["development","test","local"]}
+
+# Deliberately not in x-common-env: LLM_CLOUD_API_KEY would then reach the
+# scraper, social, vision and api containers, none of which call an LLM.
+x-llm-env: &llm-env
+  <<: *llm-disclosure-env
+  LLM_CLOUD_API_KEY: ${LLM_CLOUD_API_KEY:-}
   LLM_CLOUD_TIMEOUT_S: ${LLM_CLOUD_TIMEOUT_S:-120}
   LLM_CLOUD_MAX_TOKENS: ${LLM_CLOUD_MAX_TOKENS:-2048}
   LLM_CLOUD_AUTH_HEADER: ${LLM_CLOUD_AUTH_HEADER:-x-api-key}
   LLM_CLOUD_EXTRA_HEADERS: ${LLM_CLOUD_EXTRA_HEADERS:-}
-  LLM_CLOUD_ALLOWED_ENVIRONMENTS: ${LLM_CLOUD_ALLOWED_ENVIRONMENTS:-["development","test","local"]}
 
 # The virtual clock exists so a Replay can run detection at the date the
 # evidence existed. Off by default, and an override is refused rather than
@@ -132,6 +142,7 @@ x-analyst-worker-env: &analyst-worker-env
   SITUATION_NAMING_MAX_CHARS: ${SITUATION_NAMING_MAX_CHARS:-6000}
   SITUATION_NAMING_MAX_TOKENS: ${SITUATION_NAMING_MAX_TOKENS:-128}
   SITUATION_NAMING_TIMEOUT_S: ${SITUATION_NAMING_TIMEOUT_S:-300}
+  GEOCODE_CACHE_TTL_S: ${GEOCODE_CACHE_TTL_S:-2592000}
   EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
   # Credibility auto-update. The drop/boost deltas must stay >= their
   # matching MIN_AUTO_ threshold or the noise filter silently swallows every
@@ -207,10 +218,22 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 256m
+    # noeviction, never an LRU policy. Redis holds state with no other copy:
+    # the X monthly read counter (rule 11), the other quota counters, queued
+    # ARQ job payloads and the WhatsApp buffer. The X counter and ARQ payloads
+    # carry a TTL, so volatile-lru evicts them too. noeviction refuses the
+    # write with an OOM error instead. The RedisMemoryHigh alert warns first,
+    # but only with the observability profile up, since redis-exporter runs
+    # there. Every cache-like key must carry its own TTL as a result.
+    # maxmemory stays at most 65% of mem_limit. Fork copy-on-write during
+    # BGSAVE and AOF rewrite, buffers and fragmentation are not counted against
+    # maxmemory, and if they reach mem_limit the kernel kills Redis before
+    # noeviction can refuse a write.
+    # See docs/redis_connection_plan.md section 2.1.
     command: >
       redis-server
-      --maxmemory 200mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory 160mb
+      --maxmemory-policy noeviction
       --save 60 1
       --appendonly yes
       --appendfsync everysec
@@ -286,7 +309,7 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     environment:
-      <<: *common-env
+      <<: [*common-env, *llm-disclosure-env]
       TIMELINE_DAILY_BUCKET_MAX_DAYS: ${TIMELINE_DAILY_BUCKET_MAX_DAYS:-90}
       TIMELINE_CONSTRAINED_PLATFORMS: ${TIMELINE_CONSTRAINED_PLATFORMS:-["twitter","instagram"]}
       # Read to show which shared identifiers bound a Situation (#63).
@@ -1008,6 +1031,9 @@ services:
     image: prom/prometheus:latest
     restart: unless-stopped
     mem_limit: 512m
+    # Read by the environment external label in prometheus.yml.
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"

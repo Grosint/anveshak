@@ -250,7 +250,7 @@ _SQL_SITUATION_EVIDENCE = (
           AND ci.org_id = $3
           AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     )
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # Each signal at the latest Publication Time among its evidence. A signal with
@@ -280,7 +280,7 @@ SQL_SITUATION_TIMELINE = (
     GROUP BY sg.situation_id, sg.id, sg.signal_type, sg.description,
              sg.cluster_id, sg.evidence, sg.created_at
     ORDER BY MAX(ci.published_at) NULLS LAST, sg.created_at, sg.id
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # The UTC days on which member content was published, up to the Reference
@@ -298,7 +298,7 @@ SQL_SITUATION_ACTIVITY_DAYS = (
       AND ci.published_at <= $4
       AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     ORDER BY mc.situation_id, day
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # The footnote: items of the Situation that cannot be placed on a timeline.
@@ -321,7 +321,7 @@ SQL_SITUATION_UNDATED_ITEMS = (
         JOIN content_items ci ON ci.id = e.item_id
         WHERE ci.published_at IS NULL
     ) undated
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # The items behind one entry, dated ones first and oldest first, then by
@@ -343,7 +343,7 @@ SQL_SITUATION_SIGNAL_EVIDENCE = (
     LEFT JOIN content_items ci ON ci.id = e.item_id
     LEFT JOIN sources so ON so.id = ci.source_id
     ORDER BY ci.published_at NULLS LAST, so.name, ci.id
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # Identifiers carried by two or more live member clusters, the same way
@@ -363,7 +363,7 @@ SQL_SITUATION_BINDING_IDENTIFIERS = (
       AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     GROUP BY ee.entity_type, lower(ee.entity_text)
     HAVING COUNT(DISTINCT mc.id) >= 2
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 
@@ -466,7 +466,7 @@ SQL_LINK_SITUATION_SIGNALS_TO_CASE = (
     JOIN signals sg ON sg.cluster_id = mc.id AND sg.topic_id = $2
     ON CONFLICT (tracker_id, signal_id) DO NOTHING
     RETURNING signal_id
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 # The Case starts with the Situation's member items as confirmed seed
@@ -486,7 +486,7 @@ SQL_SEED_CASE_FROM_SITUATION = (
       AND COALESCE(ci.content_quality, 'good') != 'low_quality'
     ON CONFLICT (tracker_id, content_item_id) DO NOTHING
     RETURNING content_item_id
-"""
+"""  # nosec B608 - constant concatenation, every value is a bind param
 )
 
 

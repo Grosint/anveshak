@@ -1,7 +1,10 @@
 """Redis cache for geocoded coordinates.
 
-No expiry — coordinates don't change. Fail-open on Redis errors.
-Explicit invalidation via geocode_cache_invalidate().
+geocoded_locations in Postgres is the durable copy; this is a cache in front of
+it. Keys expire ``settings.geocode_cache_ttl_s`` after their last hit. Coordinates do not
+change, but Redis runs maxmemory-policy noeviction, so a key with no TTL stays
+forever and the key space grows with every new place name.
+Fail-open on Redis errors. Explicit invalidation via geocode_cache_invalidate().
 """
 
 from __future__ import annotations
@@ -10,6 +13,8 @@ import json
 from typing import Any
 
 import structlog
+
+from .settings import settings
 
 log = structlog.get_logger(__name__)
 
@@ -27,10 +32,16 @@ async def geocode_cache_get(
 ) -> dict[str, Any] | None:
     """Look up geocoded coordinates from Redis cache.
 
+    A hit resets the key's TTL with GETEX, so the expiry slides. That also
+    gives a TTL to keys written before the cache had one: they are the hot
+    places, the ones that keep hitting, and would otherwise never expire.
     Returns None on miss or Redis error (fail-open).
     """
     try:
-        raw = await redis.get(_cache_key(entity_text_normalized, entity_type))
+        raw = await redis.getex(
+            _cache_key(entity_text_normalized, entity_type),
+            ex=settings.geocode_cache_ttl_s,
+        )
         if raw is None:
             return None
         return json.loads(raw)
@@ -55,13 +66,14 @@ async def geocode_cache_set(
 ) -> None:
     """Store geocoded coordinates in Redis cache.
 
-    No expiry — coordinates don't change. Fail-open on Redis errors.
+    Expires after ``settings.geocode_cache_ttl_s``. Fail-open on Redis errors.
     """
     payload = json.dumps({"lat": lat, "lon": lon, "src": source, "conf": confidence})
     try:
         await redis.set(
             _cache_key(entity_text_normalized, entity_type),
             payload,
+            ex=settings.geocode_cache_ttl_s,
         )
     except Exception:
         log.warning(

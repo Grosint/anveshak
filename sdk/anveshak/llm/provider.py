@@ -5,9 +5,11 @@ into a deployment. It does that with three properties.
 
 1. ``LLM_CLOUD_ENABLED`` defaults to false, so nothing reaches a cloud
    provider unless someone set it deliberately.
-2. ``ENVIRONMENT=production`` together with the flag on raises rather than
-   warns, so a misconfiguration stops a deployment instead of degrading into
-   a data leak.
+2. An environment outside ``LLM_CLOUD_ALLOWED_ENVIRONMENTS`` together with
+   the flag on raises rather than warns, and so does a worker starting with
+   that configuration, so a misconfiguration stops a deployment instead of
+   degrading into a data leak. Production is never on the allowlist; preprod
+   is, on a preprod VM only (ADR 0010).
 3. A half-configured cloud provider is refused too. Falling back to local on
    a missing key would be exactly the silent degradation the rest of this
    codebase spends its effort preventing.
@@ -78,27 +80,37 @@ def payload_hash(payload: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _refusal_reason(settings: LLMProviderSettings) -> str | None:
+def _environment_allowed(settings: LLMProviderSettings) -> bool:
+    """True when ENVIRONMENT is on LLM_CLOUD_ALLOWED_ENVIRONMENTS."""
+    environment = settings.environment.strip().lower()
+    allowed = {name.strip().lower() for name in settings.llm_cloud_allowed_environments}
+    return environment in allowed
+
+
+def _refusal_reason(settings: LLMProviderSettings, *, check_key: bool = True) -> str | None:
     """Return why cloud access is refused, or None when it is permitted.
 
     Only called once the flag is on. Deny by default at every step: an
     unrecognised environment, an incomplete configuration, or a non-HTTPS
     endpoint all refuse rather than proceed.
+
+    ``check_key=False`` skips the API key check, for a process that is
+    deliberately not given the key and only reports which provider the
+    deployment uses.
     """
     environment = settings.environment.strip().lower()
-    allowed = {name.strip().lower() for name in settings.llm_cloud_allowed_environments}
-    if environment not in allowed:
+    if not _environment_allowed(settings):
         return (
             f"LLM_CLOUD_ENABLED is true in environment {environment!r}, which is "
-            f"not in LLM_CLOUD_ALLOWED_ENVIRONMENTS. Cloud inference is a "
-            "development-only convenience; intel data never leaves the "
-            "deployment boundary. See ADR 0002."
+            "not in LLM_CLOUD_ALLOWED_ENVIRONMENTS. Cloud inference is "
+            "permitted only in development and on a preprod VM; intel data "
+            "never leaves a production deployment. See ADR 0002 and ADR 0010."
         )
     if not settings.llm_cloud_provider:
         return "LLM_CLOUD_ENABLED is true but LLM_CLOUD_PROVIDER is not set"
     if not settings.llm_cloud_model:
         return "LLM_CLOUD_ENABLED is true but LLM_CLOUD_MODEL is not set"
-    if not settings.llm_cloud_api_key.get_secret_value():
+    if check_key and not settings.llm_cloud_api_key.get_secret_value():
         return "LLM_CLOUD_ENABLED is true but LLM_CLOUD_API_KEY is not set"
     if not settings.llm_cloud_base_url:
         return "LLM_CLOUD_ENABLED is true but LLM_CLOUD_BASE_URL is not set"
@@ -107,6 +119,25 @@ def _refusal_reason(settings: LLMProviderSettings) -> str | None:
             "LLM_CLOUD_BASE_URL must be https. The API key travels in a "
             "request header, and a plaintext endpoint puts it on the wire."
         )
+    headers_problem = _extra_headers_problem(settings.llm_cloud_extra_headers)
+    if headers_problem is not None:
+        # A provider that needs a version header rejects every call without
+        # it, so a typo would fail every job one at a time. Refused instead.
+        return f"LLM_CLOUD_EXTRA_HEADERS {headers_problem}"
+    return None
+
+
+def _extra_headers_problem(raw: str) -> str | None:
+    """Why LLM_CLOUD_EXTRA_HEADERS is unusable, or None when it is fine."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return f"is not valid JSON: {exc.msg}"
+    if not isinstance(parsed, dict):
+        return "must be a JSON object"
     return None
 
 
@@ -127,12 +158,15 @@ def resolve_provider(settings: LLMProviderSettings) -> str:
     return PROVIDER_CLOUD
 
 
-def describe_provider(settings: LLMProviderSettings) -> dict[str, Any]:
+def describe_provider(settings: LLMProviderSettings, *, check_key: bool = True) -> dict[str, Any]:
     """Describe the resolved provider for a startup log line.
 
     Never raises, because startup disclosure must survive a configuration that
     :func:`resolve_provider` refuses. A refused configuration is reported as
     ``provider="refused"`` with its reason.
+
+    ``check_key=False`` is for the api, which reports the provider on
+    ``/health`` and in the workbench banner but is never given the key.
     """
     if not settings.llm_cloud_enabled:
         return {
@@ -140,25 +174,50 @@ def describe_provider(settings: LLMProviderSettings) -> dict[str, Any]:
             "reason": "LLM_CLOUD_ENABLED is not set, using local inference",
         }
 
-    reason = _refusal_reason(settings)
+    reason = _refusal_reason(settings, check_key=check_key)
     if reason is not None:
         return {"provider": PROVIDER_REFUSED, "reason": reason}
 
     return {
         "provider": PROVIDER_CLOUD,
-        "reason": "LLM_CLOUD_ENABLED is set in a non-production environment",
+        "reason": (
+            f"LLM_CLOUD_ENABLED is set in environment {settings.environment!r}, "
+            "which is on LLM_CLOUD_ALLOWED_ENVIRONMENTS"
+        ),
         "cloud_provider": settings.llm_cloud_provider,
         "cloud_model": settings.llm_cloud_model,
     }
 
 
 def log_provider_startup(settings: LLMProviderSettings, service: str) -> None:
-    """Log which provider is in use and why, at INFO, at startup.
+    """Log which provider is in use and why, at startup, then enforce it.
 
     An analyst debugging a missing output at 2am needs to know why a feature
     is off, not just see no output.
+
+    Raises:
+        CloudProviderRefusedError: the configuration is refused. The reason is
+            logged at ERROR first. A worker that started anyway would fail
+            every LLM job one at a time, which is a degraded deployment
+            rather than a stopped one.
+        CloudProviderRefusedError: a cloud API key is present in an
+            environment off the allowlist, even with the flag off. A live key
+            in a production container is one flag away from use, and visible
+            in ``docker inspect``.
     """
     description = describe_provider(settings)
+    if description["provider"] == PROVIDER_REFUSED:
+        log.error("llm.provider_refused", service=service, **description)
+        raise CloudProviderRefusedError(description["reason"])
+    if settings.llm_cloud_api_key.get_secret_value() and not _environment_allowed(settings):
+        reason = (
+            f"LLM_CLOUD_API_KEY is set in environment "
+            f"{settings.environment.strip().lower()!r}, which is not in "
+            "LLM_CLOUD_ALLOWED_ENVIRONMENTS. Remove the key from this "
+            "deployment's .env. See ADR 0010."
+        )
+        log.error("llm.provider_refused", service=service, provider=PROVIDER_REFUSED, reason=reason)
+        raise CloudProviderRefusedError(reason)
     log.info("llm.provider_selected", service=service, **description)
 
 

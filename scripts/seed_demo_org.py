@@ -57,10 +57,15 @@ DEFAULT_DB_HOST = "localhost"
 DEFAULT_DB_PORT = "5433"
 DEFAULT_DB_NAME = "anveshak"
 
-# Seeding a production deployment with demonstration accounts, one of them
+# Seeding a real-data deployment with demonstration accounts, one of them
 # platform-wide, needs to be a decision rather than a side effect of `make
 # setup`. Same shape as ANVESHAK_ALLOW_LIVE.
-ALLOW_IN_PRODUCTION_VAR = "ANVESHAK_ALLOW_DEMO_SEED"
+ALLOW_OUTSIDE_DEVELOPMENT_VAR = "ANVESHAK_ALLOW_DEMO_SEED"
+
+# Environments that seed without the flag. An allowlist, never a denylist,
+# matching the clock and cloud model guards: "preprod", "staging" and "prod"
+# all hold real collected data and would pass a denylist of "production".
+SEED_ALLOWED_ENVIRONMENTS = frozenset({"development", "test", "local", "replay"})
 
 # A password shipped in .env.example is published, so it is not a password.
 PLACEHOLDER_PREFIX = "change-me"
@@ -380,18 +385,24 @@ def database_url(env: Mapping[str, str]) -> str:
 
 
 def check_environment_allows_seeding(env: Mapping[str, str]) -> None:
-    """Refuse a production deployment unless it opts in explicitly."""
-    if env.get("ENVIRONMENT", "development").lower() != "production":
+    """Refuse any environment off the allowlist unless it opts in explicitly."""
+    # Unset is refused, the same default LLMProviderSettings takes. A direct
+    # run on a VM without .env loaded must not seed a platform-wide account.
+    environment = env.get("ENVIRONMENT", "production").strip().lower()
+    if environment in SEED_ALLOWED_ENVIRONMENTS:
         return
-    if env.get(ALLOW_IN_PRODUCTION_VAR, "").lower() in ("1", "true", "yes"):
+    if env.get(ALLOW_OUTSIDE_DEVELOPMENT_VAR, "").lower() in ("1", "true", "yes"):
         log.info(
-            "seed.production_allowed",
-            reason=f"{ALLOW_IN_PRODUCTION_VAR} is set",
+            "seed.environment_allowed",
+            environment=environment,
+            reason=f"{ALLOW_OUTSIDE_DEVELOPMENT_VAR} is set",
         )
         return
     raise SeedConfigError(
-        "ENVIRONMENT=production: demonstration accounts, one of them "
-        f"platform-wide, are not seeded here unless {ALLOW_IN_PRODUCTION_VAR}=1"
+        f"ENVIRONMENT={environment}: demonstration accounts, one of them "
+        "platform-wide, are seeded only in "
+        f"{', '.join(sorted(SEED_ALLOWED_ENVIRONMENTS))} unless "
+        f"{ALLOW_OUTSIDE_DEVELOPMENT_VAR}=1"
     )
 
 

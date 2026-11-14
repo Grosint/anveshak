@@ -44,6 +44,12 @@ Terms used across the codebase and product. Canonical meanings only — no imple
 
 ## Cross-Cutting Concepts
 
+**Pre-prod** - A deployment that is production in every respect except one: its LLM calls go to a cloud model.
+Runs on its own VM with `DEPLOY_ENV=preprod`, on real collected data, and holds no client organisation or client data.
+Never promoted to production, because its database holds content that went through a cloud model.
+The workbench shows a banner on every page of it.
+See [ADR 0010](docs/adr/0010-preprod-may-use-a-cloud-model.md).
+
 **Convergence** — When the same identifier appears in multiple topics, indicating a connection between seemingly unrelated investigations. Detected via cross-topic identifier search.
 
 **Urgency** — The computed priority of a topic based on: unacknowledged signal count, new content in last 24h, and source health. Used to sort the Topics Dashboard so analysts see what needs attention first.

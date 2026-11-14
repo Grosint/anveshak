@@ -12,6 +12,7 @@ from anveshak.llm import (
     CloudProviderRefusedError,
     LLMProviderSettings,
     describe_provider,
+    log_provider_startup,
     payload_hash,
     resolve_provider,
 )
@@ -236,6 +237,71 @@ class TestStartupDisclosure:
         assert description["provider"] == "refused"
         assert description["reason"]
 
+    def test_keyless_disclosure_reports_cloud_without_the_key(self):
+        """The api is never given the key, but still reports the provider (ADR 0010)."""
+        description = describe_provider(
+            _settings(
+                environment="preprod",
+                llm_cloud_allowed_environments=["preprod"],
+                llm_cloud_enabled=True,
+                llm_cloud_provider="anthropic",
+                llm_cloud_model="claude-haiku-5-5",
+            ),
+            check_key=False,
+        )
+        assert description["provider"] == "cloud"
+
+    def test_keyless_disclosure_still_refuses_a_disallowed_environment(self):
+        description = describe_provider(
+            _settings(
+                environment="production",
+                llm_cloud_enabled=True,
+                llm_cloud_provider="anthropic",
+                llm_cloud_model="claude-haiku-5-5",
+            ),
+            check_key=False,
+        )
+        assert description["provider"] == "refused"
+
+    def test_keyed_disclosure_refuses_a_missing_key(self):
+        description = describe_provider(
+            _settings(
+                environment="preprod",
+                llm_cloud_allowed_environments=["preprod"],
+                llm_cloud_enabled=True,
+                llm_cloud_provider="anthropic",
+                llm_cloud_model="claude-haiku-5-5",
+            )
+        )
+        assert description["provider"] == "refused"
+
+
+class TestWorkerStartupEnforces:
+    """A worker on a refused configuration stops, rather than failing every job."""
+
+    def test_refused_configuration_raises_at_startup(self):
+        with pytest.raises(CloudProviderRefusedError):
+            log_provider_startup(
+                _settings(environment="production", llm_cloud_enabled=True),
+                service="test-worker",
+            )
+
+    def test_local_configuration_starts(self):
+        log_provider_startup(_settings(), service="test-worker")
+
+    def test_permitted_cloud_configuration_starts(self):
+        log_provider_startup(
+            _settings(
+                environment="preprod",
+                llm_cloud_allowed_environments=["preprod"],
+                llm_cloud_enabled=True,
+                llm_cloud_provider="anthropic",
+                llm_cloud_model="claude-haiku-5-5",
+                llm_cloud_api_key="key",
+            ),
+            service="test-worker",
+        )
+
 
 class TestNoProviderNameInServiceCode:
     def test_provider_names_come_from_settings(self):
@@ -288,3 +354,39 @@ class TestLocalHostStaysOnTheDeploymentBoundary:
 
         with pytest.raises(CloudProviderRefusedError):
             _assert_local_host(host)
+
+
+class TestPreprodStartupRefusals:
+    """ADR 0010: a misconfiguration stops the worker, not each job."""
+
+    def _preprod(self, **overrides):
+        base = {
+            "environment": "preprod",
+            "llm_cloud_allowed_environments": ["preprod"],
+            "llm_cloud_enabled": True,
+            "llm_cloud_provider": "anthropic",
+            "llm_cloud_model": "claude-haiku-5-5",
+            "llm_cloud_api_key": "key",
+        }
+        base.update(overrides)
+        return _settings(**base)
+
+    @pytest.mark.parametrize("headers", ['{"anthropic-version":', '["a"]', "not json"])
+    def test_unusable_extra_headers_are_refused(self, headers):
+        with pytest.raises(CloudProviderRefusedError, match="LLM_CLOUD_EXTRA_HEADERS"):
+            resolve_provider(self._preprod(llm_cloud_extra_headers=headers))
+
+    def test_valid_extra_headers_pass(self):
+        settings = self._preprod(llm_cloud_extra_headers='{"anthropic-version":"2023-06-01"}')
+        assert resolve_provider(settings) == "cloud"
+
+    def test_a_key_in_production_is_refused_even_with_the_flag_off(self):
+        """A live key in a production container is one flag away from use."""
+        with pytest.raises(CloudProviderRefusedError, match="LLM_CLOUD_API_KEY is set"):
+            log_provider_startup(
+                _settings(environment="production", llm_cloud_api_key="key"),
+                service="test-worker",
+            )
+
+    def test_a_key_in_development_with_the_flag_off_starts(self):
+        log_provider_startup(_settings(llm_cloud_api_key="key"), service="test-worker")

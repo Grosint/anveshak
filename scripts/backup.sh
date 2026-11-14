@@ -10,6 +10,14 @@
 # Usage:
 #   ./scripts/backup.sh                    # backup to ./backups/
 #   ./scripts/backup.sh /path/to/backups   # backup to custom directory
+#   ./scripts/backup.sh --postgres-only /path/to/backups
+#                                          # PostgreSQL only, as deploy.sh takes
+#
+# ANVESHAK_BACKUP_TARGET, when set, names the exact directory to write instead
+# of a timestamped one under the backup root. deploy.sh sets it so it can
+# record where the pre-deploy backup went. Not BACKUP_DIR: `make restore
+# BACKUP_DIR=...` exports that name, and a later backup in the same shell would
+# then overwrite the very backup a rollback depends on.
 #
 # Restore:
 #   ./scripts/restore.sh /path/to/backup-dir
@@ -17,10 +25,19 @@
 
 set -euo pipefail
 
+POSTGRES_ONLY=false
+if [ "${1:-}" = "--postgres-only" ]; then
+    POSTGRES_ONLY=true
+    shift
+fi
+
 BACKUP_ROOT="${1:-./backups}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-BACKUP_DIR="${BACKUP_ROOT}/anveshak_${TIMESTAMP}"
-COMPOSE="docker compose --env-file .env -p anveshak -f infra/compose.yml"
+BACKUP_DIR="${ANVESHAK_BACKUP_TARGET:-${BACKUP_ROOT}/anveshak_${TIMESTAMP}}"
+# `make backup` and `make restore` pass the compose command the stack runs
+# with, deployment profile and prod overlay included (ADR 0010). The default
+# is the development stack, for a direct run on a laptop.
+COMPOSE="${COMPOSE:-docker compose --env-file .env -p anveshak -f infra/compose.yml}"
 
 # Colors
 RED='\033[0;31m'
@@ -47,6 +64,11 @@ set -a
 source .env
 set +a
 
+# Never write over an existing backup.
+if [ -e "${BACKUP_DIR}/postgres.dump" ]; then
+    err "Refusing to overwrite an existing backup: ${BACKUP_DIR}/postgres.dump"
+    exit 1
+fi
 mkdir -p "${BACKUP_DIR}"
 log "Backup directory: ${BACKUP_DIR}"
 
@@ -66,6 +88,23 @@ if ${COMPOSE} exec -T postgres pg_dump \
 else
     err "PostgreSQL dump failed — is the container running?"
     exit 1
+fi
+
+# A dump that pg_dump reported as written can still be truncated, by a full
+# disk for example. Converting the whole archive to SQL and discarding it reads
+# and decompresses every data block, so a damaged archive fails here rather
+# than in the middle of a rollback. --list would only read the table of
+# contents at the front.
+if ! ${COMPOSE} exec -T postgres pg_restore --file=/dev/null \
+    < "${BACKUP_DIR}/postgres.dump"; then
+    err "PostgreSQL dump is not a readable archive: ${BACKUP_DIR}/postgres.dump"
+    exit 1
+fi
+ok "PostgreSQL dump verified"
+
+if [ "${POSTGRES_ONLY}" = true ]; then
+    printf "\n${GREEN}Backup complete:${NC} ${BACKUP_DIR} (PostgreSQL only)\n"
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------

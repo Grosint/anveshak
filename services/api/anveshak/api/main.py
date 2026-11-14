@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import make_asgi_app
 
 from .db.pool import close_pool, create_pool
+from .deployment import deployment_info, provider_reason
 from .metrics import REGISTRY as API_REGISTRY
 from .middleware.rate_limit import RateLimitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
@@ -50,6 +51,24 @@ from .signal_delivery import signal_delivery_loop
 log = structlog.get_logger(__name__)
 
 
+async def _warm_ollama() -> None:
+    """Load the cluster model into Ollama so the first request is not cold."""
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            await client.post(
+                f"{settings.ollama_host}/api/generate",
+                json={
+                    "model": settings.ollama_cluster_model,
+                    "prompt": "OK",
+                    "stream": False,
+                    "options": {"num_predict": 1},
+                },
+            )
+        log.info("ollama.warmed", model=settings.ollama_cluster_model)
+    except Exception as e:
+        log.warning("ollama.warmup_failed", error=str(e))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown lifecycle."""
@@ -72,21 +91,19 @@ async def lifespan(app: FastAPI):
         outlets=len(rubric.outlets),
     )
 
-    # Pre-warm Ollama (prevents cold-start during demo)
-    try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            await client.post(
-                f"{settings.ollama_host}/api/generate",
-                json={
-                    "model": settings.ollama_cluster_model,
-                    "prompt": "OK",
-                    "stream": False,
-                    "options": {"num_predict": 1},
-                },
-            )
-        log.info("ollama.warmed", model=settings.ollama_cluster_model)
-    except Exception as e:
-        log.warning("ollama.warmup_failed", error=str(e))
+    # Pre-warm Ollama (prevents cold-start during demo). Skipped when inference
+    # is not local: on preprod Ollama runs with no model pulled (ADR 0010), and
+    # the warm-up would only log a failure that means nothing.
+    deployment = deployment_info()
+    if deployment.llm_provider != "local":
+        log.info(
+            "ollama.warmup_skipped",
+            llm_provider=deployment.llm_provider,
+            environment=deployment.environment,
+            reason=provider_reason(),
+        )
+    else:
+        await _warm_ollama()
 
     # Start signal delivery loop — polls DB for undelivered signals and
     # pushes them to connected WebSocket sessions (criteria 2.18, 2.29).

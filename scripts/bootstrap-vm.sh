@@ -101,7 +101,7 @@ systemctl restart docker
 
 # ─── Step 5: Install host packages ───────────────────────────────────────────
 echo "[5/9] Installing host packages..."
-apt-get install -y nginx certbot python3-certbot-nginx fail2ban unattended-upgrades jq htop tmux git make curl wget logrotate
+apt-get install -y nginx certbot fail2ban unattended-upgrades jq htop tmux git make curl wget logrotate
 
 # ─── Step 6: Create data directory structure ─────────────────────────────────
 echo "[6/9] Creating data directories..."
@@ -166,8 +166,10 @@ echo "=== Bootstrap Complete ==="
 echo "Docker:  $(docker --version 2>/dev/null || echo 'check after relogin')"
 if command -v nvidia-smi &> /dev/null; then
   echo "GPU:     $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || echo 'reboot needed')"
+  GPU_SETTING=true
 else
   echo "GPU:     none (CPU-only deployment)"
+  GPU_SETTING=false
 fi
 echo "Data:    $(df -h $DATA_DIR | tail -1 | awk '{print $2, "total,", $4, "free"}')"
 echo "Swap:    $(free -h | grep Swap | awk '{print $2}')"
@@ -178,8 +180,9 @@ echo "  2. After reboot verify GPU: nvidia-smi"
 echo "  3. Verify Docker GPU: docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi"
 echo "  4. Clone repo: cd /data && git clone <repo-url> anveshak"
 echo "  5. Configure: cd anveshak && cp .env.example .env && nano .env"
-echo "  6. Build: docker compose -p anveshak --env-file .env -f infra/compose.yml -f infra/compose.prod.yml build"
-echo "  7. Start: docker compose -p anveshak --env-file .env -f infra/compose.yml -f infra/compose.prod.yml up -d"
-echo "  8. Migrate: docker compose ... exec api python -m alembic upgrade head"
-echo "  9. Pull LLM: docker compose ... exec ollama ollama pull qwen2.5:14b"
-echo "  10. Create admin user — see docs/prod_deployment.md"
+echo "     (set DEPLOY_ENV=preprod or production, and ANVESHAK_GPU=${GPU_SETTING} for this VM)"
+echo "  6. Deploy: bash scripts/deploy.sh deploy (builds, migrates, starts with the profile)"
+echo "  7. Pull LLM: make pull-models (skipped by itself when the profile uses a cloud model)"
+echo "  8. First account: make create-superadmin, then create organisations and users in the workbench"
+echo "  9. Point DNS for the profile's ANVESHAK_DOMAIN (infra/env/<DEPLOY_ENV>.env) at this VM"
+echo " 10. nginx: make nginx-install, run the certbot command it prints, then make nginx-install again"

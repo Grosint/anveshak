@@ -20,7 +20,7 @@ from anveshak.clock import (
 )
 from anveshak.jobs import ANALYST_CONTROL_QUEUE, ANALYST_QUEUE
 from anveshak.jobs.observer import observe_arq_outcomes
-from anveshak.llm import LLMProviderSettings, log_provider_startup
+from anveshak.llm import LLMProviderSettings, log_provider_startup, resolve_provider
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
 from prometheus_client import start_http_server
@@ -801,9 +801,10 @@ async def _start_worker(ctx: dict, *, queue_name: str, service: str) -> None:
     """What both analyst workers do at startup, after loading their models."""
     # A disabled or degraded feature explains itself at startup. Without this,
     # local inference and a refused cloud configuration look identical.
-    log_provider_startup(LLMProviderSettings(), service=service)
+    provider_settings = LLMProviderSettings()
+    log_provider_startup(provider_settings, service=service)
     log_clock_startup(ClockSettings(), service=service)
-    log_confirmation_startup()
+    log_confirmation_startup(llm_provider=resolve_provider(provider_settings))
     # The counters below live in this process, so this process serves them.
     # The scheduler's /metrics is a different process and never sees them (#70).
     start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)

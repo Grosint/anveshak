@@ -17,28 +17,44 @@ def _make_redis():
 
 
 class TestGeocodeCache:
-    """Redis cache for geocoded coordinates — no expiry, fail-open."""
+    """Redis cache for geocoded coordinates - expires, fail-open."""
 
     async def test_cache_hit_returns_dict(self):
         from anveshak.analyst.geocoding_cache import geocode_cache_get
 
         redis = _make_redis()
-        redis.get.return_value = '{"lat": 19.07, "lon": 72.88, "src": "geonamescache", "conf": 0.9}'
+        redis.getex.return_value = (
+            '{"lat": 19.07, "lon": 72.88, "src": "geonamescache", "conf": 0.9}'
+        )
         result = await geocode_cache_get(redis, "mumbai", "GPE")
         assert result is not None
         assert result["lat"] == 19.07
-        redis.get.assert_awaited_once()
+        redis.getex.assert_awaited_once()
+
+    async def test_cache_hit_slides_the_ttl(self):
+        """A hit refreshes the TTL, which also bounds keys written before the TTL existed."""
+        from anveshak.analyst.geocoding_cache import geocode_cache_get
+        from anveshak.analyst.settings import settings
+
+        redis = _make_redis()
+        redis.getex.return_value = (
+            '{"lat": 19.07, "lon": 72.88, "src": "geonamescache", "conf": 0.9}'
+        )
+        await geocode_cache_get(redis, "mumbai", "GPE")
+        assert redis.getex.call_args.kwargs["ex"] == settings.geocode_cache_ttl_s
 
     async def test_cache_miss_returns_none(self):
         from anveshak.analyst.geocoding_cache import geocode_cache_get
 
         redis = _make_redis()
-        redis.get.return_value = None
+        redis.getex.return_value = None
         result = await geocode_cache_get(redis, "nonexistent", "GPE")
         assert result is None
 
-    async def test_cache_set_no_expiry(self):
+    async def test_cache_set_expires(self):
+        """Redis runs noeviction, so the cache key must carry its own TTL."""
         from anveshak.analyst.geocoding_cache import geocode_cache_set
+        from anveshak.analyst.settings import settings
 
         redis = _make_redis()
         await geocode_cache_set(
@@ -51,19 +67,14 @@ class TestGeocodeCache:
             confidence=0.9,
         )
         redis.set.assert_awaited_once()
-        # No expiry — coordinates don't change
-        call_kwargs = redis.set.call_args
-        # Should NOT pass ex or px (no TTL)
-        if call_kwargs.kwargs:
-            assert "ex" not in call_kwargs.kwargs
-            assert "px" not in call_kwargs.kwargs
+        assert redis.set.call_args.kwargs["ex"] == settings.geocode_cache_ttl_s
 
     async def test_cache_get_fail_open_on_redis_error(self):
         """Redis errors must not crash the pipeline."""
         from anveshak.analyst.geocoding_cache import geocode_cache_get
 
         redis = _make_redis()
-        redis.get.side_effect = ConnectionError("Redis down")
+        redis.getex.side_effect = ConnectionError("Redis down")
         result = await geocode_cache_get(redis, "mumbai", "GPE")
         assert result is None  # fail-open, not exception
 

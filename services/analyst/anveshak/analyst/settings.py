@@ -312,6 +312,12 @@ class AnalystSettings(BaseSettings):
     template_matching_enabled: bool = True  # match content against scam/fraud templates
     identifier_cluster_interval_s: int = 300  # identifier clustering loop interval (seconds)
 
+    # Redis TTL on anveshak:geocode:* cache keys. geocoded_locations in
+    # Postgres is the durable copy, so expiry costs one lookup, never data.
+    # Redis runs noeviction, so a cache key with no TTL stays until deleted
+    # and the key space grows with every new place name. 30 days by default.
+    geocode_cache_ttl_s: int = Field(default=2_592_000, ge=1)
+
     # Signal engine
     signal_check_interval_s: int = 300  # check every 5 minutes
 

@@ -33,7 +33,7 @@ Redis does not, and that is what section 1 fixes.
 | `anveshak:social:failures:{adapter_id}` | `services/social/anveshak/social/circuit_breaker.py:40` | none | breaker reopens closed, retries a dead adapter |
 | `anveshak:social:opened_at:{adapter_id}` | `services/social/anveshak/social/circuit_breaker.py:41` | none | as above |
 | `anveshak:social:last_poll_at` | `services/social/anveshak/social/backfill.py:21` | none | re-polls one window |
-| `anveshak:geocode:{type}:{text}` | `services/analyst/anveshak/analyst/geocoding_cache.py:19` | none, by design | re-geocodes, slower only |
+| `anveshak:geocode:{type}:{text}` | `services/analyst/anveshak/analyst/geocoding_cache.py:21` | `geocode_cache_ttl_s`, 30 days after last hit | re-reads `geocoded_locations`, slower only |
 | `scraper:seen:{sha256}` | `services/scraper/anveshak/scraper/jobs.py:135` | `scraper_url_seen_ttl_s` | re-fetch, harmless, `content_hash` dedups at the database |
 | `anveshak:scheduler:<name>:health-check` | `sdk/anveshak/heartbeat.py:56` | 120s | healthcheck flaps |
 
@@ -245,37 +245,133 @@ An explicit owner plus a failing contract test gives a clearer error, and gives 
 
 Both predate section 1 and are independent of it.
 
-## 2.1 `allkeys-lru` can evict the spend counters
+## 2.1 An LRU eviction policy can evict the spend counters and queued jobs
 
-`infra/compose.yml:127-128` sets `--maxmemory 200mb` with `--maxmemory-policy allkeys-lru`.
-`infra/compose.prod.yml:51-52` sets the same policy at 400mb.
-
+`infra/compose.yml` and `infra/compose.prod.yml` set `--maxmemory-policy allkeys-lru`, at 200mb and 400mb, until this change.
 `allkeys-lru` evicts any key under memory pressure, including `anveshak:x:monthly_reads:*`, the three other quota counters, the WhatsApp buffer, and queued ARQ job payloads.
+
+### What eviction breaks
 
 A budget guard whose counter can be silently evicted is not a budget guard.
 Rule 11 requires that the X read budget is never exceeded silently.
 Eviction of the counter does exactly that: the guard reads a missing key, treats the month as fresh, and permits a full cap of reads a second time.
-`x_adapter.py:107-118` runs check-and-increment as a single Lua script, so it is safe against concurrency, but no Lua script can defend against its own key being evicted between calls.
+`x_adapter.py:77-93` runs check-and-increment as a single Lua script, so it is safe against concurrency, but no Lua script can defend against its own key being evicted between calls.
+The only trace is `x.spend_guard.month_started` at INFO, which reads as an ordinary new month rather than as a fault.
+
+A queued ARQ job is two keys: the job ID in the `arq:queue` sorted set, and the payload at `arq:job:<id>`.
+If the payload is evicted, the worker logs `job <id> expired` and fails the job (`arq/worker.py:511`, arq 0.27.0).
+The work is lost, and the log blames expiry rather than eviction.
 
 The WhatsApp buffer is worse, because it is not a counter that can be rebuilt.
 `anveshak:whatsapp:buffer` is a list that the Node bridge pushes to with `rpush` at `services/whatsapp-bridge/src/redis.js:39` and `whatsapp.py:144` drains with `lpop`.
 There is no other copy of an inbound message before it is drained.
 `WHATSAPP_BUFFER_MAX` is 10000, so the list is deliberately allowed to grow large, which is precisely what makes it an attractive LRU eviction candidate.
 
-**Change to `volatile-lru`.**
-It evicts only keys carrying a TTL, which means the URL-seen keys, the quota counters within their window, and the heartbeats remain evictable, while the WhatsApp buffer, the breaker state, the geocode cache and queued ARQ jobs are not.
-Note the tradeoff: when no volatile key is available to evict, Redis returns an OOM error on the next write instead of silently dropping data.
-That is the correct failure for this system, a loud error rather than a quiet overspend, but it needs an alert rather than a surprise.
+### Why `volatile-lru` is not enough
 
-Add a rule to `infra/configs/prometheus/rules/anveshak_alerts.yml`, in the style of the existing groups, firing on `redis_memory_used_bytes / redis_memory_max_bytes > 0.85`.
-The `redis-exporter` at `infra/compose.yml:900` already publishes both series.
+An earlier draft of this section proposed `volatile-lru`.
+That policy evicts only keys that carry a TTL, and both keys rule 11 depends on carry one:
 
-### k3s diverges further
+- The X counter gets a TTL to the end of the month, set by `EXPIRE` inside the same Lua script (`x_adapter.py:88`).
+- ARQ writes every job payload with `psetex` (`arq/connections.py:174`), with a default expiry of one day past its scheduled start.
 
-`infra/k3s/redis.yml` has no `command:` at all, no volume, and no PVC.
-That means the k3s Redis runs the image default: no `--maxmemory`, so the pod hits its 512Mi limit and is OOMKilled rather than evicting, and no `--appendonly`, so nothing survives a restart.
-Compose is configured and k3s is not, for the same store holding the same counters.
-Bring `infra/k3s/redis.yml` in line with the compose `command:` block, and give it a PVC.
+So `volatile-lru` still evicts the X counter and queued ARQ jobs.
+It protects only keys with no TTL: the WhatsApp buffer, the breaker state, and the geocode cache.
+That helps the WhatsApp buffer, but it does not fix rule 11.
+
+### Decision: `noeviction`
+
+`noeviction` is the only built-in policy that never drops a key.
+When Redis reaches `maxmemory`, it refuses the next write with an `OOM command not allowed` error instead.
+That is the correct failure for this system: a loud error rather than a quiet overspend or a lost job.
+
+What a full Redis does under `noeviction`:
+
+- An ARQ enqueue raises a `ResponseError`. Sites that wrap the enqueue log `enqueue_failed`, and the rest surface the exception to their caller, so either way the failure is visible.
+- The X spend guard's Lua script raises, so the adapter makes no X call. That fails closed, which is the safe direction for rule 11.
+- Reads, deletes and `lpop` still succeed, so workers keep draining queues and the WhatsApp buffer, and that frees memory.
+
+### Consequence: every cache-like key needs its own TTL
+
+Under `noeviction` nothing makes room on its own.
+A key written without a TTL stays until something deletes it.
+That is right for state with no other copy, and wrong for a cache.
+
+Audit of every Redis write in `services/` and `sdk/`:
+
+| Key | TTL | Verdict |
+|---|---|---|
+| `scraper:seen:{sha256}` | `scraper_url_seen_ttl_s` | bounded |
+| `anveshak:scheduler:<name>:health-check` | 120s | bounded |
+| `blocklist:{jti}` | token lifetime | bounded |
+| quota counters (X, YouTube, Instagram, Bluesky) | to window end | bounded |
+| `arq:job:*`, `arq:result:*` | ARQ defaults | bounded |
+| `anveshak:social:*` and reporter breaker keys | none | one key per adapter, a fixed small set |
+| `anveshak:social:last_poll_at` | none | one key |
+| `anveshak:whatsapp:buffer` | none | capped by `WHATSAPP_BUFFER_MAX`, and must not expire |
+| `anveshak:geocode:{type}:{text}` | was none | **unbounded**: one key per distinct place name, forever |
+
+The geocode cache was the only unbounded key with no TTL.
+`geocoded_locations` in Postgres is its durable copy, so expiry costs one lookup and never data.
+It now expires `GEOCODE_CACHE_TTL_S` after its last hit, 30 days by default (`services/analyst/anveshak/analyst/settings.py:319`).
+`geocode_cache_set` writes the key with that TTL, and `geocode_cache_get` reads it with `GETEX`, which resets the TTL on every hit.
+The sliding TTL also handles keys written before this change.
+They sit in the AOF with no TTL, and they are the hot places that keep hitting, so a TTL applied only on write would never reach them.
+The first hit after deploy gives each one a TTL, and a key never hit again is the only kind left without one.
+No migration step is needed.
+
+Any new cache key must follow the same rule: give it a TTL, or justify in a comment why its key space is bounded.
+
+### Alerts
+
+Four rules in the `anveshak.redis` group of `infra/configs/prometheus/rules/anveshak_alerts.yml`:
+
+- `RedisMemoryHigh`, warning, when `redis_memory_used_bytes / redis_memory_max_bytes > 0.85` for 5 minutes. It gives warning before writes start failing. The `redis_memory_max_bytes > 0` guard drops a Redis with no `maxmemory` set.
+- `RedisWritesRefused`, critical, on any increase of `redis_errors_total{err="OOM"}`. This is the failure `noeviction` introduces, so it alerts on the failure itself and not only on the approach to it.
+- `RedisKeysEvicted`, critical, on any increase of `redis_evicted_keys_total`. Under `noeviction` this counter never moves, so any eviction means the policy has drifted.
+- `RedisMetricsDown`, critical, on `up{job="redis"} == 0 or redis_up == 0` for 2 minutes. Without it the three rules above go quiet when the exporter stops. `AnveshakServiceDown` does not cover this, because it matches `job=~"anveshak.*"` and this scrape job is named `redis`.
+
+All four metric names were confirmed against a live `oliver006/redis_exporter` with Redis filled past `maxmemory`, and `promtool check rules` passes.
+
+Where these alerts can fire:
+
+- In compose, `redis-exporter` (`infra/compose.yml:995`) and Prometheus run only under the `observability` profile. Without that profile there is no warning, and the first sign of a full Redis is a refused write in a service log.
+- In k3s, `infra/k3s/` deploys neither an exporter nor Prometheus, so none of these rules exist there. That is a gap this change does not close.
+
+### k3s diverged further
+
+`infra/k3s/redis.yml` had no flags, no volume, and no PVC.
+The k3s Redis therefore ran the image default.
+With no `--maxmemory`, the pod would hit its 512Mi limit and be OOMKilled, which is a hard outage, not a refused write.
+With no `--appendonly` and no PVC, the X counter reset to zero on every pod restart, which breaks rule 11 by another route.
+
+`infra/k3s/redis.yml` now restates the `infra/compose.prod.yml` flags, since k3s has no `${VAR}` interpolation, and mounts `/data` from a 2Gi `redis-data` PVC.
+The flags go in `args`, never `command`.
+A Kubernetes `command` replaces the image ENTRYPOINT, and `docker-entrypoint.sh` is what chowns `/data` and drops from root to the `redis` user.
+A compose `command` replaces only CMD, so `args` is its Kubernetes equivalent.
+
+It also gains probes.
+`redis-cli` exits 0 on an error reply, so a bare `redis-cli ping` passes while Redis answers `-LOADING` during AOF replay.
+All three probes match `PONG` instead, and a `startupProbe` allows 5 minutes of replay before the `livenessProbe` applies.
+
+`tests/unit/test_redis_durability.py` asserts the k3s flags equal the prod compose flags in full, and that the k3s container sets no `command`.
+
+### Headroom
+
+`maxmemory` must stay well below the container memory limit, or the kernel OOMKills Redis before Redis refuses a write, and the refusal never happens.
+Redis does not count fork copy-on-write pages during `BGSAVE` and AOF rewrite, client output buffers, AOF buffers or fragmentation against `maxmemory`.
+`noeviction` is more exposed to this than LRU was, because memory only builds up when something is already wrong.
+
+`maxmemory` is now at most 65% of the limit: 160mb under 256m in compose, and 320mb under 512m and 512Mi in prod compose and k3s.
+That lowers usable capacity from 200mb and 400mb.
+`tests/unit/test_redis_durability.py` asserts the 65% bound in all three places, parsing Redis units (`mb` is 1024 squared, `m` is 1000 squared) and Docker units (`m` is MiB) separately.
+
+### Option not taken: split the store
+
+A stronger design runs two Redis instances: one with `noeviction` for queues, quotas, breakers and the WhatsApp buffer, and one with `allkeys-lru` for pure caches.
+Another moves the X monthly counter into Postgres, so no Redis failure can reset it.
+Neither is needed while the only cache is the geocode cache, now bounded by its TTL.
+Revisit if a large cache is added, or if Redis memory pressure becomes routine.
 
 ## 2.2 The circuit breaker stores a process-relative clock
 
@@ -297,7 +393,7 @@ Second, across k3s nodes.
 **Two changes, both needed.**
 Write `time.time()` rather than `time.monotonic()`, so the value is an absolute wall-clock instant that means the same thing in every process.
 Separately, set a TTL of `cooldown_s` on `_opened_key` when it is written, and treat absence of the key as expired, so that a stale value can never outlive its own cooldown regardless of clock behaviour.
-The TTL also makes the key volatile, which keeps it consistent with the `volatile-lru` policy from 2.1.
+Under the `noeviction` policy from 2.1, that TTL is also what bounds the key's life, since Redis will not remove it.
 
 One caveat on the mixed state during rollout.
 A key written by the old code as a monotonic value and read by the new code as wall-clock will compare as very stale and resolve to `HALF_OPEN`, which is the safe direction: the adapter gets one probe call rather than staying wedged.
@@ -305,12 +401,14 @@ No migration step is needed, but the deploy should be noted in case an adapter p
 
 ## 2.3 Exit criteria
 
-- [ ] `--maxmemory-policy volatile-lru` in `infra/compose.yml` and `infra/compose.prod.yml`
-- [ ] `infra/k3s/redis.yml` carries the same `command:` block as compose, plus a PVC
-- [ ] Redis memory alert added to `infra/configs/prometheus/rules/anveshak_alerts.yml`
+- [x] `--maxmemory-policy noeviction` in `infra/compose.yml` and `infra/compose.prod.yml`
+- [x] `infra/k3s/redis.yml` carries the same `command:` block as prod compose, plus a PVC and a `livenessProbe`
+- [x] `RedisMemoryHigh`, `RedisWritesRefused`, `RedisKeysEvicted` and `RedisMetricsDown` added to `infra/configs/prometheus/rules/anveshak_alerts.yml`
+- [ ] k3s runs `redis-exporter` and Prometheus, so the Redis alerts exist there too
 - [ ] `circuit_breaker.py` writes `time.time()` and sets a `cooldown_s` TTL on `_opened_key`
 - [ ] A test asserts the breaker recovers to `HALF_OPEN` from a stored value in the distant past, and from a stored value in the future
-- [ ] A test asserts `anveshak:whatsapp:buffer` and the breaker keys are written without a TTL, so `volatile-lru` cannot evict them
+- [x] `anveshak:geocode:*` keys expire after `GEOCODE_CACHE_TTL_S`, so no unbounded cache key lacks a TTL
+- [x] `tests/unit/test_redis_durability.py` pins the policy, the k3s and prod compose parity, `maxmemory` headroom, the PVC, both alerts, and the geocode TTL
 
 ---
 
@@ -323,7 +421,8 @@ No migration step is needed, but the deploy should be noted in case an adapter p
 | contract | `make test-contract` | `test_redis_pool_ownership.py`, no `arq.create_pool` outside the allow-list |
 | integration | `make test-integration` | the five converted routes enqueue against a real Redis, and `CLIENT LIST` count is unchanged after 100 requests |
 | integration | `make test-integration` | analyst jobs enqueue continuations through `ctx["redis"]` |
-| manual | `docker exec` | `CONFIG GET maxmemory-policy` returns `volatile-lru` on both compose files |
+| unit | `make test-unit` | `test_redis_durability.py`: `noeviction` in all three Redis configs, k3s equals prod compose, `maxmemory` below the memory limit, PVC on `/data`, both alerts, geocode TTL |
+| manual | `docker exec` | `CONFIG GET maxmemory-policy` returns `noeviction` on both compose files and in k3s |
 
 Every unit test must pass on CPU with the default configuration, and must not reach a real Redis.
 
@@ -333,12 +432,26 @@ Every unit test must pass on CPU with the default configuration, and must not re
 |---|---|---|---|
 | A converted route loses its enqueue on Redis outage | low | medium | keep the existing `try`/`except` and the `enqueue_failed` logging at each site; this is fail-open enrichment, not required output |
 | `max_connections` too low, so commands silently queue instead of erroring | medium | medium | derived as `max(20, max_jobs * 2)` per 1.3, so it cannot sit below a worker's own concurrency; it stays an env var, tunable without a rebuild; watch `redis_connected_clients` |
-| `volatile-lru` turns a silent eviction into a hard OOM write error | medium | medium | that is the intent; the 0.85 memory alert gives warning before it happens |
+| `noeviction` turns a silent eviction into a hard OOM write error | medium | medium | that is the intent; `RedisMemoryHigh` warns at 0.85, enqueue sites log `enqueue_failed`, and the X guard fails closed |
+| Lower `maxmemory` (160mb and 320mb) fills sooner | medium | low | `RedisMemoryHigh` warns at 0.85; raise `mem_limit` and `maxmemory` together, keeping the 65% bound |
+| A future cache key is written without a TTL and grows until Redis refuses writes | medium | medium | the 2.1 rule: every cache key carries a TTL or a comment justifying a bounded key space; `RedisMemoryHigh` catches a miss |
 | Stale monotonic values during the breaker rollout | certain | low | resolves to `HALF_OPEN`, which is the safe direction, so no migration is needed |
 | A test cached pool binds to a closed event loop | low | high | explicitly rejected memoising in the factory; see 1.6 |
+
+# Follow-ups found while applying 2.1
+
+These are risks `noeviction` exposes or makes louder.
+None is a regression in what the platform guarantees, and each is a separate change.
+
+- **WhatsApp buffer is capped by count, not bytes.** `WHATSAPP_BUFFER_MAX` bounds the list at 10000 messages, and message text is not truncated (`services/whatsapp-bridge/src/index.js:110`). A monitored group posting long messages while the Python drain is down can fill Redis. Under `noeviction` that refuses writes platform-wide, so scraped content can stop the platform. Cap message size in the bridge, or cap the buffer in bytes.
+- **Logout revocation depends on a Redis write.** `revoke_token` (`services/api/anveshak/api/auth/jwt.py:152`) does a `SETEX`. With Redis full, `/logout` returns 500 and the token stays valid until it expires. Under `allkeys-lru` it was worse: the blocklist key could be evicted and a revoked token silently became valid again. Writing revocations to the existing Postgres `token_blocklist` table would remove the dependency.
+- **Spend guard OOM is logged as a generic adapter error.** The X guard fails closed, but `services/social/anveshak/social/jobs.py:385` logs it as `social.adapter_error`, and `cb.record_failure()` raises on the same OOM inside that handler.
+- **k3s Redis pod hardening.** The Deployment has no `securityContext`, and its 128Mi request against a 512Mi limit makes it Burstable, so node memory pressure can evict it.
+- **`redis-exporter` image is unpinned** (`oliver006/redis_exporter:latest`).
 
 # Out of scope
 
 Redis has no `requirepass`, no `rediss://`, and no `REDIS_PASSWORD` anywhere in the repository, and `infra/compose.yml:138` publishes 6379 to the host.
 The comment there marks that as development-only and defers production isolation to the k3s NetworkPolicy, which is a defensible position.
 It is worth revisiting now that Redis holds spend counters and breaker state rather than only job queues, but it is a separate change and not part of this plan.
+Under `noeviction` the stakes rise: anyone who reaches 6379 could already `DEL` the X counter, and can now also stop every service with one large `SET`.

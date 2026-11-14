@@ -177,7 +177,29 @@ def describe_confirmation_state(*, enabled: bool) -> dict[str, Any]:
     }
 
 
-def log_confirmation_startup() -> None:
+class ConfirmationRefusedError(RuntimeError):
+    """Model confirmation was enabled where its precision means nothing."""
+
+
+def log_confirmation_startup(*, llm_provider: str = "local") -> None:
+    """Log the confirmation state at startup, and refuse it on a cloud model.
+
+    Its acceptance bars are measured against the local model production runs.
+    A precision measured on a cloud model says nothing about that model, so
+    confirmation on a cloud provider is refused rather than allowed to produce
+    numbers that read as production evidence. ADR 0009, ADR 0010.
+
+    Raises:
+        ConfirmationRefusedError: confirmation is enabled and LLM calls go to
+            a cloud model.
+    """
+    if settings.mobilization_confirm_enabled and llm_provider != "local":
+        reason = (
+            "MOBILIZATION_CONFIRM_ENABLED is true but LLM calls go to a "
+            f"{llm_provider} provider; set it false. See ADR 0010."
+        )
+        log.error("mobilization_confirm.refused", llm_provider=llm_provider, reason=reason)
+        raise ConfirmationRefusedError(reason)
     log.info(
         "mobilization_confirm.state",
         **describe_confirmation_state(enabled=settings.mobilization_confirm_enabled),

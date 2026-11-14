@@ -5,6 +5,10 @@
 # Compares active (non-commented) keys between .env and .env.example.
 # Reports missing keys that will silently default to empty/false.
 #
+# Also checks every committed deployment profile in infra/env/ (ADR 0010):
+# a profile key absent from .env.example is a setting nobody can look up.
+# Whether compose forwards it is checked by `make verify-env`.
+#
 # Usage:
 #   ./scripts/check_env_sync.sh     # from project root
 #   make check-env-sync             # via Makefile
@@ -92,6 +96,23 @@ if [ -n "$MISSING_FROM_EXAMPLE" ]; then
     done <<< "$MISSING_FROM_EXAMPLE"
     echo ""
 fi
+
+# ---------------------------------------------------------------------------
+# Deployment profile keys missing from .env.example (ERROR - undocumented)
+# ---------------------------------------------------------------------------
+
+for profile in infra/env/*.env; do
+    [ -f "$profile" ] || continue
+    MISSING_FROM_DOCS=$(comm -13 <(echo "$EXAMPLE_KEYS") <(extract_keys "$profile"))
+    if [ -n "$MISSING_FROM_DOCS" ]; then
+        printf "${RED}${BOLD}ERRORS - keys in %s not in .env.example:${NC}\n" "$profile"
+        while IFS= read -r key; do
+            printf "${RED}  ✗ %s${NC}\n" "$key"
+            ERRORS=$((ERRORS + 1))
+        done <<< "$MISSING_FROM_DOCS"
+        echo ""
+    fi
+done
 
 # ---------------------------------------------------------------------------
 # Result

@@ -328,6 +328,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/deployment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Deployment
+         * @description The environment and LLM provider, for the workbench banner.
+         *
+         *     Unauthenticated, like /health, so the login page shows the banner too.
+         *     /health is not reachable through the frontend proxy, which forwards
+         *     /api/ only.
+         */
+        get: operations["deployment_api_v1_deployment_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/export/content": {
         parameters: {
             query?: never;
@@ -3022,6 +3046,22 @@ export interface components {
             /** Username */
             username: string;
         };
+        /**
+         * DeploymentInfo
+         * @description The environment name and the LLM provider it resolves to.
+         *
+         *     Carries no key, endpoint or model name. Served without authentication so
+         *     the login page can show the banner too.
+         */
+        DeploymentInfo: {
+            /** Environment */
+            environment: string;
+            /**
+             * Llm Provider
+             * @enum {string}
+             */
+            llm_provider: "local" | "cloud" | "refused";
+        };
         /** GenerateReportRequest */
         GenerateReportRequest: {
             /**
@@ -3992,6 +4032,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deployment_api_v1_deployment_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentInfo"];
                 };
             };
         };
@@ -8632,7 +8692,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
         };

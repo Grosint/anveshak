@@ -260,8 +260,10 @@ class TestProductionGuard:
     def test_development_seeds_without_a_flag(self) -> None:
         check_environment_allows_seeding({"ENVIRONMENT": "development"})
 
-    def test_unset_environment_seeds_without_a_flag(self) -> None:
-        check_environment_allows_seeding({})
+    def test_unset_environment_is_refused(self) -> None:
+        """Deny by default: a direct run on a VM without .env loaded."""
+        with pytest.raises(SeedConfigError):
+            check_environment_allows_seeding({})
 
     def test_production_is_refused(self) -> None:
         with pytest.raises(SeedConfigError) as exc:
@@ -272,6 +274,16 @@ class TestProductionGuard:
         check_environment_allows_seeding(
             {"ENVIRONMENT": "production", "ANVESHAK_ALLOW_DEMO_SEED": "1"}
         )
+
+    @pytest.mark.parametrize("environment", ["preprod", "staging", "prod", "uat", ""])
+    def test_an_environment_off_the_allowlist_is_refused(self, environment: str) -> None:
+        """A real-data VM is not only one named "production". ADR 0010."""
+        with pytest.raises(SeedConfigError):
+            check_environment_allows_seeding({"ENVIRONMENT": environment})
+
+    @pytest.mark.parametrize("environment", ["development", "test", "local", "replay", "Test"])
+    def test_an_allowlisted_environment_seeds(self, environment: str) -> None:
+        check_environment_allows_seeding({"ENVIRONMENT": environment})
 
 
 class TestStaleAccountQuery:

@@ -50,6 +50,9 @@ Repo-wide rules are in [../AGENTS.md](../AGENTS.md).
 
 - Observability (`prometheus`, `grafana`, `loki`, `promtail`, `alertmanager`, `cadvisor`, `postgres-exporter`, `redis-exporter`) carries `profiles: [observability]`, and tracing (`jaeger`) carries `profiles: [tracing]`
 - `make up-dev` starts the application stack alone, `make up-prod` adds the observability profile and `infra/compose.prod.yml`
+- On a deployment VM, GPU device reservations live only in `infra/compose.gpu.yml`, added when the VM's `.env` sets `ANVESHAK_GPU=true`.
+  Never put a `deploy.resources.reservations.devices` block in `infra/compose.prod.yml`: a CPU-only VM then cannot start the stack.
+  `infra/compose.vision.yml` is the laptop GPU path, and `make up-vision` refuses on a VM.
 - `docker compose up --remove-orphans` does NOT stop a container whose profile is disabled, because the service still exists in the compose file.
   `up-dev` therefore runs `rm -sf` over `OBS_SERVICES` by name first
 - `down`, `ps` and `logs` go through `COMPOSE_ALL`, which names every profile, so a container started under any profile is still visible and still stops

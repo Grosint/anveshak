@@ -1,6 +1,6 @@
 # ADR 0002: Cloud model access is guarded, not merely discouraged
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR 0010](0010-preprod-may-use-a-cloud-model.md)
 - Date: 2026-09-08
 - Epic: #21, #22
 

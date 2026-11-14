@@ -67,6 +67,9 @@ MANIFEST
 venv/
 env/
 ENV/
+# The committed deployment profiles share the name (ADR 0010). Without this
+# negation a fresh clone has no profile and every make target on a VM stops.
+!infra/env/
 .Python
 
 # uv

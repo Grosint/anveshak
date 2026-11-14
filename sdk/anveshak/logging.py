@@ -3,10 +3,15 @@
 Call ``configure_logging(service_name)`` once at process startup, before any
 log calls are made. After this, all ``structlog.get_logger()`` loggers emit:
 
-- **Production** (ENVIRONMENT=production): newline-delimited JSON — each line
-  is a valid JSON object suitable for ingestion by Promtail → Loki.
-- **Development** (any other ENVIRONMENT value): ColourConsoleRenderer output
-  for human readability.
+- ``LOG_FORMAT=json`` (the default): newline-delimited JSON, each line a
+  valid JSON object suitable for ingestion by Promtail and Loki.
+- ``LOG_FORMAT=console``: coloured key=value output for a developer terminal.
+
+The format is its own setting rather than derived from ``ENVIRONMENT``: one
+setting, one purpose. Deriving it gave preprod console output Loki cannot
+parse. The default is ``json`` so an unset value is production-safe, and an
+unrecognised value raises rather than falling back, because a typo would
+otherwise ship unparseable logs with no error.
 
 Mandatory fields injected automatically into every log record:
     service     — the service name passed to configure_logging()
@@ -38,6 +43,20 @@ from typing import Any
 
 import structlog
 
+LOG_FORMAT_JSON = "json"
+LOG_FORMAT_CONSOLE = "console"
+LOG_FORMATS = (LOG_FORMAT_JSON, LOG_FORMAT_CONSOLE)
+
+
+def _log_format() -> str:
+    """Return the configured log format, refusing an unknown value."""
+    raw = os.getenv("LOG_FORMAT", "").strip().lower()
+    if not raw:
+        return LOG_FORMAT_JSON
+    if raw not in LOG_FORMATS:
+        raise ValueError(f"LOG_FORMAT must be one of {', '.join(LOG_FORMATS)}, got {raw!r}")
+    return raw
+
 
 def configure_logging(service: str) -> None:
     """Configure structlog for the named service.
@@ -46,7 +65,12 @@ def configure_logging(service: str) -> None:
         service: Short service identifier, e.g. ``"api"``, ``"scraper"``,
                  ``"analyst"``. Stamped as the ``service`` field on every
                  log record — used by Loki label selectors.
+
+    Raises:
+        ValueError: ``LOG_FORMAT`` is set to something other than ``json``
+            or ``console``.
     """
+    log_format = _log_format()
     environment: str = os.getenv("ENVIRONMENT", "production")
     log_level_name: str = os.getenv("LOG_LEVEL", "INFO").upper()
     log_level: int = getattr(logging, log_level_name, logging.INFO)
@@ -63,7 +87,7 @@ def configure_logging(service: str) -> None:
         _inject_service_fields(service, environment),
     ]
 
-    if environment == "production":
+    if log_format == LOG_FORMAT_JSON:
         # Loki-compatible: one JSON object per line, no colour codes
         final_renderer: Any = structlog.processors.JSONRenderer()
     else:

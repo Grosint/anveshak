@@ -78,7 +78,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="flex h-screen bg-anveshak-bg overflow-hidden">
+    <div className="flex h-full bg-anveshak-bg overflow-hidden">
       {/* ── Sidebar (desktop) ────────────────────────────────────────────────── */}
       <nav
         aria-label="Main navigation"
