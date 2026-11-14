@@ -19,14 +19,15 @@
 #   make up-vision        full stack + NVIDIA GPU overlay for vision (laptop only)
 #   make up-bridge        core + Drishti bridge overlay
 #   make down             stop all containers
-#   make restart          restart all containers
+#   make restart          restart all containers (does not reload .env; re-run make up for that)
 #   make ps               container status (colorful table)
 #   make logs             tail all service logs
 #   make logs-<service>   tail one service (e.g. make logs-analyst)
 #
 # FRESH (rebuild from scratch):
-#   make fresh            clean-containers -> build -> up -> migrate -> validate
-#   make fresh-all        clean-volumes -> build -> up -> migrate -> pull-models -> seed-demo -> validate
+#   make fresh            clean-containers -> build -> up -> validate
+#   make fresh-all        clean-volumes -> build -> up -> pull-models -> seed-demo -> validate
+#   Every up-* target starts PostgreSQL, migrates, then starts the application.
 #
 # CLEAN (graduated):
 #   make clean            Python caches only (__pycache__, .pytest_cache, .ruff_cache)
@@ -221,7 +222,7 @@ _WORK  := $(_CYN)⟳$(_RST)
 
 .PHONY: all setup up up-dev up-obs up-prod up-vision up-bridge build build-nocache build-vision down restart \
         ps logs init pull-models download-models migrate migrate-status migrate-hnsw \
-        migrate-oneoff migrate-rollback print-compose print-deploy-env gpu-check nginx-install nginx-check seed-demo seed-demo-accounts seed-demo-check create-superadmin seed-demo-iaf \
+        migrate-oneoff migrate-rollback schema-ready print-compose print-deploy-env gpu-check nginx-install nginx-check seed-demo seed-demo-accounts seed-demo-check create-superadmin seed-demo-iaf \
         seed-demo-haryana \
         seed-demo-kerala \
         fresh fresh-all \
@@ -296,34 +297,15 @@ setup:
 	@$(COMPOSE) build
 	$(call success,Images built)
 	$(call step,Step 3/8,Starting infrastructure — postgres + redis + ollama)
-	@$(COMPOSE) up -d --remove-orphans postgres redis ollama
 	$(call step,Step 4/8,Waiting for infrastructure to be healthy...)
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		healthy=$$($(COMPOSE) ps --format json 2>/dev/null | python3 -c "import sys,json; lines=sys.stdin.read().strip().split('\n'); print(sum(1 for l in lines if json.loads(l).get('Health','')=='healthy'))" 2>/dev/null || echo 0); \
-		if [ "$$healthy" -ge 3 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-		printf "  $(_DIM)  waiting... ($$elapsed/$$timeout s)$(_RST)\r"; \
-	done
+	@$(COMPOSE) up -d --wait --remove-orphans postgres redis ollama
 	$(call success,Infrastructure healthy)
 	$(call step,Step 5/8,Running migrations + pulling Ollama model)
-	@$(COMPOSE) exec -T api alembic upgrade head 2>&1 || { \
-		printf "  $(_INFO) API not yet running — starting it for migrations...\n"; \
-		$(COMPOSE) up -d api; sleep 10; \
-		$(COMPOSE) exec -T api alembic upgrade head 2>&1 | tail -1; \
-	}
-	$(call success,Migrations applied)
-	@$(MAKE) --no-print-directory migrate-test 2>/dev/null || true
+	@$(MAKE) --no-print-directory migrate-oneoff
+	@$(MAKE) --no-print-directory migrate-test
 	@$(MAKE) --no-print-directory pull-models
 	$(call step,Step 6/8,Starting all services)
-	@$(COMPOSE) up -d --remove-orphans
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		unhealthy=$$($(COMPOSE) ps 2>/dev/null | grep -cE '(Restarting|unhealthy|starting)' || echo 0); \
-		if [ "$$unhealthy" -eq 0 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-		printf "  $(_DIM)  waiting for services... ($$elapsed/$$timeout s)$(_RST)\r"; \
-	done
+	@$(COMPOSE) up -d --wait --wait-timeout 900 --remove-orphans
 	$(call success,All services started)
 	$(call step,Step 7/8,Downloading vision models (YOLO + CLIP + deepfake))
 	@$(MAKE) --no-print-directory download-models
@@ -382,6 +364,7 @@ up-dev:
 	$(call header,Starting Anveshak — Application Stack (no observability))
 	$(call check_env,infra/compose.yml)
 	@$(COMPOSE_ALL) rm -sf $(OBS_SERVICES) >/dev/null 2>&1 || true
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE) up -d --remove-orphans
 	$(call success,Application stack started)
 	$(call info,Observability is off. Run $(_BOLD)make up-obs$(_RST) for Prometheus/Grafana/Loki.)
@@ -391,6 +374,7 @@ up-dev:
 up-obs:
 	$(call header,Starting Anveshak — Application Stack + Observability)
 	$(call check_env,infra/compose.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_OBS) up -d --remove-orphans
 	$(call success,Application stack started with observability)
 	@printf "\n  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
@@ -409,6 +393,7 @@ up-prod:
 	$(call header,Starting Anveshak — Full Stack + Observability ($(DEPLOY_ENV)))
 	@$(MAKE) --no-print-directory gpu-check
 	$(call check_env,infra/compose.yml infra/compose.prod.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_PROD) up -d --remove-orphans
 	$(call success,Full stack started with observability)
 	@printf "\n  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
@@ -424,12 +409,14 @@ up-vision:
 	fi
 	$(call header,Starting Anveshak + Vision GPU Overlay)
 	$(call check_env,infra/compose.yml infra/compose.vision.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_VIS) up -d --remove-orphans
 	$(call success,Core + Vision (GPU) stack started)
 
 up-bridge:
 	$(call header,Starting Anveshak + Drishti Bridge)
 	$(call check_env,infra/compose.yml infra/compose.bridge.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_BRG) up -d --remove-orphans
 	$(call success,Core + Bridge stack started)
 
@@ -518,8 +505,24 @@ migrate:
 # nothing without an error. See learned/migration-not-visible-in-container.md.
 migrate-oneoff:
 	$(call header,Running Database Migrations (one-off container))
-	@$(COMPOSE) run --rm --no-deps api alembic upgrade head
+	@$(COMPOSE) run --rm --no-deps api alembic upgrade head || { \
+		printf "\n  $(_FAIL) $(_BOLD)Migration failed; no application service was started$(_RST)\n"; \
+		printf "  $(_INFO) \"Can't locate revision '014'\" means a database from before the 001 baseline squash.\n"; \
+		printf "  $(_INFO) At the old head 014 its schema equals 001, so stamp it, then re-run:\n"; \
+		printf "  $(_INFO)   $(COMPOSE) run --rm --no-deps api alembic stamp 001\n\n"; \
+		exit 1; \
+	}
 	$(call success,Migrations applied)
+
+# Infrastructure first, for every target that starts the application: wait for
+# PostgreSQL to be healthy, then migrate, and only then start the services
+# that read the schema. On a fresh volume they otherwise start on an empty
+# database and crash-loop on `relation "topics" does not exist` until someone
+# runs `make migrate`. A no-op migration on an up-to-date schema is cheap.
+# See learned/makefile-infrastructure-first-setup.md.
+schema-ready:
+	@$(COMPOSE) up -d --wait postgres
+	@$(MAKE) --no-print-directory migrate-oneoff
 
 create-test-db:
 	$(call header,Creating Test Database)
@@ -552,7 +555,7 @@ reset-test-db-if-orphaned:
 migrate-test:
 	$(call header,Running Test Database Migrations)
 	@$(MAKE) --no-print-directory create-test-db
-	@$(COMPOSE) exec -T -e POSTGRES_URL=postgresql://anveshak:$${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/anveshak_test \
+	@$(COMPOSE) run --rm --no-deps -e POSTGRES_URL=postgresql://anveshak:$${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/anveshak_test \
 		api alembic upgrade head
 	$(call success,Test DB migrations applied)
 
@@ -690,7 +693,7 @@ pdf-kerala:
 # Fresh start shortcuts
 # ---------------------------------------------------------------------------
 
-fresh: clean-containers build-nocache up migrate download-models validate
+fresh: clean-containers build-nocache up download-models validate
 	$(call success,Fresh rebuild complete)
 
 fresh-all:
@@ -703,15 +706,6 @@ fresh-all:
 	fi
 	@$(MAKE) --no-print-directory clean-volumes
 	@$(MAKE) --no-print-directory build
-	@$(COMPOSE) up -d --remove-orphans postgres redis ollama
-	@printf "  $(_WORK) Waiting for infrastructure...\n"
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		healthy=$$($(COMPOSE) ps --format json 2>/dev/null | python3 -c "import sys,json; lines=sys.stdin.read().strip().split('\n'); print(sum(1 for l in lines if json.loads(l).get('Health','')=='healthy'))" 2>/dev/null || echo 0); \
-		if [ "$$healthy" -ge 3 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-	done
-	@$(MAKE) --no-print-directory migrate
 	@$(MAKE) --no-print-directory up
 	@$(MAKE) --no-print-directory pull-models
 	@$(MAKE) --no-print-directory download-models

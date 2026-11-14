@@ -64,7 +64,8 @@ spec:
               memory: 2Gi
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "anveshak"]
+              # Over TCP: the init server on a fresh volume listens on the socket only.
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "anveshak"]
             initialDelaySeconds: 10
             periodSeconds: 10
       volumes:

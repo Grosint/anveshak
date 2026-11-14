@@ -209,7 +209,11 @@ services:
     ports:
       - "5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U anveshak -d anveshak"]
+      # Over TCP, not the socket. On a fresh volume the entrypoint runs a
+      # socket-only server for the init scripts, then restarts it, and a
+      # socket check reports healthy inside that window while postgres:5432
+      # still refuses the migration that waits on this check.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U anveshak -d anveshak"]
       <<: *healthcheck-defaults
     networks:
       - anveshak-net
