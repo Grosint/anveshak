@@ -29,7 +29,7 @@ class TestRobotsTxtFallbackEnforcement:
             ),
             patch("anveshak.scraper.fetch.create_shared_crawler") as mock_crawler_ctx,
             patch(
-                "anveshak.scraper.fetch._trafilatura_fetch_article", new_callable=AsyncMock
+                "anveshak.scraper.fetch.fetch_article_over_httpx", new_callable=AsyncMock
             ) as mock_traf,
         ):
             # Crawl4AI returns empty → triggers fallback
@@ -49,7 +49,7 @@ class TestRobotsTxtFallbackEnforcement:
 
     @pytest.mark.asyncio
     async def test_scrape_topic_checks_robots_before_fetch(self):
-        """scrape_topic calls check_robots_allowed BEFORE fetch_url_with_crawler.
+        """scrape_topic calls check_robots_allowed BEFORE fetch_article_with_crawler.
 
         This verifies that the robots.txt check is at the job level (jobs.py),
         not inside Crawl4AI — so both primary and fallback paths are covered.

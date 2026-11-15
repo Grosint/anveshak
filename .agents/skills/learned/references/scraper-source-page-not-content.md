@@ -25,8 +25,8 @@ if settings.scraper_follow_links:
         # ... rate limit, URL-seen check, fetch, store ...
 else:
     # Direct article mode: source URL IS the content (existing behavior)
-    fetched = await fetch_url_with_crawler(url, crawler, run_cfg)
-    await _insert_content(fetched, url, ...)
+    article = await fetch_article_with_crawler(url, crawler, run_cfg)
+    await _insert_content(article.text, url, ..., title=article.title)
 ```
 
 **Key rule:** The source URL's content is NEVER passed to `_insert_content()` when link-following is enabled. Only the discovered article links are stored.

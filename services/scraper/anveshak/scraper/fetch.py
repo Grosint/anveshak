@@ -1,4 +1,13 @@
-"""URL fetch helpers — Crawl4AI primary, trafilatura fallback (criteria 1.2, 1.3, 1.10).
+"""URL fetch helpers - Crawl4AI fetches, trafilatura extracts (criteria 1.2, 1.3, 1.10).
+
+Crawl4AI renders the page: JavaScript, stealth, Tor, and the browser address
+guard of ADR 0005. trafilatura then reads the story out of the HTML the browser
+already holds, so extraction costs no second request. Crawl4AI's pruned
+markdown is the fallback for pages trafilatura cannot read as an article, and
+the guarded httpx path is the fallback when the browser yields nothing.
+
+Crawl4AI's raw_markdown is never stored. It is the whole page as text, and its
+menus and footers are what made embeddings encode site layout instead of story.
 
 Browser reuse: create_shared_crawler() returns a context manager that spawns
 one Chromium instance and reuses it for all URLs in a scrape_topic job.
@@ -6,6 +15,7 @@ one Chromium instance and reuses it for all URLs in a scrape_topic job.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
@@ -23,6 +33,7 @@ from anveshak.net.url_safety import (
     validate_external_url,
 )
 
+from .metrics import Extractor, scraper_extractor_used_total
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -357,8 +368,37 @@ async def check_robots_allowed(url: str) -> bool:
 # Shared browser context manager — one Chromium per job, not per URL
 # ---------------------------------------------------------------------------
 
-_crawler_instance = None  # module-level for reuse within a job
-_run_cfg = None
+# Below this many characters an extractor has not found an article. Live
+# blogs, video pages and section fronts land here, and the next extractor in
+# line gets the page instead.
+_MIN_ARTICLE_CHARS = 50
+
+# What separates a headline from the outlet's name in a <title>, as in
+# "Headline - BBC News Hindi" or "Headline | The Hindu".
+_TITLE_SITE_SEPARATORS = (" - ", " | ", " \u2013 ", " \u2014 ", " :: ", " \u00b7 ")
+
+
+def _article_run_config(*, page_timeout_ms: int) -> Any:
+    """Return the Crawl4AI run config every article fetch uses.
+
+    It asks Crawl4AI for pruned markdown alongside the raw page. The pruned
+    text is the second extractor, read only when trafilatura finds no article
+    in the rendered HTML.
+    """
+    from crawl4ai import CrawlerRunConfig
+
+    try:
+        from crawl4ai import DefaultMarkdownGenerator, PruningContentFilter
+    except ImportError:
+        log.info(
+            "scraper.pruned_markdown_unavailable",
+            reason="this crawl4ai build has no PruningContentFilter",
+        )
+        return CrawlerRunConfig(page_timeout=page_timeout_ms)
+    return CrawlerRunConfig(
+        page_timeout=page_timeout_ms,
+        markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter()),
+    )
 
 
 @asynccontextmanager
@@ -366,9 +406,9 @@ async def create_shared_crawler():
     """Create a single AsyncWebCrawler instance for reuse across multiple URLs.
 
     Usage:
-        async with create_shared_crawler() as crawler:
-            text1 = await fetch_url_with_crawler(url1, crawler)
-            text2 = await fetch_url_with_crawler(url2, crawler)
+        async with create_shared_crawler() as (crawler, run_cfg):
+            first = await fetch_article_with_crawler(url1, crawler, run_cfg)
+            second = await fetch_article_with_crawler(url2, crawler, run_cfg)
     """
     from crawl4ai import AsyncWebCrawler
 
@@ -381,15 +421,13 @@ async def create_shared_crawler():
         proxy_kwargs["proxy"] = settings.tor_proxy_url
 
     try:
-        from crawl4ai import BrowserConfig, CrawlerRunConfig
+        from crawl4ai import BrowserConfig
 
         try:
             browser_cfg = BrowserConfig(headless=True, enable_stealth=True, **proxy_kwargs)
         except TypeError:
             browser_cfg = BrowserConfig(headless=True, **proxy_kwargs)
-        run_cfg = CrawlerRunConfig(
-            page_timeout=settings.scraper_request_timeout_s * 1000,
-        )
+        run_cfg = _article_run_config(page_timeout_ms=settings.scraper_request_timeout_s * 1000)
         async with AsyncWebCrawler(config=browser_cfg) as crawler:
             await install_browser_address_guard(crawler, guard_for(settings.tor_proxy_url))
             yield crawler, run_cfg
@@ -397,6 +435,18 @@ async def create_shared_crawler():
         async with AsyncWebCrawler(**proxy_kwargs) as crawler:
             await install_browser_address_guard(crawler, guard_for(settings.tor_proxy_url))
             yield crawler, None
+
+
+@dataclass(frozen=True)
+class ExtractedArticle:
+    """The story read out of one HTML document: its body and its headline.
+
+    Either may be None. A body under the article threshold is still returned,
+    and the caller decides whether to try the next extractor.
+    """
+
+    text: Optional[str]
+    title: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -412,10 +462,78 @@ class FetchedArticle:
     returns text. None means the fetch path surfaced no document, and a caller
     that needs one treats that as a miss rather than as an outlet publishing no
     date.
+
+    title is the headline the page declares in its metadata, or None. It is
+    preferred over a title guessed from the first line of the body, because the
+    first line of a scraped page is as often a menu label as a headline.
     """
 
     text: Optional[str]
     html: Optional[str]
+    title: Optional[str] = None
+
+
+def _strip_site_name(title: str, sitename: Optional[str]) -> str:
+    """Drop a trailing outlet name, as in "Headline - BBC News Hindi"."""
+    if not sitename:
+        return title
+    for separator in _TITLE_SITE_SEPARATORS:
+        suffix = f"{separator}{sitename}"
+        if title.endswith(suffix) and len(title) > len(suffix):
+            return title[: -len(suffix)].strip()
+    return title
+
+
+def extract_article(html: str, url: str) -> ExtractedArticle:
+    """Read the story and its headline out of an HTML document.
+
+    favor_precision drops the trailers outlets append to the body, such as
+    NDTV's "Track Latest News Live on NDTV.com". The document is adversarial
+    input, so a parser failure is a missing article rather than an exception.
+    """
+    if not html:
+        return ExtractedArticle(text=None, title=None)
+    try:
+        text = trafilatura.extract(
+            html,
+            url=url,
+            favor_precision=True,
+            include_comments=False,
+            include_tables=True,
+        )
+    except Exception as exc:
+        log.warning("scraper.extract_failed", url=url, error=str(exc))
+        text = None
+    try:
+        metadata = trafilatura.extract_metadata(html)
+    except Exception as exc:
+        log.warning("scraper.extract_metadata_failed", url=url, error=str(exc))
+        metadata = None
+
+    title: Optional[str] = None
+    if metadata is not None and metadata.title:
+        title = _strip_site_name(metadata.title.strip(), metadata.sitename) or None
+    return ExtractedArticle(text=(text or "").strip() or None, title=title)
+
+
+async def _extract_off_loop(html: str, url: str) -> ExtractedArticle:
+    """Run extract_article in a thread, refusing a document past the size bound.
+
+    Parsing is synchronous and the page is adversarial, so it runs off the event
+    loop, where a slow parse cannot stall every other fetch or defeat the job's
+    asyncio timeout. Rendered HTML has no byte bound of its own, so the one the
+    httpx path applies is applied here as well.
+    """
+    if len(html) > _MAX_DOCUMENT_BYTES:
+        log.warning(
+            "scraper.extract_refused",
+            url=url,
+            reason="document over size bound",
+            size=len(html),
+            limit=_MAX_DOCUMENT_BYTES,
+        )
+        return ExtractedArticle(text=None, title=None)
+    return await asyncio.to_thread(extract_article, html, url)
 
 
 def _result_html(result: Any) -> Optional[str]:
@@ -424,19 +542,54 @@ def _result_html(result: Any) -> Optional[str]:
     return html if isinstance(html, str) and html else None
 
 
-def _extract_markdown(result: Any) -> Optional[str]:
-    """Extract clean text from a Crawl4AI result object."""
-    if not result.success:
-        return None
-    markdown = result.markdown
-    if markdown is None:
-        return None
-    if hasattr(markdown, "raw_markdown"):
-        return markdown.raw_markdown or None
-    return str(markdown) or None
+def _pruned_markdown(result: Any) -> Optional[str]:
+    """Return Crawl4AI's pruned fit_markdown, or None. Never raw_markdown."""
+    fit = getattr(getattr(result, "markdown", None), "fit_markdown", None)
+    if isinstance(fit, str) and fit.strip():
+        return fit.strip()
+    return None
 
 
-async def fetch_article_with_crawler(url: str, crawler, run_cfg=None) -> FetchedArticle:
+async def _extract_from_browser(
+    url: str,
+    crawler: Any,
+    run_cfg: Any,
+    *,
+    fallback_event: str,
+) -> Optional[FetchedArticle]:
+    """Run one browser fetch and extract from it. None means try the httpx path.
+
+    trafilatura reads the rendered HTML first. Pruned markdown is read only when
+    that finds no article, and the reason is logged so a page that stopped
+    reading as an article is visible rather than silently degraded.
+    """
+    if run_cfg is not None:
+        result = await crawler.arun(url=url, config=run_cfg)
+    else:
+        result = await crawler.arun(url=url)
+
+    if not getattr(result, "success", False):
+        log.info(fallback_event, url=url, reason="browser fetch failed", next="httpx")
+        return None
+
+    html = _result_html(result)
+    extracted = await _extract_off_loop(html or "", url)
+    if extracted.text and len(extracted.text) >= _MIN_ARTICLE_CHARS:
+        scraper_extractor_used_total.labels(extractor=Extractor.TRAFILATURA).inc()
+        return FetchedArticle(text=extracted.text, html=html, title=extracted.title)
+
+    reason = "no html in browser result" if html is None else "trafilatura found no article"
+    pruned = _pruned_markdown(result)
+    if pruned and len(pruned) >= _MIN_ARTICLE_CHARS:
+        log.info(fallback_event, url=url, reason=reason, next="pruned_markdown")
+        scraper_extractor_used_total.labels(extractor=Extractor.PRUNED_MARKDOWN).inc()
+        return FetchedArticle(text=pruned, html=html, title=extracted.title)
+
+    log.info(fallback_event, url=url, reason=f"{reason}, no pruned markdown", next="httpx")
+    return None
+
+
+async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None) -> FetchedArticle:
     """Fetch an article using an existing shared crawler instance.
 
     The address is judged here, before the browser is handed it. The route guard
@@ -444,42 +597,36 @@ async def fetch_article_with_crawler(url: str, crawler, run_cfg=None) -> Fetched
     setting, on this crawl4ai build exposing a hook, and on the route attaching,
     and each of those failing leaves the navigation itself unchecked otherwise.
 
-    Falls back to trafilatura if Crawl4AI returns empty.
+    Extraction order, all from one crawler.arun(): trafilatura over the rendered
+    HTML, then Crawl4AI's pruned markdown, then the guarded httpx path.
     """
     if await guard_for(settings.tor_proxy_url)(url) is None:
         log.warning("scraper.fetch_refused", url=url, reason="not an external address")
         return FetchedArticle(text=None, html=None)
 
     try:
-        if run_cfg is not None:
-            result = await crawler.arun(url=url, config=run_cfg)
-        else:
-            result = await crawler.arun(url=url)
-        clean = _extract_markdown(result)
-        if clean and len(clean.strip()) >= 50:
-            return FetchedArticle(text=clean.strip(), html=_result_html(result))
-        log.debug("scraper.crawl4ai_empty", url=url)
+        article = await _extract_from_browser(
+            url, crawler, run_cfg, fallback_event="scraper.extractor_fallback"
+        )
+        if article is not None:
+            return article
     except Exception as exc:
         log.warning("scraper.crawl4ai_error", url=url, error=str(exc))
+        log.info("scraper.extractor_fallback", url=url, reason="browser raised", next="httpx")
 
     try:
-        return await _trafilatura_fetch_article(url)
+        return await fetch_article_over_httpx(url)
     except Exception as exc:
         log.warning("scraper.fetch_failed", url=url, error=str(exc))
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
         return FetchedArticle(text=None, html=None)
 
 
-async def fetch_url_with_crawler(url: str, crawler, run_cfg=None) -> Optional[str]:
-    """Fetch a URL using an existing shared crawler instance, returning body text."""
-    return (await fetch_article_with_crawler(url, crawler, run_cfg)).text
-
-
 async def fetch_article(url: str) -> FetchedArticle:
-    """Fetch an article standalone, returning its body and its document.
+    """Fetch an article standalone, returning its body, title and document.
 
-    Same path as fetch_url: Crawl4AI first, trafilatura second. The difference
-    is only what survives the return, and a caller wanting the document asks
-    for it here rather than fetching the page twice.
+    Same path as fetch_article_with_crawler, with a browser of its own. When no
+    browser can be started, the guarded httpx path is the whole fetch.
     """
     try:
         async with create_shared_crawler() as (crawler, run_cfg):
@@ -488,19 +635,18 @@ async def fetch_article(url: str) -> FetchedArticle:
         log.warning("scraper.crawl4ai_error", url=url, error=str(exc))
 
     try:
-        return await _trafilatura_fetch_article(url)
+        return await fetch_article_over_httpx(url)
     except Exception as exc:
         log.warning("scraper.fetch_failed", url=url, error=str(exc))
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
         return FetchedArticle(text=None, html=None)
 
 
 async def fetch_url(url: str) -> Optional[str]:
-    """Fetch and extract clean text from a URL (standalone, creates its own browser).
+    """Fetch an article standalone and return only its body text.
 
-    1. Tries Crawl4AI (JS-rendered, full-page extraction).
-    2. Falls back to trafilatura (fast HTML extraction via httpx) if Crawl4AI
-       returns an empty body or raises.
-    Returns None on complete fetch failure — caller logs and skips (criteria 1.9).
+    For callers that judge a page by its text alone, such as the source health
+    check. Returns None on complete fetch failure (criteria 1.9).
     """
     return (await fetch_article(url)).text
 
@@ -595,24 +741,21 @@ async def fetch_html(url: str) -> Optional[str]:
     )
 
 
-async def _trafilatura_fetch(url: str, *, proxy_url: Optional[str] = None) -> Optional[str]:
-    """Download raw HTML via httpx then extract with trafilatura.
-
-    Args:
-        proxy_url: Explicit proxy override. If None, falls back to settings.tor_proxy_url.
-    """
-    return (await _trafilatura_fetch_article(url, proxy_url=proxy_url)).text
-
-
-async def _trafilatura_fetch_article(
-    url: str, *, proxy_url: Optional[str] = None
-) -> FetchedArticle:
+async def fetch_article_over_httpx(url: str, *, proxy_url: Optional[str] = None) -> FetchedArticle:
     """Download raw HTML through the guarded path, then extract with trafilatura.
+
+    The path for when no browser fetch produced an article. It extracts with the
+    same function the browser path does, so a page reads the same either way.
 
     Args:
         proxy_url: Explicit proxy override. If None, falls back to settings.tor_proxy_url.
     """
     effective_proxy = proxy_url or settings.tor_proxy_url
+    if not effective_proxy and (urlparse(url).hostname or "").endswith(".onion"):
+        # An empty proxy setting would send a .onion name to the clearnet resolver.
+        log.error("scraper.darkweb_fetch_refused", url=url, reason="no tor proxy configured")
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
+        return FetchedArticle(text=None, html=None)
     html = await fetch_text(
         url,
         timeout=settings.scraper_request_timeout_s,
@@ -623,10 +766,13 @@ async def _trafilatura_fetch_article(
         proxy=effective_proxy,
     )
     if html is None:
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
         return FetchedArticle(text=None, html=None)
 
-    text = trafilatura.extract(html, url=url, include_comments=False, include_tables=True)
-    return FetchedArticle(text=text or None, html=html or None)
+    extracted = await _extract_off_loop(html, url)
+    extractor = Extractor.HTTPX_TRAFILATURA if extracted.text else Extractor.NONE
+    scraper_extractor_used_total.labels(extractor=extractor).inc()
+    return FetchedArticle(text=extracted.text, html=html or None, title=extracted.title)
 
 
 # ---------------------------------------------------------------------------
@@ -665,15 +811,13 @@ async def create_tor_crawler():
     proxy_kwargs: dict = {"proxy": settings.darkweb_tor_proxy_url}
 
     try:
-        from crawl4ai import BrowserConfig, CrawlerRunConfig
+        from crawl4ai import BrowserConfig
 
         try:
             browser_cfg = BrowserConfig(headless=True, enable_stealth=True, **proxy_kwargs)
         except TypeError:
             browser_cfg = BrowserConfig(headless=True, **proxy_kwargs)
-        run_cfg = CrawlerRunConfig(
-            page_timeout=settings.darkweb_request_timeout_s * 1000,
-        )
+        run_cfg = _article_run_config(page_timeout_ms=settings.darkweb_request_timeout_s * 1000)
         async with AsyncWebCrawler(config=browser_cfg) as crawler:
             await install_browser_address_guard(crawler, proxied_guard)
             yield crawler, run_cfg
@@ -683,32 +827,32 @@ async def create_tor_crawler():
             yield crawler, None
 
 
-async def fetch_url_via_tor(url: str, crawler, run_cfg=None) -> Optional[str]:
+async def fetch_article_via_tor(url: str, crawler: Any, run_cfg: Any = None) -> FetchedArticle:
     """Fetch a .onion URL through Tor. Validates URL before fetching.
 
-    Unlike fetch_url_with_crawler, this function:
-    - Validates the URL is .onion (DNS leak prevention)
-    - Uses Tor-specific timeout
-    - trafilatura fallback also routes through Tor proxy explicitly
-    - Never falls back to direct (non-Tor) fetching
+    Same extraction order as fetch_article_with_crawler, with three differences:
+    - The URL must be .onion (DNS leak prevention), and ValueError says so.
+    - The httpx fallback routes through the dark web Tor proxy explicitly.
+    - It never falls back to a direct, non-Tor fetch.
     """
     validate_onion_url(url)
 
     try:
-        if run_cfg is not None:
-            result = await crawler.arun(url=url, config=run_cfg)
-        else:
-            result = await crawler.arun(url=url)
-        clean = _extract_markdown(result)
-        if clean and len(clean.strip()) >= 50:
-            return clean.strip()
-        log.debug("scraper.darkweb_crawl4ai_empty", url=url)
+        article = await _extract_from_browser(
+            url, crawler, run_cfg, fallback_event="scraper.darkweb_extractor_fallback"
+        )
+        if article is not None:
+            return article
     except Exception as exc:
         log.warning("scraper.darkweb_crawl4ai_error", url=url, error=str(exc))
+        log.info(
+            "scraper.darkweb_extractor_fallback", url=url, reason="browser raised", next="httpx"
+        )
 
     # Fallback: trafilatura via Tor proxy (explicitly passed, not optional)
     try:
-        return await _trafilatura_fetch(url, proxy_url=settings.darkweb_tor_proxy_url)
+        return await fetch_article_over_httpx(url, proxy_url=settings.darkweb_tor_proxy_url)
     except Exception as exc:
         log.warning("scraper.darkweb_fetch_failed", url=url, error=str(exc))
-        return None
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
+        return FetchedArticle(text=None, html=None)

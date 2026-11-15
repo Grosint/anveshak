@@ -31,19 +31,18 @@ from arq import cron
 from arq.connections import RedisSettings
 from prometheus_client import start_http_server
 
-from .clean import clean_extracted_text, compute_clean_hash, extract_title, score_content_quality
+from .derive import derive_content
 from .fetch import (
     check_robots_allowed,
     create_shared_crawler,
     create_tor_crawler,
     extract_article_links,
+    fetch_article,
+    fetch_article_via_tor,
+    fetch_article_with_crawler,
     fetch_html,
-    fetch_url,
-    fetch_url_via_tor,
-    fetch_url_with_crawler,
 )
 from .health import run_all_health_checks
-from .lang import detect_language
 from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
     arq_jobs_expired_total,
@@ -56,7 +55,6 @@ from .metrics import (
     scraper_links_discovered,
     scraper_url_seen_skip_total,
 )
-from .normalise import compute_content_hash
 from .publication_time import publication_time_signal_labels
 from .rate_limiter import DomainRateLimiter
 from .rss import fetch_rss_items
@@ -234,16 +232,17 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
         url: str,
         source_id: str,
         credibility_score: float,
+        title: Optional[str] = None,
     ) -> Optional[str]:
-        """Insert a content item, return content_item_id or None if dedup hit."""
-        content_hash = compute_content_hash(raw_text)
-        cleaned = clean_extracted_text(raw_text)
-        effective_clean = cleaned or raw_text
-        quality, gate = score_content_quality(raw_text, effective_clean)
-        scraper_content_quality_total.labels(quality=quality, gate=gate).inc()
-        c_hash = compute_clean_hash(effective_clean)
-        title = extract_title(effective_clean)
-        language = detect_language(effective_clean)
+        """Insert a content item, return content_item_id or None if dedup hit.
+
+        title is the headline the page declared. A title guessed from the first
+        line of the body is the fallback, because that line is often a menu.
+        """
+        derived = derive_content(raw_text, title)
+        scraper_content_quality_total.labels(
+            quality=derived.content_quality, gate=derived.quality_gate
+        ).inc()
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -252,18 +251,18 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 topic_id,
                 source_id,
                 raw_text,
-                effective_clean,
-                language,
-                content_hash,
+                derived.clean_text,
+                derived.language,
+                derived.content_hash,
                 url,
                 now,
                 credibility_score,
                 now,
                 now,
                 _LABELS_JSON,
-                quality,
-                c_hash,
-                title,
+                derived.content_quality,
+                derived.clean_hash,
+                derived.title,
                 topic["org_id"],
                 # A crawled web page carries no publication time we can trust,
                 # so this stays NULL rather than claiming the crawl date.
@@ -319,16 +318,17 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                 continue
                             # Per-domain rate limiting
                             await domain_limiter.wait(link_url)
-                            link_fetched = await asyncio.wait_for(
-                                fetch_url_with_crawler(link_url, crawler, run_cfg),
+                            link_article = await asyncio.wait_for(
+                                fetch_article_with_crawler(link_url, crawler, run_cfg),
                                 timeout=settings.scraper_request_timeout_s,
                             )
-                            if link_fetched:
+                            if link_article.text:
                                 content_item_id = await _insert_content(
-                                    link_fetched,
+                                    link_article.text,
                                     link_url,
                                     source_id,
                                     cred_score,
+                                    title=link_article.title,
                                 )
                                 await _mark_url_seen(redis, link_url)
                                 if content_item_id and settings.media_download_enabled:
@@ -349,16 +349,16 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                     import time as _time
 
                     _t0 = _time.monotonic()
-                    fetched_text = await asyncio.wait_for(
-                        fetch_url_with_crawler(url, crawler, run_cfg),
+                    article = await asyncio.wait_for(
+                        fetch_article_with_crawler(url, crawler, run_cfg),
                         timeout=settings.scraper_request_timeout_s,
                     )
                     scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                    if not fetched_text:
+                    if not article.text:
                         return
 
                     content_item_id = await _insert_content(
-                        fetched_text, url, source_id, cred_score
+                        article.text, url, source_id, cred_score, title=article.title
                     )
 
                     # Politeness delay between fetches (criteria 1.11)
@@ -396,13 +396,14 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 try:
                     if not await check_robots_allowed(url):
                         return
-                    fetched_text = await fetch_url(url)
-                    if fetched_text:
+                    article = await fetch_article(url)
+                    if article.text:
                         await _insert_content(
-                            fetched_text,
+                            article.text,
                             url,
                             source["id"],
                             float(source["credibility_score"]),
+                            title=article.title,
                         )
                         if settings.scraper_default_delay_s > 0:
                             await asyncio.sleep(settings.scraper_default_delay_s)
@@ -454,14 +455,13 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                 items = await fetch_rss_items(feed_url, limiter=domain_limiter)
                 for item in items:
                     try:
-                        content_hash = compute_content_hash(item.raw_text)
-                        cleaned = clean_extracted_text(item.raw_text)
-                        effective_clean = cleaned or item.raw_text
-                        quality, gate = score_content_quality(item.raw_text, effective_clean)
-                        scraper_content_quality_total.labels(quality=quality, gate=gate).inc()
-                        c_hash = compute_clean_hash(effective_clean)
-                        title = extract_title(effective_clean)
-                        rss_language = detect_language(effective_clean)
+                        # The feed's own title first. fetch_rss_items has
+                        # already put the page's headline there when the feed
+                        # gave none, and a guess from the body comes last.
+                        derived = derive_content(item.raw_text, item.title)
+                        scraper_content_quality_total.labels(
+                            quality=derived.content_quality, gate=derived.quality_gate
+                        ).inc()
                         now = datetime.now(UTC)
 
                         async with db_pool.acquire() as conn:
@@ -471,9 +471,9 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                                 topic_id,
                                 source["id"],
                                 item.raw_text,  # raw_text (preserved as-is)
-                                effective_clean,  # clean_text (cleaned)
-                                rss_language,  # language — detected at scrape time
-                                content_hash,
+                                derived.clean_text,  # clean_text (cleaned)
+                                derived.language,  # language - detected at scrape time
+                                derived.content_hash,
                                 item.url,
                                 # captured_at keeps its existing meaning: the
                                 # feed's date when it gave one, collection time
@@ -486,9 +486,9 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                                 _content_labels(
                                     **publication_time_signal_labels(item.published_at_signal)
                                 ),
-                                quality,
-                                c_hash,
-                                title,
+                                derived.content_quality,
+                                derived.clean_hash,
+                                derived.title,
                                 topic["org_id"],
                                 item.published_at,  # published_at — NULL when unknown
                             )
@@ -560,16 +560,17 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         url: str,
         source_id: str,
         credibility_score: float,
+        title: Optional[str] = None,
     ) -> Optional[str]:
-        """Insert a dark web content item with RESTRICTED labels."""
-        content_hash = compute_content_hash(raw_text)
-        cleaned = clean_extracted_text(raw_text)
-        effective_clean = cleaned or raw_text
-        quality, gate = score_content_quality(raw_text, effective_clean)
-        scraper_content_quality_total.labels(quality=quality, gate=gate).inc()
-        c_hash = compute_clean_hash(effective_clean)
-        title = extract_title(effective_clean)
-        dw_language = detect_language(effective_clean)
+        """Insert a dark web content item with RESTRICTED labels.
+
+        title is the headline the page declared, with a guess from the body as
+        the fallback.
+        """
+        derived = derive_content(raw_text, title)
+        scraper_content_quality_total.labels(
+            quality=derived.content_quality, gate=derived.quality_gate
+        ).inc()
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -578,18 +579,18 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 topic_id,
                 source_id,
                 raw_text,
-                effective_clean,
-                dw_language,
-                content_hash,
+                derived.clean_text,
+                derived.language,
+                derived.content_hash,
                 url,
                 now,
                 credibility_score,
                 now,
                 now,
                 _DARKWEB_LABELS_JSON,
-                quality,
-                c_hash,
-                title,
+                derived.content_quality,
+                derived.clean_hash,
+                derived.title,
                 topic["org_id"],
                 # Onion pages carry no reliable publication time.
                 None,
@@ -618,14 +619,16 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 import time as _time
 
                 _t0 = _time.monotonic()
-                fetched_text = await asyncio.wait_for(
-                    fetch_url_via_tor(url, crawler, run_cfg),
+                article = await asyncio.wait_for(
+                    fetch_article_via_tor(url, crawler, run_cfg),
                     timeout=settings.darkweb_request_timeout_s,
                 )
                 scraper_darkweb_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                if not fetched_text:
+                if not article.text:
                     return
-                await _insert_darkweb_content(fetched_text, url, source_id, cred_score)
+                await _insert_darkweb_content(
+                    article.text, url, source_id, cred_score, title=article.title
+                )
             except asyncio.TimeoutError:
                 scraper_fetch_errors_total.labels(error_type="DarkwebTimeoutError").inc()
                 log.warning("darkweb.source_timeout", url=url)
@@ -642,7 +645,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
     except Exception as exc:
         log.error("darkweb.tor_crawler_failed", error=str(exc))
         # Fallback: trafilatura-only via Tor (no browser)
-        from .fetch import _trafilatura_fetch
+        from .fetch import fetch_article_over_httpx
 
         async def _fallback(source: asyncpg.Record) -> None:
             async with semaphore:
@@ -651,15 +654,16 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     from .fetch import validate_onion_url
 
                     validate_onion_url(url)
-                    fetched_text = await _trafilatura_fetch(
+                    article = await fetch_article_over_httpx(
                         url, proxy_url=settings.darkweb_tor_proxy_url
                     )
-                    if fetched_text:
+                    if article.text:
                         await _insert_darkweb_content(
-                            fetched_text,
+                            article.text,
                             url,
                             source["id"],
                             float(source["credibility_score"]),
+                            title=article.title,
                         )
                 except Exception as exc:
                     log.warning("darkweb.fallback_failed", url=url, error=str(exc))

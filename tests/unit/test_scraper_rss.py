@@ -115,6 +115,7 @@ def test_rss_published_at_timezone_aware():
     items = parse_feed_items(_MINIMAL_RSS, "https://example.com/feed")
     assert items, "Expected at least one item"
     for item in items:
+        assert item.published_at is not None, f"published_at missing for {item.url}"
         assert item.published_at.tzinfo is not None, (
             f"published_at for {item.url} is naive — must be timezone-aware"
         )
@@ -204,3 +205,44 @@ def test_fetch_py_user_agent_not_bot_declared():
         "User-Agent 'Anveshak/1.0' detected in fetch.py — this identifies us as a bot. "
         "Use a real browser UA string."
     )
+
+
+# ---------------------------------------------------------------------------
+# Title: the feed's first, the page's headline when the feed gave none
+# ---------------------------------------------------------------------------
+
+_LONG_BODY = (
+    "The police arrested the owner of the minibus involved in the fatal accident "
+    "near Kaziranga National Park from central Assam's Nagaon district on Sunday. "
+) * 4
+
+
+def _resolve_with_page(feed_title: str, page_title):
+    from anveshak.scraper import rss as rss_module
+    from anveshak.scraper.fetch import FetchedArticle
+    from anveshak.scraper.rss import RssItem
+
+    item = RssItem(url="https://example.com/a", title=feed_title, raw_text="Short summary.")
+    page = FetchedArticle(text=_LONG_BODY, html=None, title=page_title)
+
+    async def _run():
+        with patch.object(rss_module, "_fetch_article", new=AsyncMock(return_value=page)):
+            return await rss_module._resolve_item(item, limiter=AsyncMock())
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.unit
+def test_rss_feed_title_wins_over_page_title():
+    resolved = _resolve_with_page("Owner of minibus arrested", "Some page headline")
+    assert resolved is not None
+    assert resolved.title == "Owner of minibus arrested"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("feed_title", ["", "_Sections_"])
+def test_rss_page_title_stands_in_for_an_unusable_feed_title(feed_title):
+    resolved = _resolve_with_page(feed_title, "Owner of minibus in Assam accident arrested")
+    assert resolved is not None
+    assert resolved.title == "Owner of minibus in Assam accident arrested"
+    assert resolved.raw_text == _LONG_BODY.strip()

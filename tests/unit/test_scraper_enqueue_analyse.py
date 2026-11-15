@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from anveshak.jobs import analyse_content_job_id
+from anveshak.scraper.fetch import FetchedArticle
 
 # asyncio_mode = "auto" in pyproject.toml already marks the async tests here.
 # An explicit asyncio mark also lands on the sync ones and emits a PytestWarning.
@@ -63,7 +64,7 @@ def _make_source(source_id="src-1", url="https://example.com/article", cred=80.0
 
 
 class TestScrapeTopicEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_enqueues_analyse_content_on_new_insert(
         self,
@@ -76,7 +77,9 @@ class TestScrapeTopicEnqueuesAnalyse:
 
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Article content long enough to process in the pipeline."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Article content long enough to process in the pipeline.", html=None
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -105,7 +108,7 @@ class TestScrapeTopicEnqueuesAnalyse:
             _queue_name="arq:analyst",
         )
 
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_does_not_enqueue_on_dedup_hit(
         self,
@@ -117,7 +120,9 @@ class TestScrapeTopicEnqueuesAnalyse:
 
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Duplicate content already in DB."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Duplicate content already in DB.", html=None
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -144,7 +149,7 @@ class TestScrapeTopicEnqueuesAnalyse:
                 "analyse_content enqueued on dedup hit — should be skipped"
             )
 
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_enqueue_failure_does_not_crash_scraper(
         self,
@@ -156,7 +161,9 @@ class TestScrapeTopicEnqueuesAnalyse:
 
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Content that triggers an enqueue failure scenario."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Content that triggers an enqueue failure scenario.", html=None
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -230,7 +237,7 @@ class TestRSSEnqueuesAnalyse:
 
 
 class TestDarkwebEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_url_via_tor", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article_via_tor", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_tor_crawler")
     async def test_enqueues_analyse_content_for_darkweb_item(
         self,
@@ -244,7 +251,9 @@ class TestDarkwebEnqueuesAnalyse:
         # Patching the wrong name let the job fall through to a real browser launch.
         mock_crawler.return_value.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_tor.return_value = "Dark web content extracted from onion site."
+        mock_fetch_tor.return_value = FetchedArticle(
+            text="Dark web content extracted from onion site.", html=None
+        )
 
         source = _make_source(url="http://example.onion/page")
         mock_conn = AsyncMock()

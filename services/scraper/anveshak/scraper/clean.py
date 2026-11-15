@@ -541,11 +541,68 @@ def score_content_quality(raw_text: str, clean_text: str) -> tuple[str, str]:
     return ("good", "passed")
 
 
+# Markdown emphasis and heading marks. A line that is only these around a word
+# or two is a menu label rendered as markdown, such as "_Sections_".
+_TITLE_MARKUP_CHARS = "_*#"
+_RE_EMPHASIS_WRAPPED = re.compile(r"^[_*]+[^_*]{1,40}[_*]+$")
+_MENU_LABEL_MAX_WORDS = 3
+
+
+def _is_markup_title(line: str) -> bool:
+    """True when a line is markup rather than words.
+
+    Two shapes: a short emphasis-wrapped menu label such as "_Sections_", and a
+    line with no letters once markup is gone.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if _RE_EMPHASIS_WRAPPED.match(stripped) and len(stripped.split()) <= _MENU_LABEL_MAX_WORDS:
+        return True
+    core = stripped.strip(_TITLE_MARKUP_CHARS + " ")
+    return not any(char.isalpha() for char in core)
+
+
+def _is_junk_title(line: str) -> bool:
+    """True when a body line is page chrome rather than a headline.
+
+    Markup, or a line of capitalised navigation words. The navigation test is
+    for body lines only: a Title Case headline reads the same way, so it is not
+    applied to a title the page or feed declared.
+    """
+    return _is_markup_title(line) or _is_nav_line(line.strip())
+
+
+def usable_title(candidate: str | None) -> str | None:
+    """Return the candidate title stripped, or None when it is page chrome.
+
+    For titles that come from somewhere other than the body, such as the feed
+    entry or the page metadata, so that they pass the same test a title guessed
+    from the body does.
+    """
+    if not candidate:
+        return None
+    stripped = candidate.strip()
+    if _is_markup_title(stripped) or is_nav_icon_garbage(stripped):
+        return None
+    return stripped
+
+
 def extract_title(clean_text: str) -> str | None:
     """Extract a title from clean text — first sentence or heading.
 
+    Leading lines that are page chrome, such as a "_Sections_" menu label, are
+    skipped first, so the title is guessed from where the story starts.
+
     Returns None if no usable title can be extracted.
     """
+    if not clean_text:
+        return None
+
+    lines = clean_text.split("\n")
+    while lines and _is_junk_title(lines[0]):
+        lines.pop(0)
+    clean_text = "\n".join(lines)
     if not clean_text:
         return None
 
@@ -553,7 +610,7 @@ def extract_title(clean_text: str) -> str | None:
     heading_match = re.match(r"^#{1,3}\s+(.+?)$", clean_text, re.MULTILINE)
     if heading_match:
         title = heading_match.group(1).strip()
-        if 10 <= len(title) <= 200 and not is_nav_icon_garbage(title):
+        if 10 <= len(title) <= 200 and not _is_junk_title(title) and usable_title(title):
             return title
 
     # Otherwise use first sentence (up to first period, question mark, or newline)

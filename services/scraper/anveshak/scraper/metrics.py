@@ -4,6 +4,8 @@ Uses an isolated CollectorRegistry so this module can be imported alongside
 other service metrics modules in the same test process without name conflicts.
 """
 
+from enum import StrEnum
+
 from prometheus_client import CollectorRegistry, Counter, Histogram
 
 # 8A.18 — isolated registry prevents cross-service duplicate registration
@@ -93,5 +95,25 @@ scraper_links_discovered = Histogram(
     "scraper_links_discovered",
     "Article links discovered per source page",
     buckets=[0, 1, 5, 10, 25, 50, 100],
+    registry=REGISTRY,
+)
+
+
+class Extractor(StrEnum):
+    """The extractor that produced a fetched article body, as a metric label."""
+
+    TRAFILATURA = "trafilatura"  # trafilatura over the browser-rendered HTML
+    PRUNED_MARKDOWN = "pruned_markdown"  # Crawl4AI fit_markdown, when trafilatura found none
+    HTTPX_TRAFILATURA = "httpx_trafilatura"  # trafilatura over HTML fetched without a browser
+    NONE = "none"  # no body at all
+
+
+# Which extractor produced a fetched article body. Mostly "trafilatura" on a
+# healthy deployment; a rise in the others means pages stopped reading as
+# articles, and "none" means a fetch produced no body at all.
+scraper_extractor_used_total = Counter(
+    "scraper_extractor_used_total",
+    "Fetched article bodies by the extractor that produced them",
+    ["extractor"],  # an Extractor value
     registry=REGISTRY,
 )

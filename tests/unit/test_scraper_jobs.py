@@ -6,6 +6,7 @@ pytest.mark.unit — no external dependencies, no DB, no network.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from anveshak.scraper.fetch import FetchedArticle
 from anveshak.scraper.jobs import _extract_media_urls, scrape_topic
 
 # ---------------------------------------------------------------------------
@@ -130,7 +131,7 @@ class TestScrapeTopic:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_fallback_when_browser_fails(self, mock_crawler, mock_fetch_url):
         """create_shared_crawler raises → falls back to fetch_url."""
@@ -139,7 +140,9 @@ class TestScrapeTopic:
         )
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        mock_fetch_url.return_value = "Fallback article content for testing purposes."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Fallback article content for testing purposes.", html=None
+        )
 
         source = _make_fake_record(
             {
@@ -172,14 +175,14 @@ class TestScrapeTopic:
 
     @pytest.mark.unit
     @pytest.mark.asyncio
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_dedup_via_content_hash(self, mock_crawler, mock_fetch_url):
         """ON CONFLICT DO NOTHING → counter not incremented on duplicate."""
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("force fallback"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        mock_fetch_url.return_value = "Duplicate article content."
+        mock_fetch_url.return_value = FetchedArticle(text="Duplicate article content.", html=None)
 
         source = _make_fake_record(
             {
@@ -216,9 +219,9 @@ class TestLanguageDetection:
     @pytest.mark.unit
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
-    @patch("anveshak.scraper.jobs.detect_language")
+    @patch("anveshak.scraper.derive.detect_language")
     async def test_language_detected_not_hardcoded(
         self,
         mock_detect,
@@ -230,7 +233,9 @@ class TestLanguageDetection:
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("force fallback"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        mock_fetch_url.return_value = "Ceci est un article en français avec suffisamment de texte."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Ceci est un article en français avec suffisamment de texte.", html=None
+        )
         mock_detect.return_value = "fr"
 
         source = _make_fake_record(
@@ -286,7 +291,7 @@ class TestSourcePageNotStored:
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
     @patch("anveshak.scraper.jobs.fetch_html", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.extract_article_links")
-    @patch("anveshak.scraper.jobs.fetch_url_with_crawler", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article_with_crawler", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_source_page_not_inserted_when_follow_links(
         self,
@@ -310,8 +315,8 @@ class TestSourcePageNotStored:
         mock_extract.return_value = ["https://example.com/article1"]
 
         # Article link fetch returns content
-        mock_fetch_crawler.return_value = (
-            "Real article content about defence operations in the region."
+        mock_fetch_crawler.return_value = FetchedArticle(
+            text="Real article content about defence operations in the region.", html=None
         )
 
         source = _make_fake_record(
@@ -356,7 +361,7 @@ class TestSourcePageNotStored:
 
         # _insert_content called once (for the article link), not for the homepage
         assert result == 1
-        # fetch_url_with_crawler called only for the article link, NOT for homepage
+        # fetch_article_with_crawler called only for the article link, NOT for homepage
         mock_fetch_crawler.assert_called_once()
         call_url = mock_fetch_crawler.call_args[0][0]
         assert call_url == "https://example.com/article1"
@@ -366,7 +371,7 @@ class TestSourcePageNotStored:
     @pytest.mark.unit
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_source_page_stored_when_follow_links_false(
         self,
@@ -377,7 +382,9 @@ class TestSourcePageNotStored:
         """When follow_links=False, source URL IS the content (existing behavior)."""
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("force fallback"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Direct article content for testing."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Direct article content for testing.", html=None
+        )
 
         source = _make_fake_record(
             {
@@ -425,7 +432,7 @@ class TestUrlSeenTracking:
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
     @patch("anveshak.scraper.jobs.fetch_html", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.extract_article_links")
-    @patch("anveshak.scraper.jobs.fetch_url_with_crawler", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article_with_crawler", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_seen_url_skipped(
         self,
@@ -477,7 +484,7 @@ class TestUrlSeenTracking:
 
             result = await scrape_topic(ctx, "topic-1")
 
-        # URL was seen → fetch_url_with_crawler never called
+        # URL was seen → fetch_article_with_crawler never called
         mock_fetch_crawler.assert_not_called()
         assert result == 0
 
@@ -486,7 +493,7 @@ class TestUrlSeenTracking:
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
     @patch("anveshak.scraper.jobs.fetch_html", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.extract_article_links")
-    @patch("anveshak.scraper.jobs.fetch_url_with_crawler", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article_with_crawler", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_new_url_marked_seen_after_fetch(
         self,
@@ -506,7 +513,9 @@ class TestUrlSeenTracking:
 
         mock_fetch_html.return_value = "<html><a href='/new'>A</a></html>"
         mock_extract.return_value = ["https://example.com/new"]
-        mock_fetch_crawler.return_value = "Fresh article about military exercises in the region."
+        mock_fetch_crawler.return_value = FetchedArticle(
+            text="Fresh article about military exercises in the region.", html=None
+        )
 
         source = _make_fake_record(
             {
@@ -565,14 +574,16 @@ class TestRateDelay:
     @pytest.mark.unit
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.check_robots_allowed", new_callable=AsyncMock, return_value=True)
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_delay_called_after_fetch(self, mock_crawler, mock_fetch_url, mock_robots):
         """asyncio.sleep called with scraper_default_delay_s after successful fetch."""
         mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("force fallback"))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        mock_fetch_url.return_value = "Article content sufficient for testing delay."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Article content sufficient for testing delay.", html=None
+        )
 
         source = _make_fake_record(
             {
@@ -612,3 +623,71 @@ class TestRateDelay:
 
             mock_sleep.assert_awaited_once_with(2.0)
             assert result == 1
+
+
+# ---------------------------------------------------------------------------
+# Title: the page's declared headline, not the first line of the body
+# ---------------------------------------------------------------------------
+
+# Position of the title among SQL_INSERT_CONTENT's arguments, the SQL included.
+_INSERT_TITLE_ARG = 16
+
+
+async def _scrape_direct_article(article: FetchedArticle) -> list:
+    """Run scrape_topic in direct-article mode and return every fetchrow call."""
+    crawler_obj = AsyncMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=(crawler_obj, MagicMock()))
+    cm.__aexit__ = AsyncMock(return_value=False)
+
+    source = _make_fake_record(
+        {"id": "src-1", "url_or_handle": "https://example.com/story", "credibility_score": 0.8}
+    )
+    mock_conn = AsyncMock()
+    mock_conn.fetchrow = AsyncMock(
+        side_effect=[{"id": "topic-1", "org_id": "org-1"}, {"id": "content-item-1"}]
+    )
+    mock_conn.fetch = AsyncMock(return_value=[source])
+    ctx = {"db_pool": _make_pool_mock(mock_conn), "redis": AsyncMock()}
+
+    with (
+        patch("anveshak.scraper.jobs.create_shared_crawler", return_value=cm),
+        patch(
+            "anveshak.scraper.jobs.check_robots_allowed",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch(
+            "anveshak.scraper.jobs.fetch_article_with_crawler",
+            new_callable=AsyncMock,
+            return_value=article,
+        ),
+        patch("anveshak.scraper.jobs.settings") as mock_settings,
+    ):
+        mock_settings.scraper_concurrency = 5
+        mock_settings.scraper_request_timeout_s = 30
+        mock_settings.scraper_default_delay_s = 0
+        mock_settings.media_download_enabled = False
+        mock_settings.scraper_follow_links = False
+        await scrape_topic(ctx, "topic-1")
+    return mock_conn.fetchrow.call_args_list
+
+
+class TestTitleFromPage:
+    BODY = "_Sections_\nPolice probe into the Kaziranga collision found a removed limiter."
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_page_title_is_stored(self):
+        calls = await _scrape_direct_article(
+            FetchedArticle(text=self.BODY, html=None, title="Kaziranga crash: limiter removed")
+        )
+        assert calls[1].args[_INSERT_TITLE_ARG] == "Kaziranga crash: limiter removed"
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_body_guess_skips_menu_label_when_page_has_no_title(self):
+        calls = await _scrape_direct_article(FetchedArticle(text=self.BODY, html=None))
+        assert calls[1].args[_INSERT_TITLE_ARG] == (
+            "Police probe into the Kaziranga collision found a removed limiter."
+        )

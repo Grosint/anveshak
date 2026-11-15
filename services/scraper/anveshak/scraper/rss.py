@@ -37,7 +37,7 @@ from anveshak.net.safe_fetch import fetch_bytes
 from anveshak.net.url_safety import validate_external_url_resolved
 from bs4 import BeautifulSoup
 
-from .clean import is_paywall_page
+from .clean import is_paywall_page, usable_title
 from .fetch import (
     BROWSER_UA,
     FetchedArticle,
@@ -269,7 +269,7 @@ async def _fetch_article(
         return FetchedArticle(text=None, html=None)
 
 
-def _body_from_article(article: FetchedArticle, url: str) -> Optional[str]:
+def body_from_article(article: FetchedArticle, url: str) -> Optional[str]:
     """Return the fetched body if it is usable, else None.
 
     A paywall interstitial is longer than the threshold and is not the article,
@@ -310,6 +310,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> Optional[RssIte
     an entry is dropped. Everything else degrades to what the feed gave.
     """
     body = item.raw_text
+    title = item.title
     published_at, signal = item.published_at, item.published_at_signal
 
     needs_body = len(body) < settings.rss_full_text_min_chars
@@ -318,20 +319,24 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> Optional[RssIte
     if needs_body or needs_date:
         article = await _fetch_article(item.url, limiter, document_only=not needs_body)
         if needs_body:
-            fetched = _body_from_article(article, item.url)
+            fetched = body_from_article(article, item.url)
             if fetched is not None:
                 body = fetched
+        # The feed's title wins. The page's own headline stands in only when the
+        # feed gave none worth keeping.
+        if not usable_title(title) and article.title:
+            title = article.title
         if needs_date:
             published_at, signal = _date_from_article(article, item.url)
 
-    body = body or item.title
+    body = body or title
     if not body.strip():
         log.info("rss.item_empty", url=item.url, reason="no body in feed or article")
         return None
 
     return RssItem(
         url=item.url,
-        title=item.title,
+        title=title,
         raw_text=body,
         published_at=published_at,
         published_at_signal=signal,

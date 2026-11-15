@@ -30,6 +30,13 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
   Default: `TOPIC_RELEVANCE_THRESHOLD=0.35`
   See: `.agents/skills/learned/references/post-embedding-relevance-gate.md`
 
+## Article Extraction - Story, Not Page
+
+- Crawl4AI fetches, trafilatura extracts from the rendered HTML (`extract_article()` in `fetch.py`).
+  Crawl4AI `raw_markdown` is the whole page and is never stored: its menus and footers made embeddings encode site layout, so clusters formed per outlet and signals never fired.
+  Titles come from page metadata, not the first body line, which is often a menu label such as `_Sections_`.
+  See: `.agents/skills/learned/references/whole-page-markdown-clusters-by-outlet.md`
+
 ## Language Detection Independence
 
 - `detect_language()` must return real detected language, not filter by downstream model support (spaCy, NLLB)

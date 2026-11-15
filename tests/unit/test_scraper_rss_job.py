@@ -93,11 +93,11 @@ class TestPollRssSources:
 
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.scraper_items_fetched_total")
-    @patch("anveshak.scraper.jobs.extract_title", return_value="Title")
-    @patch("anveshak.scraper.jobs.score_content_quality", return_value=("good", "passed"))
-    @patch("anveshak.scraper.jobs.compute_clean_hash", return_value="cleanhash1")
-    @patch("anveshak.scraper.jobs.clean_extracted_text", return_value="cleaned text")
-    @patch("anveshak.scraper.jobs.compute_content_hash")
+    @patch("anveshak.scraper.derive.extract_title", return_value="Title")
+    @patch("anveshak.scraper.derive.score_content_quality", return_value=("good", "passed"))
+    @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash1")
+    @patch("anveshak.scraper.derive.clean_extracted_text", return_value="cleaned text")
+    @patch("anveshak.scraper.derive.compute_content_hash")
     @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
     async def test_dedup_via_on_conflict(
         self,
@@ -155,11 +155,11 @@ class TestPollRssSources:
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.scraper_items_fetched_total")
     @patch("anveshak.scraper.jobs.scraper_fetch_errors_total")
-    @patch("anveshak.scraper.jobs.extract_title", return_value="Title")
-    @patch("anveshak.scraper.jobs.score_content_quality", return_value=("good", "passed"))
-    @patch("anveshak.scraper.jobs.compute_clean_hash", return_value="cleanhash")
-    @patch("anveshak.scraper.jobs.clean_extracted_text")
-    @patch("anveshak.scraper.jobs.compute_content_hash", return_value="hash1")
+    @patch("anveshak.scraper.derive.extract_title", return_value="Title")
+    @patch("anveshak.scraper.derive.score_content_quality", return_value=("good", "passed"))
+    @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash")
+    @patch("anveshak.scraper.derive.clean_extracted_text")
+    @patch("anveshak.scraper.derive.compute_content_hash", return_value="hash1")
     @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
     async def test_item_error_continues(
         self,

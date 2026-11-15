@@ -18,7 +18,7 @@ import time
 import traceback
 from typing import Any
 
-# Ensure HOME is set — Crawl4AI / Playwright need a writable home dir
+# Ensure HOME is set - Crawl4AI / Playwright need a writable home dir
 if not os.environ.get("HOME") or os.environ["HOME"] == "/nonexistent":
     os.environ["HOME"] = "/tmp"
 
@@ -85,12 +85,14 @@ def _progress(message: str) -> None:
     produced a bare `Timeout (600s)` row with nothing to act on. Writing to the
     original fd 2 means a killed run still says which source it was on.
     """
-    sys.__stderr__.write(f"[progress] {message}\n")
-    sys.__stderr__.flush()
+    stream = sys.__stderr__
+    if stream is not None:
+        stream.write(f"[progress] {message}\n")
+        stream.flush()
 
 
 # ---------------------------------------------------------------------------
-# RSS tests — uses real fetch_rss_items()
+# RSS tests - uses real fetch_rss_items()
 # ---------------------------------------------------------------------------
 
 
@@ -118,13 +120,13 @@ async def test_rss(name: str, url: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Web tests — uses real create_shared_crawler() + fetch_url_with_crawler()
+# Web tests - uses real create_shared_crawler() + fetch_article_with_crawler()
 # ---------------------------------------------------------------------------
 
 
 async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
     """Test all web sources sharing one Crawl4AI browser instance (same as production)."""
-    from anveshak.scraper.fetch import create_shared_crawler, fetch_url_with_crawler
+    from anveshak.scraper.fetch import create_shared_crawler, fetch_article_with_crawler
 
     results = []
     try:
@@ -133,7 +135,7 @@ async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
                 _progress(f"web: {name}")
                 t0 = time.monotonic()
                 try:
-                    text = await fetch_url_with_crawler(url, crawler, run_cfg)
+                    text = (await fetch_article_with_crawler(url, crawler, run_cfg)).text
                     elapsed = time.monotonic() - t0
                     if text and len(text.strip()) >= 200:
                         results.append(
@@ -181,13 +183,13 @@ async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Onion tests — uses real create_tor_crawler() + fetch_url_via_tor()
+# Onion tests - uses real create_tor_crawler() + fetch_article_via_tor()
 # ---------------------------------------------------------------------------
 
 
 async def test_onion_all(sources: list[tuple[str, str]]) -> list[dict]:
     """Test onion sources through Tor using the real dark web fetch path."""
-    from anveshak.scraper.fetch import create_tor_crawler, fetch_url_via_tor, validate_onion_url
+    from anveshak.scraper.fetch import create_tor_crawler, fetch_article_via_tor, validate_onion_url
     from anveshak.scraper.settings import settings
 
     results = []
@@ -233,7 +235,7 @@ async def test_onion_all(sources: list[tuple[str, str]]) -> list[dict]:
                 t0 = time.monotonic()
                 try:
                     validate_onion_url(url)
-                    text = await fetch_url_via_tor(url, crawler, run_cfg)
+                    text = (await fetch_article_via_tor(url, crawler, run_cfg)).text
                     elapsed = time.monotonic() - t0
                     if text and len(text.strip()) >= 50:
                         results.append(
@@ -321,9 +323,10 @@ if __name__ == "__main__":
     try:
         results = asyncio.run(main())
         # Write to fd 1 directly to bypass any buffering issues
-        sys.__stdout__.write(json.dumps(results))
-        sys.__stdout__.write("\n")
-        sys.__stdout__.flush()
+        out = sys.__stdout__ or sys.stdout
+        out.write(json.dumps(results))
+        out.write("\n")
+        out.flush()
     except Exception:
         # If something crashes entirely, output an error result
         print(
