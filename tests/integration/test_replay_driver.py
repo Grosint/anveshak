@@ -443,11 +443,13 @@ class TestRefusals:
             await reset_org_state(db_pool, replay_org)
 
     async def test_the_driver_refuses_a_shared_host_by_default(
-        self, db_pool, corpus, watch_space, replay_org
+        self, db_pool, corpus, watch_space, replay_org, make_topic
     ) -> None:
         # Detection is deployment-wide, so another organisation's Topics would
         # collect Signals dated months ago that this organisation's reset does
-        # not remove.
+        # not remove. The other organisation's Topic is created here rather
+        # than left to whatever an earlier test did not clean up.
+        await make_topic(name="Integration Test Topic another organisation")
         with pytest.raises(ReplayRefusedError) as exc:
             await _replay(db_pool, corpus, watch_space, replay_org, allow_shared_host=False)
         assert "deployment-wide" in str(exc.value)
