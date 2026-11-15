@@ -21,6 +21,7 @@ Performance:
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -163,6 +164,11 @@ SQL_UPSERT_CLUSTER = """
             '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
     ON CONFLICT (id) DO UPDATE
         SET item_count              = EXCLUDED.item_count,
+            -- The pass writing this row has just formed it from live,
+            -- unclustered members, so it is live whatever it was before.
+            -- Readers all filter archived_at IS NULL, and a stale archive
+            -- here hides the cluster from the signal engine.
+            archived_at             = NULL,
             embedding_centroid      = EXCLUDED.embedding_centroid,
             independent_source_count = EXCLUDED.independent_source_count,
             -- Monotonic, never moved backwards. A Replay pass runs at a past
@@ -558,6 +564,23 @@ def count_sources_excluding_duplicates(
     return count_independent_sources(kept or source_ids)
 
 
+def cluster_id_for_members(topic_id: str, content_item_ids: list[str]) -> str:
+    """Derive a narrative cluster's ID from the topic and its member items.
+
+    A Leiden community index restarts at 0 on every pass, so an ID built from
+    it let a later pass overwrite an earlier cluster on the same topic. Only
+    unclustered items enter Leiden, so a member-derived ID repeats only when
+    the same items form the same cluster again, as on a retried transaction or
+    a replay, and that is the one case where the upsert should update the row.
+
+    The member IDs are hashed so the uuid5 name stays short for large
+    clusters. The "anveshak:cluster:" prefix keeps these IDs apart from the
+    old "{topic_id}:{index}" ones, so an existing row can never collide.
+    """
+    members = hashlib.sha256("\n".join(sorted(content_item_ids)).encode()).hexdigest()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"anveshak:cluster:{topic_id}:{members}"))
+
+
 def build_cluster_data(
     rows: list[EmbeddingRow],
     indices: list[int],
@@ -852,12 +875,7 @@ async def _leiden_and_persist(
         async with conn.transaction():
             for community_label, indices in groups.items():
                 cluster_data = build_cluster_data(rows, indices)
-                cluster_id = str(
-                    uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"{topic_id}:{community_label}",
-                    )
-                )
+                cluster_id = cluster_id_for_members(topic_id, cluster_data.content_item_ids)
                 fallback_label = f"Cluster {existing_count + community_label + 1}"
 
                 await upsert_cluster(
