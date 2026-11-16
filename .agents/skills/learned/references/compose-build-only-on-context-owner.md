@@ -53,7 +53,7 @@ And exercise the changed code where it actually runs:
 
 ```bash
 docker exec anveshak-analyse-worker-1 python -c \
-    "from anveshak.analyst.settings import settings; print(settings.content_min_words)"
+    "from anveshak.analyst.settings import settings; print(settings.topic_relevance_threshold)"
 ```
 
 A host-side `uv run` proves nothing about the container: the working tree is not

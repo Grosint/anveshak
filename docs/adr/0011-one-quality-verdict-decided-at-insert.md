@@ -1,6 +1,6 @@
 # ADR 0011: One quality verdict, decided once at insert
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-16
 
 ## Context
@@ -84,3 +84,10 @@ Every seed SQL file must write the three columns, because the default is gone.
 Removing a classifier removes the invariant test that kept two copies of `content_min_words` equal, along with one of the copies.
 
 A rule added later, such as one that detects whole-page clutter, is added in one function and reaches every insert path at once.
+
+Calibrating on the 514 live rows before wiring anything found that a whole-text unique-word ratio rejected 37 real long articles, because the ratio of any text sinks as the text grows.
+The analyst had already refused to embed all 37.
+The ratio is therefore averaged over 100-word windows, a threshold of its own, and with it no live row changed verdict.
+
+A verdict a script sets from what the text cannot show, a page that is gone or text that duplicates another row, carries the ruleset `override`.
+The reclassify script leaves those rows alone, since running the rules again would resurface a known duplicate.

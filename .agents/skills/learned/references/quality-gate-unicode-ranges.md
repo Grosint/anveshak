@@ -98,6 +98,5 @@ after adding new Unicode ranges.**
 ## Files
 
 - `sdk/anveshak/text.py` — the word counter, one home for the script tables
-- `services/analyst/anveshak/analyst/content_quality.py` — `is_quality_content()`
-- `services/scraper/anveshak/scraper/clean.py` — `score_content_quality()`, persists its verdict
+- `sdk/anveshak/quality.py` - `classify()`, the one classifier, run by every writer at insert (ADR 0011)
 - `tests/unit/test_word_counter.py` — the per-language guard

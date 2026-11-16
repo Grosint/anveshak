@@ -5,7 +5,25 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
 
 # Content Quality & Relevance Filtering
 
-14 learned instincts. All content processing pipelines, incl. language detection + NLP enrichment.
+15 learned instincts. All content processing pipelines, incl. language detection + NLP enrichment.
+
+## One Verdict, Decided at Insert (ADR 0011, AGENTS.md rule 13)
+
+- Every writer of `content_items` calls `anveshak.quality.classify(raw, clean, origin=...)`
+  and writes `content_quality`, `quality_gate`, `quality_ruleset`. NOT NULL, no default.
+  A new insert path without them fails the insert and `tests/contracts/test_content_insert_quality_columns.py`.
+- Origin decides the rules: `scraped_page` gets the clean/raw ratio rule, `social_post` does not,
+  `tipline` and `media` are exempt with the exemption recorded as the gate.
+- The analyst trusts the stored verdict: `analyse_content` derives nothing from `low_quality`.
+  Never add a second classifier in a later stage.
+- Change a stored verdict only through `anveshak.quality_db.apply_verdict`; it clears derived data
+  on a downgrade and enqueues analysis on an upgrade. After a threshold change, run
+  `scripts/reclassify_quality.py --dry-run`, then without it.
+- A new rule goes in `classify()` and bumps `RULESET_VERSION`; a new threshold goes in `QualitySettings`
+  and the `x-quality-env` compose anchor.
+- Calibrate a rule on live rows before it decides visibility: a whole-text unique-word ratio
+  rejected 37 of 514 real articles, because the ratio of any text sinks as it grows.
+  See: `.agents/skills/learned/references/persisted-verdict-nobody-downstream-reads.md`
 
 ## Quality Gates — Apply Everywhere
 
@@ -84,8 +102,8 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
 - Fetching full article from RSS: validate content BEFORE replacing summary
   Count paywall indicators ("subscribe", "premium content", "sign in to read")
   Paywall detected → keep RSS summary, mark source "degraded" (not "down")
-  Bypass clean/raw ratio check if `clean_text >= 500 chars` (HTML-heavy sites hit 0.06-0.12 on real articles)
-  MUST fire AFTER paywall + nav-icon gates — 500-char paywall page still garbage
+  Waive the clean/raw ratio rule if `clean_text >= 500 chars` (HTML-heavy sites hit 0.06-0.12 on real articles)
+  The waiver waives that rule only: every other rule still runs, so a long paywall page or repeated menu is still rejected
   Below 500 chars the ratio check is useful (short text from heavy page = likely nav fragment)
   See: `.agents/skills/learned/references/rss-fetch-paywall-validation.md`, `.agents/skills/learned/references/quality-ratio-bypass-on-length.md`
 
@@ -108,6 +126,6 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
 ## Content Enrichment at Ingest Time
 
 - Detect language at scrape time (`detect_language(clean_text)`) — not hardcoded "en"
-- Score content quality at scrape time — enables filtering before clustering
+- Classify content quality at insert, on every write path, with `anveshak.quality.classify`
 - Compute `content_hash` (SHA-256) and `clean_hash` at scrape time for dedup
 - Extract title at scrape time for display

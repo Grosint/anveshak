@@ -17,7 +17,7 @@ Directory-specific rules live in nested `AGENTS.md` files and take precedence wi
 
 Deeper procedural knowledge is packaged as Agent Skills in `.agents/skills/`.
 Each skill declares in its `description` when it applies, so load one when the task matches rather than reading them all.
-The `learned` skill indexes 186 notes on specific failure modes; other skills and these rules cite it by path.
+The `learned` skill indexes 187 notes on specific failure modes; other skills and these rules cite it by path.
 
 ## Architectural rules, always enforce
 
@@ -36,6 +36,7 @@ Code comments and tests cite them by number, so never renumber them; append inst
 10. **No cloud LLM with real data.** Ollama is localhost or the internal Docker network only. This is a sovereignty requirement: intel data never leaves the deployment boundary. A cloud provider is reachable only through the guard in `sdk/anveshak/llm/provider.py`: off by default, permitted only in an environment on `LLM_CLOUD_ALLOWED_ENVIRONMENTS`, refused outright everywhere else, and every call logged with a payload hash. See [ADR 0002](docs/adr/0002-cloud-model-guard.md). One exception: a `preprod` VM, never promoted to production and holding no client data, may send LLM calls to a cloud model under the conditions in [ADR 0010](docs/adr/0010-preprod-may-use-a-cloud-model.md).
 11. **X/Twitter spend guard.** XAdapter charges the monthly read counter against `X_MONTHLY_READ_CAP` before every API call, by the number of items the call requests rather than one per call, because X bills per item retrieved. Never exceed the budget silently.
 12. **Drishti bridge one-directional.** Anveshak emits entities TO Drishti via `source.envelopes.v1` and NEVER reads from Drishti. No circular dependency.
+13. **One quality verdict, decided at insert.** Every writer of `content_items` calls `anveshak.quality.classify` and writes `content_quality`, `quality_gate` and `quality_ruleset`; the columns are NOT NULL with no default. A stored verdict changes only through `anveshak.quality_db.apply_verdict`, never a bare UPDATE. The analyst trusts the stored verdict and derives nothing from a `low_quality` item; no service keeps a classifier of its own. See [ADR 0011](docs/adr/0011-one-quality-verdict-decided-at-insert.md).
 
 ## Python coding style
 

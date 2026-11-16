@@ -1028,56 +1028,54 @@ topics ─────────────┬──────────�
 
 ## Content Quality Gates
 
-Content passes through **10 gates** across 4 pipeline stages before it can influence analyst-facing outputs (signals, clusters, reports). Each gate catches a different class of noise. The gates are organized into 4 stages, each running in a different container.
+Content passes through three stages before it can influence analyst-facing outputs (signals, clusters, reports).
+A single quality verdict is decided once, at insert, on every write path ([ADR 0011](adr/0011-one-quality-verdict-decided-at-insert.md)).
+The analyst derives nothing from an item the verdict rejects, and the clustering and display queries filter on it as defence in depth.
 
-### Full Pipeline — Every Filter, In Order
+### Full Pipeline, Every Filter, In Order
 
 ```
-SCRAPER CONTAINER                 ANALYST CONTAINER              ANALYST CONTAINER
-(at scrape time)                  (analyse_content ARQ job)      (clustering cron, ~15 min)
-─────────────────                 ─────────────────────────      ──────────────────────────
+ANY WRITER                         ANALYST CONTAINER              ANALYST CONTAINER
+(scraper, social, api, vision)     (analyse_content ARQ job)      (clustering cron, ~15 min)
+──────────────────────────────     ─────────────────────────      ──────────────────────────
 
-  Crawl4AI fetches page
+  text arrives (page, post,
+  tip, upload stub)
          │
          ▼
   clean_extracted_text()
-  (strip HTML/scripts/nav)
+  (scraped pages only)
          │
          ▼
-┌─ score_content_quality() ─┐
-│                           │
-│ Gate 1: < 8 words         │
-│ Gate 2: paywall (3+ hits) │
-│ Gate 3: nav-icon (40%+)   │
-│ Gate 4: len >= 500 bypass │
-│         else ratio < 0.08 │
-│                           │
-│ Sets DB column:           │
-│ content_quality = 'good'  │
-│           or 'low_quality'│
-└───────────────────────────┘
+┌─ anveshak.quality.classify() ─┐
+│                               │
+│ 1 tipline / media: exempt     │
+│ 2 too_short: < 8 words        │
+│ 3 paywall: 3+ phrases         │
+│ 4 nav_icon: 40%+ icon words   │
+│ 5 unique_ratio: < 0.4 per     │
+│   100-word window             │
+│ 6 punctuation: > 0.3          │
+│ 7 ratio: scraped pages only,  │
+│   < 500 chars and < 0.08      │
+│                               │
+│ Writes content_quality,       │
+│ quality_gate, quality_ruleset │
+└───────────────────────────────┘
          │
          ▼
   INSERT into content_items
-  enqueue_job("analyse_content")
+  (NOT NULL, no default)
+  enqueue analyse_content
          │
-         └──────────────────────▶  analyse_content() picks up
+         └──────────────────────▶  analyse_content() reads the row
                                            │
                                            ▼
-                                  ┌─ is_quality_content() ──┐
-                                  │                         │
-                                  │ Gate 5: < 8 words       │
-                                  │ Gate 6: unique word     │
-                                  │         ratio < 0.4     │
-                                  │ Gate 7: punctuation     │
-                                  │         ratio > 0.3     │
-                                  │                         │
-                                  │ If FAIL: return early   │
-                                  │ (no embedding, no NER)  │
-                                  │ Does NOT update DB col  │
-                                  └─────────────────────────┘
+                                  content_quality = low_quality?
+                                  yes: log the stored gate, return
+                                  (no translation, NER, embedding)
                                            │
-                                           ▼ (if passed)
+                                           ▼ (good)
                                   detect_language()
                                   translate (if non-English)
                                   spaCy NER
@@ -1085,161 +1083,118 @@ SCRAPER CONTAINER                 ANALYST CONTAINER              ANALYST CONTAIN
                                   compute_topic_relevance()
                                            │
                                            ▼
-                                  UPDATE content_items SET
-                                    embedding = ...,
-                                    topic_relevance_score = ...,
-                                    entities = ...,
-                                    language = ...
+                                  UPDATE content_items
+                                  WHERE embedding IS NULL
+                                    AND content_quality = 'good'
                                            │
-                                           └─────────────────▶  clustering SQL query
+                                           └─────────────────▶  clustering SQL
                                                                        │
                                                                        ▼
-                                                              ┌─ SQL WHERE clauses ────┐
-                                                              │                        │
-                                                              │ Gate 8:  embedding     │
-                                                              │          IS NOT NULL    │
-                                                              │                        │
-                                                              │ Gate 9:  content_      │
-                                                              │          quality !=    │
-                                                              │          'low_quality'  │
-                                                              │                        │
-                                                              │ Gate 10: relevance_    │
-                                                              │          score >=      │
-                                                              │          threshold     │
-                                                              │                        │
-                                                              └────────────────────────┘
+                                                              embedding IS NOT NULL
+                                                              content_quality filter
+                                                              relevance >= threshold
                                                                        │
                                                                        ▼
                                                               Leiden clustering
-                                                              (similarity >= 0.70)
                                                                        │
                                                                        ▼
                                                               Signal check
                                                               (ISC >= threshold)
 ```
 
-### All 10 Gates — Summary Table
+### Stage A: the quality verdict, decided at insert
 
-| # | Gate | Container | What it does | Persisted? |
-|---|------|-----------|-------------|------------|
-| 1 | Min length < 8 words | Scraper | Rejects tiny fragments | Yes: `content_quality = 'low_quality'` |
-| 2 | Paywall (3+ indicator phrases) | Scraper | Rejects subscription walls | Yes: `content_quality = 'low_quality'` |
-| 3 | Nav-icon (40%+ icon words) | Scraper | Rejects scraped UI labels | Yes: `content_quality = 'low_quality'` |
-| 4 | Ratio < 0.08 (bypassed if >= 500 chars) | Scraper | Rejects extreme boilerplate | Yes: `content_quality = 'low_quality'` |
-| 5 | Min length < 8 words | Analyst worker | Redundant with Gate 1, catches edge cases | No — returns early, no embedding |
-| 6 | Unique word ratio < 0.4 | Analyst worker | Rejects repeated nav menus | No — returns early, no embedding |
-| 7 | Punctuation ratio > 0.3 | Analyst worker | Rejects link/separator soup | No — returns early, no embedding |
-| 8 | `embedding IS NOT NULL` | Clustering SQL | Only cluster embedded items | N/A (read filter) |
-| 9 | `content_quality != 'low_quality'` | Clustering SQL | Skip scraper-flagged junk | N/A (read filter) |
-| 10 | `relevance_score >= threshold` | Clustering SQL | Skip off-topic content | N/A (read filter) |
+**Decided by:** `classify(raw_text, clean_text, *, origin)` in `sdk/anveshak/quality.py`, called by every writer before it inserts.
 
-### How items flow through the gates
+**Columns:** `content_quality` (`'good'` or `'low_quality'`, CHECK-constrained), `quality_gate` (the rule that decided), `quality_ruleset` (rule version and a hash of the thresholds).
+All three are NOT NULL and `content_quality` has no default, so a writer that forgets to classify fails at insert.
+`tests/contracts/test_content_insert_quality_columns.py` fails the build first, on any `INSERT INTO content_items` that omits them.
 
-**Event-driven path (primary):** When the scraper inserts a content item, it immediately enqueues an `analyse_content` ARQ job to the analyst worker's Redis queue. The analyst worker picks it up within seconds. This is the normal path — items get embedded within seconds of being scraped.
+| Writer | Origin |
+|---|---|
+| `services/scraper/anveshak/scraper/derive.py` | `scraped_page` |
+| `services/social/anveshak/social/ingest.py` | `social_post`, or `media` when the post carries media |
+| `services/api/anveshak/api/db/tipline.py` | `tipline` |
+| `services/api/anveshak/api/db/vision.py`, `services/vision/anveshak/vision/db/__init__.py` | `media` |
 
-**Orphan sweep (safety net, every 5 min):** The analyst-scheduler runs `SELECT id FROM content_items WHERE embedding IS NULL AND created_at > NOW() - INTERVAL '1 hour'`. This catches items where the scraper's INSERT succeeded but the `enqueue_job()` call failed (Redis down, network blip). The sweep only looks back **1 hour** and processes **100 items per batch**. Items older than 1 hour that still lack embeddings are not re-processed.
+**Rules, first match wins:**
 
-**Key implication:** If an item passes gates 1-4 (scraper) but fails gates 5-8 (analyst worker), the `analyse_content` job completes successfully (no error), but no embedding is written. The orphan sweep will re-enqueue it a few times within the 1-hour window, but after that the item is effectively stuck — it has `content_quality = 'good'` but `embedding IS NULL`, so gate 9 blocks it from clustering permanently.
+| # | Gate | Check | Configurable via |
+|---|------|-------|------------------|
+| 1 | `exempt_tipline`, `exempt_media` | Origin is a tip a person sent, or an item whose substance is its media | n/a |
+| 2 | `too_short` | Fewer than 8 words, counted by `anveshak.text` | `CONTENT_MIN_WORDS` |
+| 3 | `paywall` | 3 or more paywall phrases in the raw or the clean text | n/a |
+| 4 | `nav_icon` | 40 percent or more of the words are icon or menu vocabulary | n/a |
+| 5 | `unique_ratio` | Distinct over total words below 0.4, averaged over 100-word windows | `CONTENT_MIN_UNIQUE_WORD_RATIO`, `CONTENT_UNIQUE_RATIO_WINDOW_WORDS` |
+| 6 | `punctuation` | Punctuation over total characters above 0.3 | `CONTENT_MAX_PUNCTUATION_RATIO` |
+| 7 | `ratio` | Scraped pages only: clean text under 500 characters and under 8 percent of the raw page | `CONTENT_RATIO_WAIVER_MIN_CHARS`, `CONTENT_MIN_CLEAN_RATIO` |
+| 8 | `passed` | Everything else | n/a |
 
-### Stage A: Scraper-Side Quality (Gates 1-4)
+Rule 2 counts words, not characters.
+A character floor measures content volume in Latin script only: Devanagari carries the same meaning in roughly half the characters, so a 100-character floor rejected complete Hindi news sentences.
+The floor is 8 rather than a rounder number because Dravidian agglutination packs into one word what English spreads over three, so a one-sentence Telugu item counts 8 words.
+`sdk/anveshak/text.py` counts one character per word for scripts with no word separator, so a short CJK item clears the floor on less content; `tests/unit/test_quality_classifier.py` pins that residue.
 
-**Set by:** `score_content_quality()` in `services/scraper/anveshak/scraper/clean.py` at scrape time.
+Rule 5 is measured over windows because a whole-text ratio sinks as a text grows, since function words recur.
+Calibrated on 514 live rows on 2026-11-16, a whole-text ratio rejected 37 real long articles at 0.23 to 0.40, while over 100-word windows the same articles measured 0.49 or more and a repeated twenty-item menu 0.20.
 
-**Column:** `content_items.content_quality` — `'good'` or `'low_quality'`
+Rules 5 and 6 run before the length waiver of rule 7, and the waiver waives rule 7 alone.
+Modern news sites serve 20 to 90 KB of HTML for a 3 to 5 KB article, so real articles from HTML-heavy sites have clean-to-raw ratios of 0.06 to 0.12; the waiver keeps them, without letting a long repeated menu through on length.
 
-**Checks (evaluated in order, first match returns `low_quality`):**
+**Changing a verdict:** `apply_verdict()` in `sdk/anveshak/quality_db.py` is the only update of `content_quality` on an existing row.
+A `low_quality` verdict clears the embedding, translation, relevance, entity MinHash, stance, hostility, cluster link, extracted entities and near-duplicate pairs.
+A `good` verdict on a row never analysed enqueues `analyse_content`.
 
-| Gate | Check | Threshold | Purpose |
-|------|-------|-----------|---------|
-| 1 | `count_words(clean_text) < content_min_words` | 8 words | Minimum content volume, counted in words so every script is held to one standard |
-| 2 | `is_paywall_page()` | 3+ indicator phrases | Login/subscription wall detection |
-| 3 | `is_nav_icon_garbage()` | 40%+ nav-icon vocabulary | Scraped UI element names (icon alt-text, aria-labels) |
-| 4 | `len(clean_text) >= 500` → bypass ratio; else `ratio < 0.08` | 500 chars / 0.08 ratio | Boilerplate detection with length bypass for real articles from HTML-heavy sites |
+**After a tuning change:** the ruleset hash changes, and `scripts/reclassify_quality.py` reclassifies every row decided under another ruleset through `apply_verdict()`, with `--dry-run` to report first.
+Rows with the `override` ruleset, set by `scripts/reextract_content.py` for a page that is gone or text that duplicates another row, are left alone.
 
-Gate 4 detail: Modern news sites serve 20-90KB of HTML for a 3-5KB article. The ratio check (`clean_text / raw_text`) catches pages that are mostly boilerplate, but real articles from HTML-heavy sites (idrw.org, NDTV) can have ratios of 0.06-0.12. The 500-char bypass ensures substantial articles pass regardless of how bloated the raw HTML is. The bypass fires AFTER gates 2-3, so a 500-char paywall page is still rejected.
+### Stage B: the analyst trusts the verdict
 
-**SQL pattern:** `AND COALESCE(ci.content_quality, 'good') != 'low_quality'`
+`analyse_content` reads `content_quality` and `quality_gate` and returns before any work on a `low_quality` row, logging `analyst.content_skipped_quality` with the stored gate.
+Every reader of embeddings, entities and clusters is therefore clean by construction, rather than clean only if it remembered a filter.
+Its NLP write also requires `content_quality = 'good'`, so a verdict downgraded while the job ran wins.
+The orphan sweep skips `low_quality` rows, which would otherwise stay unembedded and be re-enqueued every sweep for an hour.
 
-The `COALESCE` ensures backward compatibility — items ingested before the `content_quality` column was added (NULL values) are treated as `'good'`.
+**Event-driven path (primary):** When a writer inserts a content item, it immediately enqueues an `analyse_content` ARQ job, and items are embedded within seconds.
 
-### Stage B: Analyst-Side Quality (Gates 5-7)
+**Orphan sweep (safety net, every 5 min):** The analyst-scheduler re-enqueues rows with `embedding IS NULL` and `content_quality <> 'low_quality'` created in the last hour, 100 per batch.
+It catches items whose insert succeeded but whose enqueue failed.
 
-**Set by:** `is_quality_content()` in `services/analyst/anveshak/analyst/content_quality.py`, called inside the `analyse_content` ARQ job before embedding.
+### Stage C: query filters
 
-**Does NOT write to DB** — if the item fails, the job returns early. No embedding, no NER, no relevance score. The `content_quality` column is unchanged.
+**Clustering SQL** (`services/analyst/anveshak/analyst/clustering.py`, all four queries):
 
-**Checks:**
+| SQL clause | Purpose |
+|-----------|---------|
+| `AND ci.embedding IS NOT NULL` | Only cluster items that were embedded |
+| `AND COALESCE(ci.content_quality, 'good') != 'low_quality'` | Defence in depth: a low_quality item has no embedding anyway |
+| `AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $threshold)` | Exclude off-topic content |
 
-| Gate | Check | Threshold | Configurable via |
-|------|-------|-----------|-----------------|
-| 5 | `count_words(text) < content_min_words` | 8 words | `CONTENT_MIN_WORDS` env var |
-| 6 | Unique word ratio < threshold | 0.4 | `CONTENT_MIN_UNIQUE_WORD_RATIO` env var |
-| 7 | Punctuation ratio > threshold | 0.3 | `CONTENT_MAX_PUNCTUATION_RATIO` env var |
-
-Gate 5 counts words, not characters, and the counter in `sdk/anveshak/text.py` is shared with Gate 1. A character floor measures content volume in Latin script only: Devanagari carries the same meaning in roughly half the characters, so a 100-character floor rejected complete Hindi news sentences of 19 words while passing the English sentences that said the same thing. The old second threshold on the same dimension (word count < 5) is gone, because two thresholds on one dimension let the stricter one hide the other.
-
-A word floor is not automatically script-neutral either, which is why the floor is 8 rather than a rounder number. Dravidian agglutination packs into one word what English spreads over three, so a one-sentence Telugu item counts 8 words and a Tamil one 9. Measured over the golden corpus, floors of 8, 10, 12 and 15 all drop zero items, so the floor sits at the bottom of that range: silently dropping real content is the failure this gate exists to prevent, and the unique-word and punctuation ratios are what actually catch boilerplate. `sdk/anveshak/text.py` counts one character per word for scripts with no word separator (CJK, kana, Thai, Lao, Myanmar, Khmer), so a short item in those scripts clears the floor on less content; `tests/unit/test_content_quality.py` pins that residue rather than leaving it to be discovered.
-
-**Why both Stage A and Stage B exist:** Stage A runs in the scraper container and uses raw_text vs clean_text ratio — a structural signal. Stage B runs in the analyst container and uses linguistic signals (word diversity, punctuation density). An item can pass Stage A (enough words, not a paywall, acceptable ratio) but fail Stage B (e.g., a 10KB navigation page with repeated menu items has low unique word ratio). Defense in depth — two independent quality checks in different containers.
-
-### Stage C: Clustering SQL Filters (Gates 8-10)
-
-**Applied at:** query time in the clustering SQL (`services/analyst/anveshak/analyst/clustering.py`), all 4 SQL queries.
-
-| Gate | SQL clause | Purpose |
-|------|-----------|---------|
-| 8 | `AND ci.embedding IS NOT NULL` | Only cluster items that were successfully embedded |
-| 9 | `AND COALESCE(ci.content_quality, 'good') != 'low_quality'` | Exclude scraper-flagged junk |
-| 10 | `AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $threshold)` | Exclude off-topic content |
-
-Gate 10 uses a **per-topic auto-calibrated threshold** (not a single global number):
+The relevance threshold is **per topic and auto-calibrated**:
 - The analyst-scheduler runs `relevance_calibration_loop` every 6 hours
 - For each topic, computes **PERCENTILE_CONT(0.25)** of the `topic_relevance_score` distribution
 - Clamps to [floor=0.08, ceiling=0.50], skips topics with < 20 scored items
 - Writes to `topics.topic_relevance_threshold` column
 - Topics without enough data fall back to the global default: `TOPIC_RELEVANCE_THRESHOLD=0.35`
 
-The `IS NULL` clause ensures backward compatibility — items not yet scored are included rather than silently dropped.
-
-### Stage D: Display Filters (Frontend)
-
-**Set by:** Analyst interaction in the frontend filter bar. Not persisted — applied at query time.
+**Display filters**, set by the analyst in the frontend filter bar and applied at query time:
 
 | Filter | Type | Applied |
 |--------|------|---------|
 | Language | Client-side post-fetch | `item.language === filter` |
 | Sentiment | Server-side SQL | `labels->'sentiment'->>'compound'` threshold |
 | Min credibility | Client-side post-fetch | `credibility_score_at_capture >= min` |
-| Date range | Client-side post-fetch | `captured_at` between from/to |
+| Date range | Server-side SQL | `COALESCE(published_at, captured_at)` between from and to |
+| Show hidden | Server-side SQL | `include_low_quality`; each hidden item is badged with its gate |
 | Sort order | Server-side SQL | `ORDER BY captured_at DESC` or `topic_relevance_score DESC` |
-
-### Where each stage is enforced
-
-| Consumer | Stage A (Scraper Quality) | Stage B (Analyst Quality) | Stage C (Clustering SQL) | Stage D (Display) |
-|----------|:---:|:---:|:---:|:---:|
-| Clustering (Leiden) | Gate 9 | Gate 8 (indirect) | Gates 8-10 | — |
-| Signal engine | via clustering | via clustering | via clustering | — |
-| Cluster labelling (Ollama) | Gate 9 | Gate 8 (indirect) | — | — |
-| API content list | Gate 9 | Gate 8 (indirect) | Gate 10 | Yes |
-| RAG context (reports) | — | — | Gate 10 (`credibility_min`) | — |
-| Semantic search | — | — | — | — (similarity-ranked) |
-
-### Why every stage is necessary
-
-**Stage A alone is insufficient:** It catches structurally broken pages (nav text, paywalls) but cannot judge topical relevance. A well-formed article about cricket passes Stage A. It also can't detect repeated navigation menus that pass the ratio check.
-
-**Stage B alone is insufficient:** It runs after the DB insert, so garbage items are already stored. It also can't see the raw HTML (only clean_text), so it misses the ratio signal.
-
-**Stage C alone is insufficient:** SQL filters can only use what's in the DB. Without Stage A writing `content_quality`, and Stage B producing embeddings, Stage C has nothing to filter on.
-
-**Stage D alone is insufficient:** Display filters only hide content from the analyst's view — they don't prevent garbage from entering clusters, inflating ISC, and triggering false signals.
 
 ### Key files
 
-- Stage A: `services/scraper/anveshak/scraper/clean.py` (`score_content_quality()`, `is_paywall_page()`, `is_nav_icon_garbage()`)
-- Stage B: `services/analyst/anveshak/analyst/content_quality.py` (`is_quality_content()`)
-- Stage C: `services/analyst/anveshak/analyst/clustering.py` (4 SQL queries), `services/analyst/anveshak/analyst/labeller.py`
-- Stage D: `frontend/src/components/content/FilterBar.tsx`, `services/api/anveshak/api/db/topics.py`
+- Classifier: `sdk/anveshak/quality.py`, thresholds in `sdk/anveshak/quality_settings.py`
+- Verdict changes: `sdk/anveshak/quality_db.py` (`apply_verdict()`), `scripts/reclassify_quality.py`
+- Analyst skip: `services/analyst/anveshak/analyst/jobs.py` (`analyse_content`)
+- Clustering filters: `services/analyst/anveshak/analyst/clustering.py`, `services/analyst/anveshak/analyst/labeller.py`
+- Display: `frontend/src/components/content/FilterBar.tsx`, `services/api/anveshak/api/db/topics.py`
 - Relevance calibration: `services/analyst/anveshak/analyst/scheduler.py` (`relevance_calibration_loop`)
 - Orphan sweep: `services/analyst/anveshak/analyst/scheduler.py` (`orphan_sweep`)
 
