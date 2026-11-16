@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -322,6 +324,78 @@ class TestFallbackLabel:
         for entities in [["A", "B", "C"], ["A", "B"], ["A"]]:
             label = fallback_label(top_entities=entities)
             assert " — " not in label, f"Entity-soup detected: {label}"
+
+
+# ---------------------------------------------------------------------------
+# Tests: generate_label_for_cluster when the answer is cut off
+# ---------------------------------------------------------------------------
+
+
+class _FakeConn:
+    def __init__(self, context_rows):
+        self.context_rows = context_rows
+        self.executed: list[tuple] = []
+
+    async def fetch(self, sql, *args):
+        from anveshak.analyst.labeller import SQL_CLUSTER_LABEL_CONTEXT
+
+        if sql == SQL_CLUSTER_LABEL_CONTEXT:
+            return self.context_rows
+        return [{"id": "item-1"}, {"id": "item-2"}]
+
+    async def execute(self, sql, *args):
+        self.executed.append(args)
+
+
+def _fake_pool(conn) -> Any:
+    """A pool whose ``acquire()`` yields ``conn``, the way the labeller uses it."""
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    return pool
+
+
+class TestTruncatedAnswer:
+    async def test_a_truncated_answer_stores_a_fallback_and_logs_truncation(self, monkeypatch):
+        from anveshak.analyst import labeller
+        from anveshak.llm import LLMOutputTruncatedError
+        from structlog.testing import capture_logs
+
+        async def truncated(prompt):
+            raise LLMOutputTruncatedError("max_tokens", output_tokens=512)
+
+        monkeypatch.setattr(labeller, "call_ollama_label", truncated)
+        conn = _FakeConn(_make_context_rows())
+
+        with capture_logs() as logs:
+            label = await labeller.generate_label_for_cluster("c-1", _fake_pool(conn))
+
+        assert label.startswith("Mule Recruitment")
+        stored_label, _cluster_id, _hash, summary = conn.executed[-1]
+        assert stored_label == label
+        assert summary is None
+        events = [e["event"] for e in logs]
+        assert "labeller.llm_truncated" in events
+        assert "labeller.llm_parse_error" not in events
+        truncated_event = next(e for e in logs if e["event"] == "labeller.llm_truncated")
+        assert truncated_event["stop_reason"] == "max_tokens"
+        assert truncated_event["output_tokens"] == 512
+
+    async def test_a_parse_error_is_logged_under_the_provider_neutral_name(self, monkeypatch):
+        from anveshak.analyst import labeller
+        from structlog.testing import capture_logs
+
+        async def not_json(prompt):
+            return "no json here"
+
+        monkeypatch.setattr(labeller, "call_ollama_label", not_json)
+
+        with capture_logs() as logs:
+            await labeller.generate_label_for_cluster(
+                "c-1", _fake_pool(_FakeConn(_make_context_rows()))
+            )
+
+        assert "labeller.llm_parse_error" in [e["event"] for e in logs]
 
 
 # ---------------------------------------------------------------------------

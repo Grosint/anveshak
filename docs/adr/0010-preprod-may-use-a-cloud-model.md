@@ -42,7 +42,7 @@ Add a `preprod` deployment environment that is production except for the LLM pro
 4. `LLM_CLOUD_API_KEY` lives in the VM's `.env` only.
    The profiles hold no key, password, secret or token, and a test enforces it.
 5. A worker whose configuration the guard refuses stops at startup, rather than failing every LLM job one at a time.
-   That includes an unparseable `LLM_CLOUD_EXTRA_HEADERS`, a `LLM_CLOUD_API_KEY` present in an environment off the allowlist even with the flag off, and `MOBILIZATION_CONFIRM_ENABLED=true` on a cloud provider.
+   That includes an unparseable `LLM_CLOUD_EXTRA_HEADERS` or `LLM_CLOUD_EXTRA_BODY`, a `LLM_CLOUD_API_KEY` present in an environment off the allowlist even with the flag off, and `MOBILIZATION_CONFIRM_ENABLED=true` on a cloud provider.
 6. The environment is visible.
    `/health` and `/api/v1/deployment` report `environment` and `llm_provider`, and the workbench shows a banner on every page, the login page included, whenever the environment is not production.
 7. Log format is its own setting, `LOG_FORMAT`, defaulting to `json`, so preprod logs to Loki exactly as production does.

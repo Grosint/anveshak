@@ -10,6 +10,7 @@ or a provider URL; both come from settings.
 
 from .provider import (
     CloudProviderRefusedError,
+    LLMOutputTruncatedError,
     LLMProviderSettings,
     describe_provider,
     generate,
@@ -23,6 +24,7 @@ __all__ = [
     "FENCE_CLOSE",
     "FENCE_OPEN",
     "CloudProviderRefusedError",
+    "LLMOutputTruncatedError",
     "LLMProviderSettings",
     "describe_provider",
     "generate",

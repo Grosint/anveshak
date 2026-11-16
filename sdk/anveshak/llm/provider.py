@@ -37,6 +37,24 @@ class CloudProviderRefusedError(RuntimeError):
     """Cloud inference was requested where it is not permitted."""
 
 
+class LLMOutputTruncatedError(ValueError):
+    """The model stopped at its token budget before finishing the answer.
+
+    A subclass of ValueError so a caller that already treats an unusable
+    answer as a ValueError keeps working, while a caller that wants to tell a
+    truncated answer apart from invalid JSON can catch this first. A reasoning
+    model can spend the whole budget on hidden reasoning and return no text,
+    which without this error reads downstream as a "parse error".
+    """
+
+    def __init__(self, reason: str, *, output_tokens: int | None = None) -> None:
+        self.reason = reason
+        self.output_tokens = output_tokens
+        super().__init__(
+            f"LLM output truncated (stop reason {reason!r}, output tokens {output_tokens})"
+        )
+
+
 class LLMProviderSettings(BaseSettings):
     """Provider configuration. Every value is an environment variable.
 
@@ -62,6 +80,12 @@ class LLMProviderSettings(BaseSettings):
     # dialect is written into this module.
     llm_cloud_auth_header: str = "x-api-key"
     llm_cloud_extra_headers: str = ""
+    # Extra request-body fields, as a JSON object, merged under the fields
+    # this module sets itself. Provider dialect such as turning reasoning off
+    # lives here, never in code. ``model``, ``max_tokens``, ``messages`` and
+    # ``stream`` are reserved and refused at startup, so configuration cannot
+    # override a caller's budget or prompt.
+    llm_cloud_extra_body: str = ""
 
     # Environments where cloud inference is permitted at all. An allowlist,
     # never a denylist: "prod", "staging", "preprod" and "prod-dr" are all
@@ -119,26 +143,42 @@ def _refusal_reason(settings: LLMProviderSettings, *, check_key: bool = True) ->
             "LLM_CLOUD_BASE_URL must be https. The API key travels in a "
             "request header, and a plaintext endpoint puts it on the wire."
         )
-    headers_problem = _extra_headers_problem(settings.llm_cloud_extra_headers)
+    _, headers_problem = _parse_json_object(settings.llm_cloud_extra_headers)
     if headers_problem is not None:
         # A provider that needs a version header rejects every call without
         # it, so a typo would fail every job one at a time. Refused instead.
         return f"LLM_CLOUD_EXTRA_HEADERS {headers_problem}"
+    body, body_problem = _parse_json_object(settings.llm_cloud_extra_body)
+    if body_problem is not None:
+        # Same reasoning: a typo in the option that turns reasoning off
+        # would truncate every answer one job at a time.
+        return f"LLM_CLOUD_EXTRA_BODY {body_problem}"
+    reserved = sorted(_RESERVED_BODY_KEYS.intersection(body))
+    if reserved:
+        return (
+            f"LLM_CLOUD_EXTRA_BODY sets reserved keys {reserved}. The model, "
+            "token budget and prompt belong to the caller, and this module "
+            "reads one complete response, never a stream."
+        )
     return None
 
 
-def _extra_headers_problem(raw: str) -> str | None:
-    """Why LLM_CLOUD_EXTRA_HEADERS is unusable, or None when it is fine."""
+def _parse_json_object(raw: str) -> tuple[dict[str, Any], str | None]:
+    """Parse a JSON-object setting. Returns the object and why it is unusable.
+
+    An empty value is a valid empty object. An unusable one returns ``{}``
+    with the reason, so a caller can refuse it or log it and carry on.
+    """
     raw = raw.strip()
     if not raw:
-        return None
+        return {}, None
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        return f"is not valid JSON: {exc.msg}"
+        return {}, f"is not valid JSON: {exc.msg}"
     if not isinstance(parsed, dict):
-        return "must be a JSON object"
-    return None
+        return {}, "must be a JSON object"
+    return parsed, None
 
 
 def resolve_provider(settings: LLMProviderSettings) -> str:
@@ -268,6 +308,21 @@ async def _generate_local(
         response = await client.post(f"{host}/api/generate", json=payload)
         response.raise_for_status()
         data = response.json()
+    # Ollama reports ``done_reason: "length"`` when num_predict cut the
+    # answer off. Raised the same as the cloud path, so a caller sees one
+    # behaviour whichever provider served it.
+    if data.get("done_reason") == "length":
+        output_tokens = data.get("eval_count")
+        log.warning(
+            "llm.output_truncated",
+            provider=PROVIDER_LOCAL,
+            model=model,
+            stop_reason="length",
+            output_tokens=output_tokens,
+        )
+        raise LLMOutputTruncatedError(
+            "length", output_tokens=output_tokens if isinstance(output_tokens, int) else None
+        )
     return data.get("response", "")
 
 
@@ -298,7 +353,9 @@ async def _generate_cloud(
     }
     headers.update(_extra_headers(settings))
 
+    # The fields this module owns are written last, so they always win.
     body = {
+        **_extra_body(settings),
         "model": settings.llm_cloud_model,
         "max_tokens": max_tokens or settings.llm_cloud_max_tokens,
         "messages": [{"role": "user", "content": prompt}],
@@ -308,13 +365,108 @@ async def _generate_cloud(
         response.raise_for_status()
         data = response.json()
 
+    stop_reason = _stop_reason(data)
+    usage = _usage(data)
     log.info(
         "llm.cloud_call_complete",
         provider=settings.llm_cloud_provider,
         model=settings.llm_cloud_model,
         payload_sha256=digest,
+        stop_reason=stop_reason,
+        **usage,
     )
+    truncation = _truncation_reason(data)
+    if truncation is not None:
+        log.warning(
+            "llm.output_truncated",
+            provider=settings.llm_cloud_provider,
+            model=settings.llm_cloud_model,
+            payload_sha256=digest,
+            stop_reason=truncation,
+            **usage,
+        )
+        raise LLMOutputTruncatedError(truncation, output_tokens=usage["output_tokens"])
     return _extract_completion(data)
+
+
+# Fields configuration may not set. The model, budget and prompt belong to
+# the caller, and this module reads one complete JSON response, so a
+# streamed answer would arrive as text it cannot parse.
+_RESERVED_BODY_KEYS = frozenset({"model", "max_tokens", "messages", "stream"})
+
+# Stop reasons that mean the model hit its token budget. ``max_tokens`` is
+# the content-block dialect, ``length`` the OpenAI and Ollama dialect.
+_TRUNCATION_STOP_REASONS = frozenset({"max_tokens", "length"})
+
+
+def _extra_body(settings: LLMProviderSettings) -> dict[str, Any]:
+    """Parse LLM_CLOUD_EXTRA_BODY, a JSON object, into request-body fields.
+
+    Startup refuses a malformed value or a reserved key (see
+    :func:`_refusal_reason`), so this is the second line: either is logged
+    and dropped here, and a reserved key is never applied.
+    """
+    parsed, problem = _parse_json_object(settings.llm_cloud_extra_body)
+    if problem is not None:
+        log.warning("llm.extra_body_invalid", problem=problem)
+        return {}
+    extra: dict[str, Any] = {}
+    for key, value in parsed.items():
+        if key in _RESERVED_BODY_KEYS:
+            log.warning("llm.extra_body_reserved_key", key=key)
+            continue
+        extra[str(key)] = value
+    return extra
+
+
+def _stop_reason(data: dict[str, Any]) -> str | None:
+    """The provider's stop reason, in either response dialect, or None."""
+    reason = data.get("stop_reason")
+    if isinstance(reason, str):
+        return reason
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        finish = choices[0].get("finish_reason")
+        if isinstance(finish, str):
+            return finish
+    return None
+
+
+def _truncation_reason(data: dict[str, Any]) -> str | None:
+    """``"max_tokens"`` or ``"length"`` when the answer was cut off, else None."""
+    reason = _stop_reason(data)
+    return reason if reason in _TRUNCATION_STOP_REASONS else None
+
+
+def _usage(data: dict[str, Any]) -> dict[str, int | None]:
+    """Token counts in either response dialect. A count not reported is None.
+
+    The reasoning count is a top-level ``thinking_tokens`` in the
+    content-block dialect, and ``completion_tokens_details.reasoning_tokens``
+    in the OpenAI dialect. None means the provider did not say, which is not
+    the same as zero.
+    """
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return {"input_tokens": None, "output_tokens": None, "thinking_tokens": None}
+
+    def count(source: Any, *names: str) -> int | None:
+        if not isinstance(source, dict):
+            return None
+        for name in names:
+            value = source.get(name)
+            if isinstance(value, int):
+                return value
+        return None
+
+    thinking = count(usage, "thinking_tokens")
+    if thinking is None:
+        thinking = count(usage.get("completion_tokens_details"), "reasoning_tokens")
+    return {
+        "input_tokens": count(usage, "input_tokens", "prompt_tokens"),
+        "output_tokens": count(usage, "output_tokens", "completion_tokens"),
+        "thinking_tokens": thinking,
+    }
 
 
 def _extra_headers(settings: LLMProviderSettings) -> dict[str, str]:
@@ -325,16 +477,9 @@ def _extra_headers(settings: LLMProviderSettings) -> dict[str, str]:
     and dropped rather than crashing the call, because the headers are
     additive and the auth header is set separately.
     """
-    raw = settings.llm_cloud_extra_headers.strip()
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        log.warning("llm.extra_headers_invalid", error=str(exc))
-        return {}
-    if not isinstance(parsed, dict):
-        log.warning("llm.extra_headers_not_an_object")
+    parsed, problem = _parse_json_object(settings.llm_cloud_extra_headers)
+    if problem is not None:
+        log.warning("llm.extra_headers_invalid", problem=problem)
         return {}
     return {str(k): str(v) for k, v in parsed.items()}
 

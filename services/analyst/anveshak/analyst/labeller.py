@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import asyncpg
 import httpx
 import structlog
-from anveshak.llm import generate
+from anveshak.llm import LLMOutputTruncatedError, generate
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .settings import settings
@@ -443,16 +443,28 @@ async def generate_label_for_cluster(cluster_id: str, pool: asyncpg.Pool) -> str
             label = parsed.label
             summary = parsed.summary or None
             log.info(
-                "labeller.ollama_success",
+                "labeller.llm_success",
                 cluster_id=cluster_id,
                 label=label,
                 summary=summary[:80] if summary else None,
                 confidence=parsed.confidence,
             )
+        except LLMOutputTruncatedError as exc:
+            # Caught before the parse branch: LLMOutputTruncatedError is a
+            # ValueError, and a cut-off answer is a budget problem, not
+            # invalid JSON from the model.
+            label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
+            log.warning(
+                "labeller.llm_truncated",
+                cluster_id=cluster_id,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+                fallback=label,
+            )
         except (httpx.HTTPError, httpx.TimeoutException) as exc:
             label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
             log.warning(
-                "labeller.ollama_http_error",
+                "labeller.llm_http_error",
                 cluster_id=cluster_id,
                 error=str(exc),
                 fallback=label,
@@ -460,7 +472,7 @@ async def generate_label_for_cluster(cluster_id: str, pool: asyncpg.Pool) -> str
         except (ValidationError, ValueError, KeyError) as exc:
             label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
             log.warning(
-                "labeller.ollama_parse_error",
+                "labeller.llm_parse_error",
                 cluster_id=cluster_id,
                 error=str(exc),
                 fallback=label,

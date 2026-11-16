@@ -32,6 +32,15 @@ Cloud provider access is a settings value, off by default, and refused outright 
    The hash proves what was sent without recording the content.
 5. When the flag is off, that fact is logged at INFO at startup with the reason.
    Per the silent failure prevention rules, a disabled feature explains itself.
+6. Provider dialect in the request is configuration too.
+   `LLM_CLOUD_EXTRA_HEADERS` carries extra headers, such as an API version, and `LLM_CLOUD_EXTRA_BODY` carries extra request-body fields, such as turning reasoning off.
+   Both are JSON objects, and a value that is not one is refused at startup.
+   The body keys `model`, `max_tokens`, `messages` and `stream` are reserved, and a reserved key in `LLM_CLOUD_EXTRA_BODY` is refused at startup.
+   Configuration can never override the caller's model, budget or prompt, or ask for a streamed answer this module cannot parse.
+   A reserved key that reaches a call anyway is logged and dropped.
+7. An answer the model stopped at its token budget raises `LLMOutputTruncatedError`, on the cloud and the local path alike.
+   `llm.cloud_call_complete` logs the stop reason and the input, output and reasoning token counts.
+   A reasoning model can spend the whole budget on hidden reasoning and return no text, and without this error the caller reports invalid JSON for what is a truncated answer.
 
 ## Consequences
 

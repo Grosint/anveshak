@@ -195,3 +195,33 @@ class TestBenchmarkHarness:
             [{"is_call_to_assemble": True, "expected_date": None, "expected_place": None}],
         )
         assert result["precision"] == 0.0
+
+
+async def test_a_truncated_answer_is_logged_as_truncated_and_nothing_is_stored(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from anveshak.analyst import mobilization_confirm
+    from anveshak.llm import LLMOutputTruncatedError
+    from structlog.testing import capture_logs
+
+    monkeypatch.setattr(mobilization_confirm.settings, "mobilization_confirm_enabled", True)
+    conn = AsyncMock()
+    conn.fetch = AsyncMock(return_value=[{"id": "item-1", "work_text": "Gather at the square"}])
+    conn.execute = AsyncMock()
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    async def truncated(*_args, **_kwargs):
+        raise LLMOutputTruncatedError("length", output_tokens=256)
+
+    monkeypatch.setattr(mobilization_confirm, "generate", truncated)
+
+    with capture_logs() as logs:
+        confirmed = await mobilization_confirm.confirm_candidates(pool, ["item-1"])
+
+    assert confirmed == 0
+    conn.execute.assert_not_called()
+    events = [e["event"] for e in logs]
+    assert "mobilization_confirm.truncated" in events
+    assert "mobilization_confirm.call_failed" not in events

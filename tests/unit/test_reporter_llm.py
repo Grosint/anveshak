@@ -314,3 +314,41 @@ class TestCallOllamaWithRetryExtended:
 
         assert result is None
         assert mock_call.call_count == 3
+
+
+# ---------------------------------------------------------------------------
+# A truncated answer is logged as truncated, not as invalid JSON
+# ---------------------------------------------------------------------------
+
+
+class TestTruncatedAnswer:
+    """Retrying with a stricter JSON instruction cannot fix a cut-off answer,
+    so it is logged as truncated and not retried."""
+
+    @pytest.mark.parametrize(
+        ("function_name", "event"),
+        [
+            ("call_ollama_with_retry", "reporter.llm_truncated"),
+            ("call_ollama_for_bluf", "reporter.bluf_llm_truncated"),
+            ("call_ollama_for_assessment", "reporter.assessment_llm_truncated"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_truncated_answer_is_logged_as_truncated(self, function_name, event):
+        from anveshak.llm import LLMOutputTruncatedError
+        from anveshak.reporter import llm
+        from structlog.testing import capture_logs
+
+        with (
+            patch("anveshak.reporter.llm.call_ollama", new_callable=AsyncMock) as mock_call,
+            capture_logs() as logs,
+        ):
+            mock_call.side_effect = LLMOutputTruncatedError("max_tokens", output_tokens=2048)
+            result = await getattr(llm, function_name)("prompt", _make_settings(), max_retries=2)
+
+        assert result is None
+        assert mock_call.call_count == 1, "a retry resends the payload at the same budget"
+        truncated = [e for e in logs if e["event"] == event]
+        assert len(truncated) == 1
+        assert truncated[0]["stop_reason"] == "max_tokens"
+        assert truncated[0]["output_tokens"] == 2048

@@ -139,3 +139,31 @@ async def test_suggest_source_types_handles_ollama_failure():
         count = await suggest_source_types(mock_pool, "topic-1")
 
     assert count == 0
+
+
+async def test_suggest_source_types_logs_a_truncated_answer_as_truncated():
+    from anveshak.analyst.llm_discovery import suggest_source_types
+    from anveshak.llm import LLMOutputTruncatedError
+    from structlog.testing import capture_logs
+
+    mock_pool = MagicMock()
+    mock_conn = AsyncMock()
+    mock_pool.acquire = MagicMock()
+    mock_pool.acquire.return_value.__aenter__ = AsyncMock(return_value=mock_conn)
+    mock_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    mock_conn.fetchrow = AsyncMock(return_value={"name": "Test Topic", "keywords": ["test"]})
+    mock_conn.fetch = AsyncMock(return_value=[])
+
+    with (
+        patch(
+            "anveshak.analyst.llm_discovery.call_ollama",
+            side_effect=LLMOutputTruncatedError("length", output_tokens=1024),
+        ),
+        capture_logs() as logs,
+    ):
+        count = await suggest_source_types(mock_pool, "topic-1")
+
+    assert count == 0
+    events = [e["event"] for e in logs]
+    assert "llm_discovery.truncated" in events
+    assert "llm_discovery.llm_error" not in events

@@ -37,7 +37,7 @@ from typing import Any, Literal, Protocol
 import asyncpg
 import structlog
 from anveshak.jobs import ANALYST_CONTROL_QUEUE
-from anveshak.llm import fence, generate, neutralise
+from anveshak.llm import LLMOutputTruncatedError, fence, generate, neutralise
 from anveshak.models import Labels
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -425,6 +425,19 @@ async def name_situation(
             local_timeout_s=settings.situation_naming_timeout_s,
             local_options={"num_predict": settings.situation_naming_max_tokens},
         )
+    except LLMOutputTruncatedError as exc:
+        # The model hit SITUATION_NAMING_MAX_TOKENS before it finished. A
+        # budget problem, not a failed call and not invalid JSON.
+        log.warning(
+            "situations.name.truncated",
+            situation_id=situation_id,
+            reason=reason,
+            stop_reason=exc.reason,
+            output_tokens=exc.output_tokens,
+            max_tokens=settings.situation_naming_max_tokens,
+            had_name=row["name"] is not None,
+        )
+        return None
     except Exception as exc:
         # Any failure, including a refused cloud provider, leaves the
         # Situation as it was. Unnamed stays unnamed: never a cluster label.

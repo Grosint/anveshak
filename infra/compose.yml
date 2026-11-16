@@ -44,6 +44,7 @@ x-llm-env: &llm-env
   LLM_CLOUD_MAX_TOKENS: ${LLM_CLOUD_MAX_TOKENS:-2048}
   LLM_CLOUD_AUTH_HEADER: ${LLM_CLOUD_AUTH_HEADER:-x-api-key}
   LLM_CLOUD_EXTRA_HEADERS: ${LLM_CLOUD_EXTRA_HEADERS:-}
+  LLM_CLOUD_EXTRA_BODY: ${LLM_CLOUD_EXTRA_BODY:-}
 
 # The virtual clock exists so a Replay can run detection at the date the
 # evidence existed. Off by default, and an override is refused rather than

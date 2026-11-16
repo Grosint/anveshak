@@ -106,3 +106,55 @@ def test_the_name_carries_the_situations_labels_not_the_models():
     candidate = parse_name(reply, Labels(classification="RESTRICTED"))
 
     assert candidate.labels.classification == "RESTRICTED"
+
+
+async def test_a_truncated_answer_is_logged_as_truncated_not_as_a_failed_call(monkeypatch):
+    """A cut-off answer is a budget problem. Logged as a failed call or as
+    invalid JSON, it hides why every Situation stays unnamed."""
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock, MagicMock
+
+    from anveshak.analyst import situation_naming
+    from anveshak.llm import LLMOutputTruncatedError
+    from structlog.testing import capture_logs
+
+    conn = AsyncMock()
+    conn.fetchrow = AsyncMock(
+        return_value={
+            "name": None,
+            "named_cluster_ids": [],
+            "cluster_ids": ["c-1"],
+            "named_at": None,
+            "labels": "{}",
+            "topic_name": "Campus protests",
+        }
+    )
+    conn.fetch = AsyncMock(
+        return_value=[
+            {
+                "text": "Students march over fees",
+                "published_at": datetime(2026, 11, 1, tzinfo=UTC),
+                "source_name": "Daily",
+            }
+        ]
+    )
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    async def truncated(*_args, **_kwargs):
+        raise LLMOutputTruncatedError("max_tokens", output_tokens=128)
+
+    monkeypatch.setattr(situation_naming, "generate", truncated)
+
+    with capture_logs() as logs:
+        stored = await situation_naming.name_situation(pool, "s-1")
+
+    assert stored is None
+    events = [e["event"] for e in logs]
+    assert "situations.name.truncated" in events
+    assert "situations.name.call_failed" not in events
+    assert "situations.name.invalid_response" not in events
+    event = next(e for e in logs if e["event"] == "situations.name.truncated")
+    assert event["stop_reason"] == "max_tokens"
+    assert event["output_tokens"] == 128

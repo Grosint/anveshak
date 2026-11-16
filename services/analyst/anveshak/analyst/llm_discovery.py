@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 import asyncpg
 import structlog
-from anveshak.llm import CloudProviderRefusedError, generate
+from anveshak.llm import CloudProviderRefusedError, LLMOutputTruncatedError, generate
 from anveshak.models.base import Labels
 from anveshak.models.catalog import SourceSuggestion
 from pydantic import ValidationError
@@ -173,8 +173,17 @@ async def suggest_source_types(
             # failure. Swallowing it returns zero suggestions and looks like
             # a quiet model rather than a misconfiguration.
             raise
+        except LLMOutputTruncatedError as exc:
+            log.warning(
+                "llm_discovery.truncated",
+                topic_id=topic_id,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+                max_tokens=settings.llm_discovery_max_tokens,
+            )
+            return 0
         except Exception as exc:
-            log.error("llm_discovery.ollama_error", error=str(exc))
+            log.error("llm_discovery.llm_error", error=str(exc))
             return 0
 
         # Parse and validate

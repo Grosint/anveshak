@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 import structlog
-from anveshak.llm import CloudProviderRefusedError, generate
+from anveshak.llm import CloudProviderRefusedError, LLMOutputTruncatedError, generate
 from anveshak.models.base import Labels
 from pydantic import BaseModel, ConfigDict
 
@@ -249,6 +249,18 @@ async def call_ollama_for_assessment(
             # same refusal three times and then a report with no LLM section,
             # which is the silent degradation the guard exists to prevent.
             raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.assessment_llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.assessment_llm_failed",
@@ -327,6 +339,18 @@ async def call_ollama_for_bluf(
             # same refusal three times and then a report with no LLM section,
             # which is the silent degradation the guard exists to prevent.
             raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.bluf_llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.bluf_llm_failed",
@@ -370,6 +394,18 @@ async def call_ollama_with_retry(
             # same refusal three times and then a report with no LLM section,
             # which is the silent degradation the guard exists to prevent.
             raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.llm_attempt_failed",

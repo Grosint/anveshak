@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 import asyncpg
 import structlog
-from anveshak.llm import fence, generate
+from anveshak.llm import LLMOutputTruncatedError, fence, generate
 from anveshak.models.base import Labels
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -254,6 +254,15 @@ async def confirm_candidates(
                     local_timeout_s=settings.mobilization_confirm_timeout_s,
                     max_tokens=settings.mobilization_confirm_max_tokens,
                 )
+            except LLMOutputTruncatedError as exc:
+                log.warning(
+                    "mobilization_confirm.truncated",
+                    content_item_id=row["id"],
+                    stop_reason=exc.reason,
+                    output_tokens=exc.output_tokens,
+                    max_tokens=settings.mobilization_confirm_max_tokens,
+                )
+                continue
             except Exception as exc:
                 log.warning(
                     "mobilization_confirm.call_failed",
