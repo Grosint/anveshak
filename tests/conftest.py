@@ -14,6 +14,29 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+import structlog
+
+# ---------------------------------------------------------------------------
+# Logging: no logger caching under test
+# ---------------------------------------------------------------------------
+# Service modules call configure_logging() at import, with
+# cache_logger_on_first_use=True. A logger cached under one call keeps that
+# call's processor list after the next service module's import replaces it,
+# and structlog.testing.capture_logs() only patches the current list. Log
+# assertions then passed or failed depending on which test files shared an
+# xdist worker. Caching is a production optimisation, so the suite turns it
+# off. See tests/unit/test_log_capture_isolation.py.
+
+_structlog_configure = structlog.configure
+
+
+def _configure_without_logger_cache(*args, **kwargs):
+    kwargs["cache_logger_on_first_use"] = False
+    _structlog_configure(*args, **kwargs)
+
+
+structlog.configure = _configure_without_logger_cache
+
 
 # ---------------------------------------------------------------------------
 # Constants — used across all integration / e2e tests
