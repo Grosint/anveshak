@@ -83,8 +83,10 @@ def _make_context_rows():
     t1 = datetime(2026, 6, 20, tzinfo=timezone.utc)
     t2 = datetime(2026, 6, 26, tzinfo=timezone.utc)
     labels_with_template = {"scam_template": "mule_recruitment"}
+    # The key analyst/jobs.py writes. The fixture once used "identifiers", the
+    # key the labeller wrongly read, so the mismatch passed unnoticed.
     labels_with_identifiers = {
-        "identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
+        "extracted_identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
     }
     return [
         _topic_row("Telangana Cyber Fraud Intelligence", "cyber fraud, TGCSB, telangana"),

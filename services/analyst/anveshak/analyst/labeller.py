@@ -188,7 +188,7 @@ def parse_context_rows(rows: list[dict]) -> ClusterContext:
                 tmpl = labels.get("scam_template")
                 if tmpl:
                     template_set.add(tmpl)
-                idents = labels.get("identifiers")
+                idents = labels.get("extracted_identifiers")
                 if isinstance(idents, dict):
                     for id_type, values in idents.items():
                         if isinstance(values, list):
