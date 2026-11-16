@@ -94,7 +94,6 @@ class TestPollRssSources:
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.scraper_items_fetched_total")
     @patch("anveshak.scraper.derive.extract_title", return_value="Title")
-    @patch("anveshak.scraper.derive.score_content_quality", return_value=("good", "passed"))
     @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash1")
     @patch("anveshak.scraper.derive.clean_extracted_text", return_value="cleaned text")
     @patch("anveshak.scraper.derive.compute_content_hash")
@@ -105,7 +104,6 @@ class TestPollRssSources:
         mock_hash,
         mock_clean,
         mock_clean_hash,
-        mock_quality,
         mock_title,
         mock_metric,
     ):
@@ -156,7 +154,6 @@ class TestPollRssSources:
     @patch("anveshak.scraper.jobs.scraper_items_fetched_total")
     @patch("anveshak.scraper.jobs.scraper_fetch_errors_total")
     @patch("anveshak.scraper.derive.extract_title", return_value="Title")
-    @patch("anveshak.scraper.derive.score_content_quality", return_value=("good", "passed"))
     @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash")
     @patch("anveshak.scraper.derive.clean_extracted_text")
     @patch("anveshak.scraper.derive.compute_content_hash", return_value="hash1")
@@ -167,7 +164,6 @@ class TestPollRssSources:
         mock_hash,
         mock_clean,
         mock_clean_hash,
-        mock_quality,
         mock_title,
         mock_errors_metric,
         mock_items_metric,

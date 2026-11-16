@@ -35,9 +35,10 @@ from typing import Any, Optional, Protocol
 import structlog
 from anveshak.net.safe_fetch import fetch_bytes
 from anveshak.net.url_safety import validate_external_url_resolved
+from anveshak.quality import is_paywall_page
 from bs4 import BeautifulSoup
 
-from .clean import is_paywall_page, usable_title
+from .clean import usable_title
 from .fetch import (
     BROWSER_UA,
     FetchedArticle,

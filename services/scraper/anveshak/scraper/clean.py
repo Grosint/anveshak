@@ -13,9 +13,9 @@ from __future__ import annotations
 import hashlib
 import re
 
-from anveshak.text import count_words
-
-from .settings import settings
+# Judging whether text is usable lives in anveshak.quality (ADR 0011). This
+# module cleans; it uses the same vocabulary to strip, and never decides.
+from anveshak.quality import NAV_ICON_WORDS, is_nav_icon_garbage
 
 # ---------------------------------------------------------------------------
 # Regex patterns — compiled once at module load
@@ -150,85 +150,6 @@ _RE_INLINE_JUNK = re.compile(
 _RE_NAV_SEPARATOR = re.compile(r"^[\s\-|·•►▸▹>]+$", re.MULTILINE)
 
 
-# ---------------------------------------------------------------------------
-# Nav-icon garbage detection — UI element names scraped as content
-# ---------------------------------------------------------------------------
-
-# Common icon/nav element names found in scraped RSS/web pages
-_NAV_ICON_WORDS = frozenset(
-    {
-        # Directional icons
-        "arrow-down",
-        "arrow-up",
-        "arrow-left",
-        "arrow-right",
-        "chevron-down",
-        "chevron-up",
-        "chevron-left",
-        "chevron-right",
-        "left-arrow",
-        "right-arrow",
-        "top-nav",
-        "caret-down",
-        "caret-up",
-        # Action icons
-        "search",
-        "menu",
-        "close",
-        "hamburger",
-        "printer",
-        "print",
-        "share",
-        "bookmark",
-        "copy-link",
-        "download",
-        "upload",
-        # Social icons
-        "facebook",
-        "twitter",
-        "whatsapp",
-        "telegram",
-        "instagram",
-        "linkedin",
-        "youtube",
-        "email",
-        # UI elements
-        "comments",
-        "bell",
-        "user",
-        "account",
-        "cart",
-        "settings",
-        "notifications",
-    }
-)
-
-# Minimum word count and hit ratio to flag as nav-icon garbage
-_NAV_ICON_MIN_WORDS = 5
-_NAV_ICON_HIT_RATIO = 0.40
-
-
-def is_nav_icon_garbage(text: str) -> bool:
-    """Detect text dominated by UI icon names / nav element labels.
-
-    Returns True if 40%+ of words match known icon/nav vocabulary AND
-    there are at least 5 words. This catches scraped icon alt-text and
-    aria-labels from news sites (e.g., NDTV RSS).
-    """
-    if not text:
-        return False
-
-    # Tokenise: split on whitespace and common separators
-    words = re.split(r"[\s,;:()]+", text.lower().strip())
-    words = [w for w in words if w]  # remove empties
-
-    if len(words) < _NAV_ICON_MIN_WORDS:
-        return False
-
-    hits = sum(1 for w in words if w in _NAV_ICON_WORDS)
-    return hits / len(words) >= _NAV_ICON_HIT_RATIO
-
-
 def _strip_nav_icon_prefix(text: str) -> str:
     """Strip nav-icon word sequences from the beginning of lines.
 
@@ -249,7 +170,7 @@ def _strip_nav_icon_prefix(text: str) -> str:
         for i, w in enumerate(words):
             # Strip leading punctuation/commas to check the core word
             core = w.lower().strip(",:;!?()[]")
-            if core and core not in _NAV_ICON_WORDS:
+            if core and core not in NAV_ICON_WORDS:
                 first_real = i
                 break
         else:
@@ -441,53 +362,8 @@ def clean_extracted_text(raw: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Paywall / login-wall detection
+# clean_hash
 # ---------------------------------------------------------------------------
-
-_PAYWALL_INDICATORS = [
-    "you are logged in",
-    "you don't have any active subscription",
-    "no active subscription",
-    "active subscription",
-    "subscribed with another email",
-    "account subscription benefits",
-    "premium content",
-    "premium member",
-    "subscribers only",
-    "subscriber only",
-    "sign in to read",
-    "sign in to continue",
-    "create an account to read",
-    "subscribe to read",
-    "subscribe to continue",
-    "login to continue",
-    "logout and login",
-    "your active subscription",
-]
-
-_PAYWALL_THRESHOLD = 3  # need 3+ indicators to flag as paywall page
-
-
-def is_paywall_page(text: str) -> bool:
-    """Detect when extracted text is a login/subscription paywall page.
-
-    Returns True if the text contains 3+ distinct paywall indicator phrases.
-    Designed for whole-page detection — individual boilerplate lines are
-    handled separately by _RE_BOILERPLATE_LINE.
-    """
-    if not text:
-        return False
-    lower = text.lower()
-    hits = sum(1 for indicator in _PAYWALL_INDICATORS if indicator in lower)
-    return hits >= _PAYWALL_THRESHOLD
-
-
-# ---------------------------------------------------------------------------
-# Quality scoring + clean_hash
-# ---------------------------------------------------------------------------
-
-_MIN_QUALITY_RATIO = 0.08  # lowered from 0.15 — rescues real articles from HTML-heavy sites
-_RATIO_BYPASS_MIN_CHARS = 500  # bypass ratio check if clean_text is substantial
 
 
 def compute_clean_hash(clean_text: str) -> str:
@@ -498,47 +374,6 @@ def compute_clean_hash(clean_text: str) -> str:
     """
     normalised = re.sub(r"\s+", " ", clean_text.lower()).strip()
     return hashlib.sha256(normalised.encode("utf-8")).hexdigest()
-
-
-def score_content_quality(raw_text: str, clean_text: str) -> tuple[str, str]:
-    """Return (quality, gate) based on cleaning ratio.
-
-    quality: 'good' or 'low_quality'
-    gate: which gate determined the outcome — 'too_short', 'paywall',
-          'nav_icon', 'ratio', 'bypass', or 'passed'
-
-    A page where 92%+ of content is stripped as boilerplate is not useful.
-    A page carrying fewer than content_min_words words of clean text has no
-    real article content. Words, not characters: a character floor measures
-    volume in Latin script only, so it rejected compact Hindi articles that
-    carried 16 or more words. See anveshak.text.
-    A page that is a paywall/login wall is not useful.
-    A page with >=500 chars of clean text is accepted regardless of ratio —
-    real articles from HTML-heavy sites can have very low clean/raw ratios.
-    """
-    if not clean_text or count_words(clean_text) < settings.content_min_words:
-        return ("low_quality", "too_short")
-
-    if is_paywall_page(raw_text) or is_paywall_page(clean_text):
-        return ("low_quality", "paywall")
-
-    # Check if clean text is dominated by nav-icon garbage
-    if is_nav_icon_garbage(clean_text):
-        return ("low_quality", "nav_icon")
-
-    if not raw_text:
-        return ("good", "passed")
-
-    # Substantial clean text is accepted regardless of ratio — HTML-heavy sites
-    # produce legitimately low ratios even for real articles
-    if len(clean_text) >= _RATIO_BYPASS_MIN_CHARS:
-        return ("good", "bypass")
-
-    ratio = len(clean_text) / len(raw_text)
-    if ratio < _MIN_QUALITY_RATIO:
-        return ("low_quality", "ratio")
-
-    return ("good", "passed")
 
 
 # Markdown emphasis and heading marks. A line that is only these around a word

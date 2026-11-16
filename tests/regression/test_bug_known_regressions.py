@@ -53,7 +53,7 @@ def test_paywall_detection_does_not_reject_short_articles():
 
     Fix: paywall indicators must exceed threshold count, not just exist.
     """
-    from anveshak.scraper.clean import is_paywall_page
+    from anveshak.quality import is_paywall_page
 
     # Legitimate short article
     short_article = (

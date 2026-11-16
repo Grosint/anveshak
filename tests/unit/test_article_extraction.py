@@ -138,7 +138,7 @@ class TestTheHinduIsNotAPaywall:
     PAGE = next(p for p in PAGES if p.fixture == "hindu_kaziranga.html")
 
     def test_rendered_page_text_reads_as_paywall(self) -> None:
-        from anveshak.scraper.clean import is_paywall_page
+        from anveshak.quality import is_paywall_page
 
         # Pins the original failure, so the next test is a real regression test.
         rendered = BeautifulSoup(_html(self.PAGE), "lxml").get_text("\n")

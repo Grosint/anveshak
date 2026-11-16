@@ -71,9 +71,9 @@ import structlog
 import trafilatura
 from anveshak.net.safe_fetch import FetchFailure, FetchResult, Guard, fetch
 from anveshak.net.url_safety import ResolvedTarget, resolve_external_target
+from anveshak.quality import is_paywall_page
 from bs4 import BeautifulSoup
 
-from .clean import is_paywall_page
 from .fetch import BROWSER_UA, check_robots_allowed
 from .publication_time import (
     SIGNAL_URL_PATH_DATE,
