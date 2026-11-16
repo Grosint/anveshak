@@ -83,22 +83,40 @@ SQL_GET_CONTENT = """
            t.topic_relevance_threshold,
            s.platform,
            ci.content_quality, ci.quality_gate,
-           ci.embedding IS NOT NULL AS already_analysed
+           ci.embedding IS NOT NULL AS already_analysed,
+           ci.labels AS item_labels
     FROM content_items ci
     JOIN topics t ON ci.topic_id = t.id
     LEFT JOIN sources s ON ci.source_id = s.id
     WHERE ci.id = $1
 """
 
-SQL_UPDATE_CONTENT_NLP = """
+# Every labels key the analyst writes. The NLP update removes them all before
+# merging, so a re-analysis that no longer finds a template match, a concern
+# score or an identifier does not keep the earlier run's value. The
+# mobilization confirmation is derived from the text, so it goes too. Keys the
+# writer stored (classification, engagement, author) are never in this list.
+ANALYST_LABEL_KEYS: tuple[str, ...] = (
+    "sentiment",
+    "keywords",
+    "concern",
+    "scam_template",
+    "template_confidence",
+    "matched_keywords",
+    "extracted_identifiers",
+    "mobilization_confirmation",
+)
+_ANALYST_LABEL_KEYS_SQL = "ARRAY[" + ", ".join(f"'{k}'" for k in ANALYST_LABEL_KEYS) + "]"
+
+SQL_UPDATE_CONTENT_NLP = f"""
     UPDATE content_items
     SET embedding              = $1::vector,
         language               = $2,
         translated_text        = $3,
         translation_model      = $4,
         -- Merge: engagement, author and the classification the writer
-        -- stored stay; the analyst adds its keys on top.
-        labels                 = labels || $5::jsonb,
+        -- stored stay; the analyst's own keys are replaced wholesale.
+        labels                 = (labels - {_ANALYST_LABEL_KEYS_SQL}::text[]) || $5::jsonb,
         updated_at             = $6,
         topic_relevance_score  = $7,
         entity_minhash         = $9
@@ -133,6 +151,17 @@ SQL_GET_TEMPLATES_FOR_TOPIC = """
 
 # A jsonb parameter is the object, never JSON text (ADR 0012).
 _LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
+_CLASSIFICATION_KEYS = ("classification", "domain", "owner_org")
+
+
+def entity_labels(item_labels: dict | None) -> dict[str, str]:
+    """Labels for an entity extracted from an item: the item's classification.
+
+    A phone number from a RESTRICTED dark-web page is RESTRICTED. A key the
+    item lacks falls back to the OPEN default, which every writer sets anyway.
+    """
+    item_labels = item_labels or {}
+    return {key: item_labels.get(key, _LABELS[key]) for key in _CLASSIFICATION_KEYS}
 
 
 # ---------------------------------------------------------------------------
@@ -399,6 +428,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                 # its entities are already in and these would duplicate them;
                 # or the item was downgraded to low_quality meanwhile.
                 lost_race = update_status == "UPDATE 0"
+                derived_labels = entity_labels(row.get("item_labels"))
                 for ent in [] if lost_race else entities:
                     await conn.execute(
                         SQL_INSERT_ENTITY,
@@ -409,7 +439,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         ent.confidence,
                         ent.language,
                         now,
-                        _LABELS,
+                        derived_labels,
                     )
                 # Engine C: insert identifier matches as extracted_entities
                 for id_match in [] if lost_race else identifier_matches:
@@ -422,7 +452,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         id_match.confidence,
                         lang,
                         now,
-                        _LABELS,
+                        derived_labels,
                     )
 
         if lost_race:

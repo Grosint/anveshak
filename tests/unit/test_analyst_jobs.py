@@ -49,6 +49,7 @@ def _make_db_row(
     platform: str = "web",
     content_quality: str = "good",
     quality_gate: str = "passed",
+    item_labels: dict | None = None,
 ) -> dict:
     return {
         "id": content_item_id,
@@ -61,6 +62,8 @@ def _make_db_row(
         "content_quality": content_quality,
         "quality_gate": quality_gate,
         "already_analysed": False,
+        "item_labels": item_labels
+        or {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
     }
 
 
@@ -165,6 +168,51 @@ class TestAnalyseContentHappyPath:
         assert args[8] == "ci-1"
         # $9 = minhash
         assert args[9] == [123, 456]
+
+
+@pytest.mark.unit
+class TestEntityClassificationFollowsTheItem:
+    """An entity carries the classification of the item it was extracted from.
+
+    A phone number pulled from a RESTRICTED dark-web page was stored OPEN,
+    because every entity got a fixed OPEN label.
+    """
+
+    @pytest.mark.asyncio
+    async def test_entities_from_a_restricted_item_are_restricted(self):
+        restricted = {"classification": "RESTRICTED", "domain": "darkweb", "owner_org": "anveshak"}
+        row = _make_db_row(platform="darkweb", item_labels={**restricted, "engagement": {}})
+        pool = _make_pool(fetchrow_rv=row)
+        ctx = _build_ctx(pool)
+
+        with (
+            patch(f"{_MOD}.detect_language", return_value="en"),
+            patch(f"{_MOD}.needs_translation", return_value=False),
+            patch(f"{_MOD}.is_model_loaded", return_value=True),
+            patch(f"{_MOD}.parse_entities", return_value=[_FakeEntity("ORG", "DRDO", 1.0, "en")]),
+            patch(f"{_MOD}.encode_text", return_value=[0.1] * 384),
+            patch(f"{_MOD}.build_topic_query_embedding", return_value=[0.2] * 384),
+            patch(f"{_MOD}.compute_topic_relevance", return_value=0.78),
+            patch(f"{_MOD}.analyse_sentiment", return_value=_FakeSentiment(0.5, 0.6, 0.1, 0.3)),
+            patch(f"{_MOD}.extract_keywords", return_value=[_FakeKeyword("missile", 0.01)]),
+            patch(f"{_MOD}.compute_entity_minhash", return_value=[123, 456]),
+            patch(f"{_MOD}.analyst_nlp_jobs_total"),
+            patch(f"{_MOD}.analyst_nlp_duration_seconds"),
+            patch(f"{_MOD}.analyst_relevance_score"),
+        ):
+            from anveshak.analyst.jobs import analyse_content
+
+            await analyse_content(ctx, "ci-1")
+
+        conn = pool.acquire().__aenter__.return_value
+        entity_calls = [
+            c
+            for c in conn.execute.call_args_list
+            if "INSERT INTO extracted_entities" in str(c.args[0])
+        ]
+        assert entity_calls, "no entity was inserted"
+        for call in entity_calls:
+            assert call.args[-1] == restricted
 
 
 @pytest.mark.unit
@@ -456,4 +504,31 @@ def test_nlp_write_merges_into_the_labels_the_writer_stored():
     from anveshak.analyst.jobs import SQL_UPDATE_CONTENT_NLP
 
     sql = " ".join(SQL_UPDATE_CONTENT_NLP.split())
-    assert "labels = labels || $5::jsonb" in sql
+    assert "|| $5::jsonb" in sql
+    assert "labels = $5::jsonb" not in sql
+
+
+@pytest.mark.unit
+def test_nlp_write_clears_every_analyst_key_before_merging():
+    """A re-analysis that no longer matches a template must not keep the old match.
+
+    The merge is shallow, so a key the analyst writes only on some paths
+    survived a re-run that did not write it, and a template signal kept
+    firing on a stale match. Every key the analyst owns is removed first.
+    """
+    from anveshak.analyst.jobs import ANALYST_LABEL_KEYS, SQL_UPDATE_CONTENT_NLP
+
+    assert set(ANALYST_LABEL_KEYS) >= {
+        "sentiment",
+        "keywords",
+        "concern",
+        "scam_template",
+        "template_confidence",
+        "matched_keywords",
+        "extracted_identifiers",
+        "mobilization_confirmation",
+    }
+    assert not set(ANALYST_LABEL_KEYS) & {"classification", "domain", "owner_org"}
+    sql = " ".join(SQL_UPDATE_CONTENT_NLP.split())
+    for key in ANALYST_LABEL_KEYS:
+        assert f"'{key}'" in sql, f"{key} is not cleared before the merge"
