@@ -1810,7 +1810,7 @@ Anveshak has a comprehensive validation framework that verifies the system at mu
 | `make test-vector` | Vector pipeline units | No | 44 tests across dedup, temporal, staleness, convergence, backfill |
 | `make test-integration` | Integration tests | Yes | Real PostgreSQL + Redis via Docker Compose |
 | `make test-vector-integration` | Vector cross-deps | Yes | 5 tests: dedup→clustering→signal→convergence chain |
-| `make test-e2e` | End-to-end | Yes + seeded data | Full demo arc with live API calls |
+| `make test-resilience` | Resilience | Yes | Ollama and reporter failure handling against the live stack |
 
 ### Validation Suites
 
@@ -1830,7 +1830,6 @@ Anveshak has a comprehensive validation framework that verifies the system at mu
 | `make verify-reports` | `verify_reports_immutable.py` | `generated_at` set once, never updated |
 | `make syscheck` | `syscheck.py` | System requirements (RAM, disk, Docker, ports, GPU) |
 | `make health` | Makefile inline | Quick service health (all 5 services + ollama + frontend) |
-| `make demo-check` | `demo_check.py` | 8-step demo readiness for iDEX ADITI review |
 
 ### Vector Pipeline Validation (`make validate-vector`)
 

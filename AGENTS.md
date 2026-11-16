@@ -147,7 +147,7 @@ See [ADR 0005](docs/adr/0005-outbound-fetch-guard.md) and `.agents/skills/learne
 - 80%+ coverage on new service code
 - `pytest.mark.unit` for no external deps
 - `pytest.mark.integration` requires running Docker Compose
-- `pytest.mark.e2e` for the full demo arc, requires seeded data
+- `pytest.mark.resilience` for failure handling against the running stack
 
 ### Hardware in tests
 

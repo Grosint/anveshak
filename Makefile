@@ -52,7 +52,7 @@
 #   make test-vector      vector pipeline unit tests only
 #   make test-integration integration tests (requires running stack)
 #   make test-vector-integration  vector cross-dependency tests (requires running stack)
-#   make test-e2e         end-to-end tests (requires full stack + credentials)
+#   make test-resilience  Ollama and reporter failure tests (requires running stack)
 #   make test-coverage    coverage report
 #
 # DATABASE:
@@ -224,9 +224,9 @@ _WORK  := $(_CYN)⟳$(_RST)
         ps logs init pull-models download-models migrate migrate-status migrate-hnsw \
         migrate-oneoff migrate-rollback schema-ready print-compose print-deploy-env gpu-check nginx-install nginx-check create-superadmin \
         fresh fresh-all \
-        test test-unit test-contract test-integration test-e2e test-full test-scrape \
+        test test-unit test-contract test-integration test-resilience test-full test-scrape \
         test-ci test-all test-nightly \
-        demo-check demo-detect validate validate-vision health syscheck \
+        demo-detect validate validate-vision health syscheck \
         corpus-plan corpus-build demo-assert replay-freeze replay-restore \
         lint lint-python lint-frontend format typecheck typecheck-frontend gen-api-types security-scan \
         clean clean-containers clean-volumes clean-cache purge nuke \
@@ -581,34 +581,6 @@ create-superadmin:
 	$(call header,Creating a Super-Admin)
 	@$(COMPOSE) exec api python -m anveshak.api.create_superadmin
 
-pdf-telangana:
-	$(call header,Generating Telangana TGCSB Leave-Behind PDF)
-	@docker cp scripts/gen_telangana_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_telangana_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/telangana_leave_behind.pdf .
-	$(call success,PDF saved to ./telangana_leave_behind.pdf)
-
-pdf-haryana:
-	$(call header,Generating Haryana STF Leave-Behind PDF)
-	@docker cp scripts/gen_haryana_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_haryana_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/haryana_leave_behind.pdf .
-	$(call success,PDF saved to ./haryana_leave_behind.pdf)
-
-pdf-iaf:
-	$(call header,Generating IAF Air Intelligence Leave-Behind PDF)
-	@docker cp scripts/gen_iaf_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_iaf_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/iaf_leave_behind.pdf .
-	$(call success,PDF saved to ./iaf_leave_behind.pdf)
-
-pdf-kerala:
-	$(call header,Generating Kerala Cyber Dome Leave-Behind PDF)
-	@docker cp scripts/gen_kerala_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_kerala_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/kerala_leave_behind.pdf .
-	$(call success,PDF saved to ./kerala_leave_behind.pdf)
-
 # ---------------------------------------------------------------------------
 # Fresh start shortcuts
 # ---------------------------------------------------------------------------
@@ -678,9 +650,9 @@ test-integration: venv-check
 		analyse-worker python /tmp/test_multilingual_pipeline.py || _fail=1; \
 	exit $$_fail
 
-test-e2e: venv-check
-	$(call header,End-to-End Tests (~2min - requires make up seed-demo demo-detect))
-	@$(UV) pytest tests/e2e/ tests/resilience/ -v --tb=short -m "e2e or resilience"
+test-resilience: venv-check
+	$(call header,Resilience Tests (requires make up))
+	@$(UV) pytest tests/resilience/ -v --tb=short -m resilience
 
 # ── Frontend tests ─────────────────────────────────────────
 
@@ -694,7 +666,7 @@ test-frontend-coverage:
 
 # ── Composite targets ──────────────────────────────────────
 
-test: test-unit test-integration test-e2e
+test: test-unit test-integration test-resilience
 	$(call success,All tests passed)
 
 test-full: venv-check
@@ -779,11 +751,6 @@ demo-detect: venv-check
 		POSTGRES_URL="" \
 		REDIS_URL="$${DEMO_DETECT_REDIS_URL:-redis://localhost:6379/0}" \
 		$(UV) python scripts/run_demo_detection.py --org-id "$${SEED_ORG_ID:?set SEED_ORG_ID in .env}"
-
-demo-check:
-	$(call header,Demo Readiness Check)
-	@test -f .env || { printf "  $(_FAIL) .env not found - run: cp .env.example .env\n"; exit 1; }
-	@$(LOAD_ENV); $(UV) python scripts/demo_check.py
 
 # ---------------------------------------------------------------------------
 # Demonstration corpus, Replay assertions and the freeze - issue #54

@@ -4,7 +4,7 @@ Degradation scenarios: garbage input, missing data, DB failures, malformed
 identifier data, unknown templates. Every test verifies graceful handling
 (no crash, clear fallback) rather than correct output.
 
-pytest.mark.resilience — runs in make test-e2e, not in fast CI.
+pytest.mark.resilience - runs in make test-resilience, not in fast CI.
 """
 
 from __future__ import annotations
