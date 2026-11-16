@@ -98,13 +98,6 @@ KNOWN_UNPRODUCED_TYPES = {
     ("seed_airforce_bengaluru_demo.sql", "identifier_clusters", "AIRCRAFT_ID"): (
         "IAF scenario; the API lists AIRCRAFT_ID but no extractor produces it yet"
     ),
-    ("seed_demo_full.sql", "extracted_entities", "FACILITY"): (
-        "Full demo predates the OntoNotes label set, whose spelling is FAC; "
-        "the reporter's location query reads FACILITY"
-    ),
-    ("seed_demo_full.sql", "extracted_entities", "WEAPON"): (
-        "Full demo scenario; en_core_web_md has no weapon label"
-    ),
 }
 
 # (table, type column, value column)

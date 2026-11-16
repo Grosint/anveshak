@@ -629,7 +629,7 @@ class TestSeedDefaultOrg:
     a seed that stops creating it fails silently at demo time.
     """
 
-    @pytest.mark.parametrize("seed", ["seed_demo.sql", "seed_demo_full.sql"])
+    @pytest.mark.parametrize("seed", ["seed_demo.sql"])
     def test_seed_creates_default_org(self, seed: str):
         content = (REPO_ROOT / "scripts" / seed).read_text()
         assert "INSERT INTO organizations" in content

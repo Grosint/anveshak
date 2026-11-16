@@ -32,7 +32,6 @@ DEMO_SEED = SEED_DIR / "seed_demo.sql"
 # the same treatment and a corroborating corpus of its own before it can be
 # removed from this list.
 KNOWN_FABRICATING = {
-    "seed_demo_full.sql": "#40 covered seed_demo.sql only; full-corpus variant not yet migrated",
     "seed_demo_engine_c.sql": "#40 covered seed_demo.sql only; Engine C 4-agency scenarios",
     "seed_airforce_bengaluru_demo.sql": "#40 covered seed_demo.sql only; IAF Bengaluru scenario",
     "seed_bidadi_demo.sql": "#40 covered seed_demo.sql only; Bidadi scenario",
