@@ -508,7 +508,7 @@ class TestScraperToAnalystSeam:
                 clean_hash,  # $17: clean_hash
                 "Test Article",  # $18: title
                 "org-integration-test",  # $19: org_id
-                None,  # $20: published_at — a crawled page states none
+                None,  # $20: published_at - a crawled page states none
             )
             assert result is not None, "Scraper INSERT returned nothing (content_hash conflict?)"
 

@@ -430,3 +430,13 @@ class TestAnalyseContentSQLParamOrder:
         assert args[8] == "ci-1", f"$8 must be content_item_id, got {args[8]}"
         # args[9] = $9 = minhash -- THIS IS THE BUG-CATCHING ASSERTION
         assert args[9] == sentinel_minhash, f"$9 must be minhash, got {args[9]}"
+
+
+@pytest.mark.unit
+def test_nlp_write_is_refused_for_a_row_downgraded_mid_job():
+    """apply_verdict may downgrade a row while analysis runs; the write must lose (ADR 0011)."""
+    from anveshak.analyst.jobs import SQL_UPDATE_CONTENT_NLP
+
+    sql = " ".join(SQL_UPDATE_CONTENT_NLP.split())
+    assert "AND embedding IS NULL" in sql
+    assert "AND content_quality = 'good'" in sql

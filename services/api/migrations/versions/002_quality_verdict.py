@@ -24,17 +24,11 @@ down_revision = "001"
 branch_labels = None
 depends_on = None
 
-LEGACY_GATE = "legacy"
-LEGACY_RULESET = "0:legacy"
-
 
 def upgrade() -> None:
     op.execute("ALTER TABLE content_items ADD COLUMN quality_gate TEXT")
     op.execute("ALTER TABLE content_items ADD COLUMN quality_ruleset TEXT")
-    op.execute(
-        f"UPDATE content_items SET quality_gate = '{LEGACY_GATE}', "
-        f"quality_ruleset = '{LEGACY_RULESET}'"
-    )
+    op.execute("UPDATE content_items SET quality_gate = 'legacy', quality_ruleset = '0:legacy'")
     op.execute("ALTER TABLE content_items ALTER COLUMN quality_gate SET NOT NULL")
     op.execute("ALTER TABLE content_items ALTER COLUMN quality_ruleset SET NOT NULL")
     op.execute("ALTER TABLE content_items ALTER COLUMN content_quality DROP DEFAULT")
@@ -44,9 +38,7 @@ def upgrade() -> None:
     )
     # The reclassify script selects rows decided under any ruleset but the
     # current one; that is every row once, and a handful after a tuning change.
-    op.execute(
-        "CREATE INDEX idx_content_items_quality_ruleset ON content_items(quality_ruleset)"
-    )
+    op.execute("CREATE INDEX idx_content_items_quality_ruleset ON content_items(quality_ruleset)")
 
 
 def downgrade() -> None:

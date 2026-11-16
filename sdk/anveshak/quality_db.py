@@ -6,8 +6,10 @@ verdict implies happens on every path that changes one:
 
 - A low_quality verdict clears everything derived from the text: embedding,
   translation, relevance, entity MinHash, stance, hostility, the cluster
-  link, extracted entities and near-duplicate pairs. Readers of those are
-  then clean by construction. It clears on every low_quality verdict, not
+  link, extracted entities and near-duplicate pairs. The cluster it leaves is
+  recounted at once, so the hidden item stops counting toward the signal
+  threshold before the next clustering pass. Readers of those are then clean
+  by construction. It clears on every low_quality verdict, not
   only on a change from good, because rows marked low_quality before this
   module kept their embeddings and entities.
 - A good verdict on a row that has never been analysed enqueues
@@ -32,7 +34,8 @@ from .quality import QualityVerdict
 log = structlog.get_logger(__name__)
 
 SQL_LOCK_ITEM = """
-    SELECT content_quality, embedding IS NOT NULL AS analysed
+    SELECT content_quality, narrative_cluster_id,
+           embedding IS NOT NULL AS analysed
     FROM content_items
     WHERE id = $1
     FOR UPDATE
@@ -67,6 +70,43 @@ SQL_DELETE_NEAR_DUPLICATES = """
 """
 
 
+# The cluster's figures over the members it still has. The independent source
+# count follows count_sources_excluding_duplicates in the analyst's
+# clustering module, the one rule for it: a member that is the 'b' side of a
+# near-duplicate pair with another member republished it and is left out,
+# unless every member is such a copy. The SDK cannot import the analyst, so
+# tests/integration/test_apply_verdict.py pins the two to the same answer.
+SQL_RECOUNT_CLUSTER = """
+    WITH members AS (
+        SELECT id, source_id, embedding
+        FROM content_items
+        WHERE narrative_cluster_id = $1
+    ),
+    copies AS (
+        SELECT nd.content_item_b_id AS id
+        FROM near_duplicates nd
+        JOIN members a ON a.id = nd.content_item_a_id
+        JOIN members b ON b.id = nd.content_item_b_id
+    ),
+    kept AS (
+        SELECT source_id FROM members WHERE id NOT IN (SELECT id FROM copies)
+    )
+    UPDATE narrative_clusters
+    SET item_count = (SELECT COUNT(*) FROM members),
+        independent_source_count = CASE
+            WHEN EXISTS (SELECT 1 FROM kept)
+                THEN (SELECT COUNT(DISTINCT source_id) FROM kept)
+            ELSE (SELECT COUNT(DISTINCT source_id) FROM members)
+        END,
+        embedding_centroid = COALESCE(
+            (SELECT l2_normalize(AVG(embedding)) FROM members WHERE embedding IS NOT NULL),
+            embedding_centroid
+        ),
+        updated_at = NOW()
+    WHERE id = $1
+"""
+
+
 class VerdictChange(StrEnum):
     """What applying a verdict did to the stored quality."""
 
@@ -74,6 +114,13 @@ class VerdictChange(StrEnum):
     UPGRADED = "upgraded"  # low_quality to good
     RESTAMPED = "restamped"  # quality unchanged, gate and ruleset rewritten
     MISSING = "missing"  # no such row
+
+
+def verdict_change(previous: str, quality: str) -> VerdictChange:
+    """What storing quality over previous does to a row's stored quality."""
+    if previous == quality:
+        return VerdictChange.RESTAMPED
+    return VerdictChange.DOWNGRADED if quality == "low_quality" else VerdictChange.UPGRADED
 
 
 @dataclass(frozen=True)
@@ -111,18 +158,14 @@ async def apply_verdict(
             await conn.execute(SQL_DELETE_ENTITIES, item_id)
             await conn.execute(SQL_DELETE_NEAR_DUPLICATES, item_id)
             await conn.execute(SQL_CLEAR_DERIVED, item_id)
+            if row["narrative_cluster_id"] is not None:
+                await conn.execute(SQL_RECOUNT_CLUSTER, row["narrative_cluster_id"])
         # A low_quality verdict has just cleared the embedding.
-        analysed = bool(row["analysed"]) and verdict.quality == "good"
+        still_analysed = bool(row["analysed"]) and verdict.quality == "good"
 
-    if previous == verdict.quality:
-        change = VerdictChange.RESTAMPED
-    elif verdict.quality == "low_quality":
-        change = VerdictChange.DOWNGRADED
-    else:
-        change = VerdictChange.UPGRADED
-
+    change = verdict_change(previous, verdict.quality)
     enqueued = False
-    if verdict.quality == "good" and not analysed:
+    if verdict.quality == "good" and not still_analysed:
         if arq_pool is None:
             log.warning("quality.analysis_not_enqueued", item_id=item_id, reason="no arq pool")
         else:

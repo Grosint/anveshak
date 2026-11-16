@@ -232,3 +232,96 @@ async def test_quality_outside_the_two_values_is_refused(db_pool, make_topic, ma
             await conn.execute(
                 "UPDATE content_items SET content_quality = 'pending' WHERE id = $1", item
             )
+
+
+async def test_downgrade_recounts_the_cluster_it_leaves(db_pool, make_topic, make_source):
+    """A hidden item must stop counting toward its cluster's signal threshold.
+
+    Two sources in one cluster give an independent source count of 2. Hiding
+    one source's item leaves one source, so the count must drop to 1 and the
+    item count with it, rather than waiting for the next clustering pass.
+    """
+    topic_id = await make_topic(name=f"Test Topic verdict {uuid.uuid4().hex[:6]}")
+    cluster_id = f"cluster-{uuid.uuid4()}"
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO narrative_clusters (id, topic_id, label, item_count, "
+            "independent_source_count, labels) VALUES ($1, $2, 'c', 2, 2, $3::jsonb)",
+            cluster_id,
+            topic_id,
+            LABELS_JSON,
+        )
+    kept = await insert_content_item(
+        db_pool,
+        topic_id,
+        await make_source(),
+        f"{TEXT} {uuid.uuid4()}",
+        embedding=_embedding(),
+        cluster_id=cluster_id,
+    )
+    hidden = await insert_content_item(
+        db_pool,
+        topic_id,
+        await make_source(),
+        f"{TEXT} {uuid.uuid4()}",
+        embedding=[0.0, 1.0] + [0.0] * 382,
+        cluster_id=cluster_id,
+    )
+
+    async with db_pool.acquire() as conn:
+        await apply_verdict(conn, hidden, LOW, arq_pool=AsyncMock())
+        cluster = await conn.fetchrow(
+            "SELECT item_count, independent_source_count, "
+            "embedding_centroid::text AS centroid FROM narrative_clusters WHERE id = $1",
+            cluster_id,
+        )
+        members = await conn.fetchval(
+            "SELECT COUNT(*) FROM content_items WHERE narrative_cluster_id = $1", cluster_id
+        )
+
+    assert members == 1
+    assert (cluster["item_count"], cluster["independent_source_count"]) == (1, 1)
+    # The centroid is the remaining member's unit vector, not the mean of both.
+    assert cluster["centroid"].startswith("[1,0,")
+    assert kept
+
+
+async def test_downgrade_keeps_counting_a_near_duplicate_rule(db_pool, make_topic, make_source):
+    """The recount leaves out a republished copy, as the clustering pass does."""
+    topic_id = await make_topic(name=f"Test Topic verdict {uuid.uuid4().hex[:6]}")
+    cluster_id = f"cluster-{uuid.uuid4()}"
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO narrative_clusters (id, topic_id, label, item_count, "
+            "independent_source_count, labels) VALUES ($1, $2, 'c', 3, 3, $3::jsonb)",
+            cluster_id,
+            topic_id,
+            LABELS_JSON,
+        )
+    ids = [
+        await insert_content_item(
+            db_pool,
+            topic_id,
+            await make_source(),
+            f"{TEXT} {uuid.uuid4()}",
+            embedding=_embedding(),
+            cluster_id=cluster_id,
+        )
+        for _ in range(3)
+    ]
+    original, copy, hidden = ids
+    a, b = sorted([original, copy])
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO near_duplicates (content_item_a_id, content_item_b_id, similarity_score) "
+            "VALUES ($1, $2, 0.99)",
+            a,
+            b,
+        )
+        await apply_verdict(conn, hidden, LOW, arq_pool=AsyncMock())
+        isc = await conn.fetchval(
+            "SELECT independent_source_count FROM narrative_clusters WHERE id = $1", cluster_id
+        )
+
+    # Two members left, one a copy of the other: one independent source.
+    assert isc == 1

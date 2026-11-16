@@ -12,16 +12,16 @@ script that knew what the text cannot show, such as a duplicate of another
 row, and running the rules again would resurface them.
 
 The origin of a stored row is rebuilt from its source platform and whether a
-media asset is attached. A social post whose media failed to download was
-exempt at insert and is judged on its text here; that is the one case where
-the two can disagree, and the summary counts by origin so it can be seen.
+media asset is attached. A post the writer exempted as media keeps that
+exemption even when no asset row exists, because its download failed: the
+writer knew the post carried media, and the stored gate is the record of it.
 
 Run from the repository root with the dev stack up:
 
     uv run python scripts/reclassify_quality.py --dry-run
     uv run python scripts/reclassify_quality.py
 
-POSTGRES_URL and REDIS_URL default to the dev stack's published ports.
+POSTGRES_URL is required. REDIS_URL defaults to the dev stack's published port.
 """
 
 from __future__ import annotations
@@ -37,16 +37,16 @@ from typing import Any
 import asyncpg
 from anveshak.db import create_db_pool
 from anveshak.quality import OVERRIDE_RULESET, classify, current_ruleset, origin_for
-from anveshak.quality_db import VerdictChange, apply_verdict
+from anveshak.quality_db import VerdictChange, apply_verdict, verdict_change
 
-DEFAULT_POSTGRES_URL = "postgresql://anveshak:change-me-in-production@localhost:5433/anveshak"
 DEFAULT_REDIS_URL = "redis://localhost:6379"
 DEFAULT_BATCH_SIZE = 200
 
 # Keyset pagination on id, so rows rewritten during the run are not skipped or
 # revisited the way an OFFSET would.
 SQL_SELECT_STALE = """
-    SELECT ci.id, ci.raw_text, ci.clean_text, ci.content_quality, s.platform,
+    SELECT ci.id, ci.raw_text, ci.clean_text, ci.content_quality, ci.quality_gate,
+           s.platform,
            EXISTS (
                SELECT 1 FROM media_assets ma WHERE ma.content_item_id = ci.id
            ) AS has_media
@@ -89,12 +89,6 @@ class Summary:
         return "\n".join(lines)
 
 
-def _change(previous: str, quality: str) -> VerdictChange:
-    if previous == quality:
-        return VerdictChange.RESTAMPED
-    return VerdictChange.DOWNGRADED if quality == "low_quality" else VerdictChange.UPGRADED
-
-
 async def reclassify(
     pool: asyncpg.Pool,
     arq_pool: Any | None,
@@ -112,12 +106,13 @@ async def reclassify(
         if not rows:
             return summary
         for row in rows:
-            origin = origin_for(row["platform"], has_media=row["has_media"])
+            has_media = row["has_media"] or row["quality_gate"] == "exempt_media"
+            origin = origin_for(row["platform"], has_media=has_media)
             verdict = classify(row["raw_text"], row["clean_text"], origin=origin)
             summary.scanned += 1
             summary.by_origin[origin] += 1
             if dry_run:
-                change = _change(row["content_quality"], verdict.quality)
+                change = verdict_change(row["content_quality"], verdict.quality)
             else:
                 async with pool.acquire() as conn:
                     applied = await apply_verdict(conn, row["id"], verdict, arq_pool=arq_pool)
@@ -134,7 +129,11 @@ async def _main(dry_run: bool, batch_size: int) -> int:
     from arq import create_pool
     from arq.connections import RedisSettings
 
-    pool = await create_db_pool(os.environ.get("POSTGRES_URL", DEFAULT_POSTGRES_URL))
+    postgres_url = os.environ.get("POSTGRES_URL")
+    if not postgres_url:
+        print("POSTGRES_URL is not set; refusing to guess a database.", file=sys.stderr)
+        return 2
+    pool = await create_db_pool(postgres_url)
     arq_pool = None
     if not dry_run:
         redis_url = os.environ.get("REDIS_URL", DEFAULT_REDIS_URL)

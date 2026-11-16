@@ -128,3 +128,24 @@ async def test_a_second_run_finds_nothing(db_pool, make_topic, make_source):
             OVERRIDE_RULESET,
         )
     assert stale == 0
+
+
+async def test_a_media_exemption_survives_a_failed_download(db_pool, make_topic, make_source):
+    """The writer saw media on the post; a missing asset row does not undo that."""
+    topic_id = await make_topic(name=f"Test Topic reclassify {uuid.uuid4().hex[:6]}")
+    item = await insert_content_item(
+        db_pool,
+        topic_id,
+        await make_source(platform="telegram"),
+        f"lol {uuid.uuid4().hex}",
+        quality_gate="exempt_media",
+    )
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE content_items SET quality_ruleset = '0:legacy' WHERE id = $1", item
+        )
+
+    await _script().reclassify(db_pool, AsyncMock(), dry_run=False, batch_size=100)
+
+    state = await _state(db_pool, {"post": item})
+    assert state["post"] == ("good", "exempt_media", current_ruleset())
