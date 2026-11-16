@@ -617,26 +617,6 @@ class TestMigration:
 
 
 # ===================================================================
-# 10b. Seed data provides the default organization
-# ===================================================================
-
-
-class TestSeedDefaultOrg:
-    """The default org used to be backfilled by migration 007.
-
-    Post-squash the schema is created fresh with nothing to backfill, so
-    the default org now comes from the demo seed instead. Assert there, or
-    a seed that stops creating it fails silently at demo time.
-    """
-
-    @pytest.mark.parametrize("seed", ["seed_demo.sql"])
-    def test_seed_creates_default_org(self, seed: str):
-        content = (REPO_ROOT / "scripts" / seed).read_text()
-        assert "INSERT INTO organizations" in content
-        assert "org-anshul" in content
-
-
-# ===================================================================
 # 11. Frontend AuthContext includes org_id
 # ===================================================================
 

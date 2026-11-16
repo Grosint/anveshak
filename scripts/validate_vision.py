@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 
 BASE = "http://localhost:8000"
 # Demonstration credentials come from the environment - issue #41.
-# scripts/seed_demo_org.py seeds these; nothing here carries a password.
+# An existing analyst account, from .env; nothing here carries a password.
 DEMO_USER = os.environ.get("ANVESHAK_DEMO_ANALYST_USERNAME", "demo@anveshak.local")
 DEMO_PASS = os.environ.get("ANVESHAK_DEMO_ANALYST_PASSWORD", "")
 
@@ -392,7 +392,7 @@ def main() -> int:
         if api_status != 200:
             print("BLOCKED: API not reachable. Fix: make up")
         else:
-            print("BLOCKED: Login failed — demo credentials not seeded. Fix: make seed-demo")
+            print("BLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
         return 1
 
     # ------------------------------------------------------------------

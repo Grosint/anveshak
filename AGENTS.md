@@ -397,12 +397,6 @@ Adding a new role such as `super-admin` means updating the CHECK constraint in t
 Use `DROP CONSTRAINT IF EXISTS` plus `ADD CONSTRAINT` for idempotency.
 See: `.agents/skills/learned/references/role-constraint-migration-order.md`
 
-### Seed scripts must match schema
-
-When a migration adds a NOT NULL `org_id`, update ALL seed SQL INSERTs with the column and add rows to join tables such as `org_sources`.
-Seeds run on fresh DBs, so there is nothing to backfill.
-See: `.agents/skills/learned/references/seed-sql-must-match-migration.md`
-
 ### Cross-org leak prevention
 
 Every cross-topic query (convergence, similarity) MUST filter `AND t1.org_id = t2.org_id`.
@@ -436,16 +430,6 @@ Mark bugs explicitly: `test('BUG R2: defaults to HIGH for unknown types')`.
 Watch for hollow tests: `expect(document.body).toBeTruthy()` always passes, replace it with specific assertions.
 TDD is for new features only; characterization is the safety net before refactoring.
 See: `.agents/skills/learned/references/characterization-testing-existing-code.md`
-
-### Demo seed script
-
-Multi-stage: DB seed (idempotent), then ARQ enqueue and poll, then clustering, then pre-seeded signals, then auth, then report generation, then PDF.
-Run ONE seed at a time on CPU, since concurrent report generations time out.
-Pre-seed signals for demo reliability.
-`ON CONFLICT DO NOTHING` allows reruns.
-Explicit step counters like `[3/8]` show which step hangs.
-Use `--replay` and `--live` flags with an `ANVESHAK_ALLOW_LIVE=1` env guard.
-See: `.agents/skills/learned/references/demo-seed-script-pattern.md`
 
 ### Makefile infrastructure-first
 

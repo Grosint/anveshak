@@ -26,7 +26,7 @@
 #
 # FRESH (rebuild from scratch):
 #   make fresh            clean-containers -> build -> up -> validate
-#   make fresh-all        clean-volumes -> build -> up -> pull-models -> seed-demo -> validate
+#   make fresh-all        clean-volumes -> build -> up -> pull-models -> validate
 #   Every up-* target starts PostgreSQL, migrates, then starts the application.
 #
 # CLEAN (graduated):
@@ -59,8 +59,8 @@
 #   make migrate          run Alembic migrations
 #   make migrate-status   show current migration revision
 #   make migrate-rollback rollback one migration
-#   make seed-demo        load Indian Navy demo scenario
-#   make demo-detect      run detection over the seeded corpus
+#   make create-superadmin  first account on an empty database
+#   make demo-detect      run detection over SEED_ORG_ID's content
 #
 # QUALITY:
 #   make lint             ruff check + eslint
@@ -222,9 +222,7 @@ _WORK  := $(_CYN)⟳$(_RST)
 
 .PHONY: all setup up up-dev up-obs up-prod up-vision up-bridge build build-nocache build-vision down restart \
         ps logs init pull-models download-models migrate migrate-status migrate-hnsw \
-        migrate-oneoff migrate-rollback schema-ready print-compose print-deploy-env gpu-check nginx-install nginx-check seed-demo seed-demo-accounts seed-demo-check create-superadmin seed-demo-iaf \
-        seed-demo-haryana \
-        seed-demo-kerala \
+        migrate-oneoff migrate-rollback schema-ready print-compose print-deploy-env gpu-check nginx-install nginx-check create-superadmin \
         fresh fresh-all \
         test test-unit test-contract test-integration test-e2e test-full test-scrape \
         test-ci test-all test-nightly \
@@ -310,9 +308,6 @@ setup:
 	$(call step,Step 7/8,Downloading vision models (YOLO + CLIP + deepfake))
 	@$(MAKE) --no-print-directory download-models
 	$(call success,Vision models ready)
-	@$(MAKE) --no-print-directory seed-demo-accounts
-	@$(COMPOSE) exec -T postgres psql -v ON_ERROR_STOP=1 -U anveshak -d anveshak < scripts/seed_demo.sql
-	$(call success,Demo scenario loaded)
 	$(call step,Step 8/8,Validating pipeline)
 	@$(UV) python scripts/validate_pipeline.py || { \
 		printf "\n"; \
@@ -326,8 +321,7 @@ setup:
 	@printf "  API:                $(_CYN)http://localhost:8000$(_RST)\n"
 	@printf "  Grafana:            $(_CYN)http://localhost:3001$(_RST)\n"
 	@printf "  Prometheus:         $(_CYN)http://localhost:9090$(_RST)\n\n"
-	@printf "  Login:    the ANVESHAK_DEMO_ANALYST_* credentials in your $(_BOLD).env$(_RST)\n"
-	@printf "  Next:     $(_BOLD)make demo-detect$(_RST)  to run detection over the seeded content\n"
+	@printf "  First account: $(_BOLD)make create-superadmin$(_RST), then create an organisation in the workbench\n"
 	@printf "            $(_BOLD)make validate$(_RST)     to re-run validation anytime\n\n"
 
 # ---------------------------------------------------------------------------
@@ -456,7 +450,7 @@ init: pull-models migrate
 	@printf "  Frontend:   $(_CYN)http://localhost:3000$(_RST)\n"
 	@printf "  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
 	@printf "  Grafana:    $(_CYN)http://localhost:3001$(_RST)\n\n"
-	@printf "  Next: $(_BOLD)make seed-demo$(_RST) to load the demo scenario\n\n"
+	@printf "  Next: $(_BOLD)make create-superadmin$(_RST) for the first account\n\n"
 
 # The model and the provider are read as compose resolves them, profile
 # included, rather than grepped from .env, which the profile overrides. When
@@ -576,68 +570,16 @@ migrate-hnsw:
 	$(call success,Nothing to do — HNSW is the default index)
 
 # ---------------------------------------------------------------------------
-# Demo seed
+# Accounts
 # ---------------------------------------------------------------------------
 
-# The organisation and its accounts come first: the SQL seed's topics and
-# sources reference the organisation by foreign key. Credentials are read from
-# .env, so a missing ANVESHAK_DEMO_* password stops here rather than seeding an
-# account nobody can log in as.
-seed-demo: seed-demo-accounts
-	$(call header,Loading Demo Scenario)
-	@$(COMPOSE) exec -T postgres psql -v ON_ERROR_STOP=1 -U anveshak -d anveshak < scripts/seed_demo.sql
-	$(call success,Demo scenario loaded)
-	@printf "\n  Content only. Clusters and Signals come from detection.\n"
-	@printf "  Next: $(_BOLD)make demo-detect$(_RST)  to run the pipeline over it\n"
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@$(LOAD_ENV); printf "  Username: $(_BOLD)%s$(_RST) (from .env)\n" "$$ANVESHAK_DEMO_ANALYST_USERNAME"
-	@printf "  Password: $(_BOLD)ANVESHAK_DEMO_ANALYST_PASSWORD$(_RST) in .env\n\n"
-
-# POSTGRES_URL is exported inside the subshell rather than set on the command
-# line, so the database password does not sit in the child process's argv.
-seed-demo-accounts:
-	$(call header,Seeding Demonstration Organisation and Accounts)
-	@test -f .env || { printf "  $(_FAIL) .env not found - run: cp .env.example .env\n"; exit 1; }
-	@$(LOAD_ENV); $(UV) python scripts/seed_demo_org.py
-	$(call success,Organisation and accounts seeded)
-
-# The first account on a VM, where demonstration accounts are refused. Runs in
+# The first account on an empty database, laptop or VM. Runs in
 # the api container, so the host needs no Python, and prompts on the terminal,
 # so the password is in no argv, env var or file. Refuses an existing username.
 # Organisations and their users are then created in the workbench.
 create-superadmin:
 	$(call header,Creating a Super-Admin)
 	@$(COMPOSE) exec api python -m anveshak.api.create_superadmin
-
-# Validates the demonstration credentials without touching the database, so a
-# fresh box fails in seconds rather than at step 7 of 8 after an image build.
-seed-demo-check:
-	@test -f .env || { printf "  $(_FAIL) .env not found - run: cp .env.example .env\n"; exit 1; }
-	@$(LOAD_ENV); $(UV) python scripts/seed_demo_org.py --check
-
-seed-demo-ec:
-	$(call header,Loading Engine C Demo — 4 Agency Scenarios)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_demo_engine_c.sql 2>&1 | tail -1
-	$(call success,Engine C demo loaded (MEA + Cyber + SEBI + NCB))
-	@printf "\n  Orgs: org_mea, org_cyber, org_sebi, org_ncb\n"
-	@printf "  Login: demo_{mea,cyber,sebi,ncb}@anveshak.local\n"
-	@printf "  Password: $(_BOLD)the legacy shared password in scripts/seed_demo_engine_c.sql$(_RST)\n\n"
-
-seed-demo-iaf:
-	$(call header,Loading IAF Bengaluru Demo — Air Force Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_airforce_bengaluru_demo.sql 2>&1 | tail -1
-	$(call success,IAF demo loaded (3 topics — Chinese Air Power + Disinfo + PAF))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_iaf@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)the legacy shared password in scripts/seed_airforce_bengaluru_demo.sql$(_RST)\n\n"
-
-seed-demo-tgcsb:
-	$(call header,Loading Telangana TGCSB Demo — Cyber Fraud Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_telangana_demo.sql 2>&1 | tail -1
-	$(call success,TGCSB demo loaded (topic tg-cyber-001 — investment fraud + mule accounts))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)the legacy shared password in scripts/seed_telangana_demo.sql$(_RST)\n\n"
 
 pdf-telangana:
 	$(call header,Generating Telangana TGCSB Leave-Behind PDF)
@@ -646,14 +588,6 @@ pdf-telangana:
 	@docker cp anveshak-report-worker-1:/tmp/telangana_leave_behind.pdf .
 	$(call success,PDF saved to ./telangana_leave_behind.pdf)
 
-seed-demo-haryana:
-	$(call header,Loading Haryana STF Demo — Narcotics Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_haryana_demo.sql 2>&1 | tail -1
-	$(call success,Haryana STF demo loaded (topic hr-stf-001 — drug trafficking + narcotics))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)the legacy shared password in scripts/seed_haryana_demo.sql$(_RST)\n\n"
-
 pdf-haryana:
 	$(call header,Generating Haryana STF Leave-Behind PDF)
 	@docker cp scripts/gen_haryana_leave_behind.py anveshak-report-worker-1:/tmp/
@@ -661,26 +595,12 @@ pdf-haryana:
 	@docker cp anveshak-report-worker-1:/tmp/haryana_leave_behind.pdf .
 	$(call success,PDF saved to ./haryana_leave_behind.pdf)
 
-seed-demo-iaf-media:
-	$(call header,Seeding IAF Deepfake Media + Vision Results)
-	@docker cp scripts/seed_iaf_deepfake_media.py anveshak-analyse-vision-worker-1:/tmp/
-	@docker exec anveshak-analyse-vision-worker-1 python /tmp/seed_iaf_deepfake_media.py
-	$(call success,3 deepfake media assets + vision results seeded)
-
 pdf-iaf:
 	$(call header,Generating IAF Air Intelligence Leave-Behind PDF)
 	@docker cp scripts/gen_iaf_leave_behind.py anveshak-report-worker-1:/tmp/
 	@docker exec anveshak-report-worker-1 python /tmp/gen_iaf_leave_behind.py
 	@docker cp anveshak-report-worker-1:/tmp/iaf_leave_behind.pdf .
 	$(call success,PDF saved to ./iaf_leave_behind.pdf)
-
-seed-demo-kerala:
-	$(call header,Loading Kerala Cyber Dome Demo — Online Child Protection Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_kerala_demo.sql 2>&1 | tail -1
-	$(call success,Kerala demo loaded (topic kl-cyd-001 — child protection + predator networks))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)the legacy shared password in scripts/seed_kerala_demo.sql$(_RST)\n\n"
 
 pdf-kerala:
 	$(call header,Generating Kerala Cyber Dome Leave-Behind PDF)
@@ -709,12 +629,6 @@ fresh-all:
 	@$(MAKE) --no-print-directory up
 	@$(MAKE) --no-print-directory pull-models
 	@$(MAKE) --no-print-directory download-models
-	@$(MAKE) --no-print-directory seed-demo
-	@$(MAKE) --no-print-directory demo-detect || { \
-		printf "\n"; \
-		printf "  $(_WARN) $(_YEL)Detection did not complete - Clusters and Signals may be missing$(_RST)\n"; \
-		printf "  $(_INFO) Re-run $(_BOLD)make demo-detect$(_RST) once the analyst worker is consuming jobs.\n"; \
-	}
 	@$(MAKE) --no-print-directory validate
 	$(call success,Full fresh start complete)
 
@@ -860,11 +774,11 @@ health:
 # percent-encodes it and a Makefile cannot.
 demo-detect: venv-check
 	$(call check_env,infra/compose.yml)
-	$(call header,Running Detection Over the Seeded Corpus (~2-8min))
+	$(call header,Running Detection Over SEED_ORG_ID's Content (~2-8min))
 	@$(LOAD_ENV); \
 		POSTGRES_URL="" \
 		REDIS_URL="$${DEMO_DETECT_REDIS_URL:-redis://localhost:6379/0}" \
-		$(UV) python scripts/run_demo_detection.py --org-id org-anshul
+		$(UV) python scripts/run_demo_detection.py --org-id "$${SEED_ORG_ID:?set SEED_ORG_ID in .env}"
 
 demo-check:
 	$(call header,Demo Readiness Check)

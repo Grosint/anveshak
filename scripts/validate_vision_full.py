@@ -41,7 +41,7 @@ from pathlib import Path
 
 BASE = "http://localhost:8000"
 # Demonstration credentials come from the environment - issue #41.
-# scripts/seed_demo_org.py seeds these; nothing here carries a password.
+# An existing analyst account, from .env; nothing here carries a password.
 DEMO_USER = os.environ.get("ANVESHAK_DEMO_ANALYST_USERNAME", "demo@anveshak.local")
 DEMO_PASS = os.environ.get("ANVESHAK_DEMO_ANALYST_PASSWORD", "")
 
@@ -559,7 +559,7 @@ def main() -> int:
     login_check, token = login()
     _p(login_check)
     if not token:
-        print("\nBLOCKED: Login failed. Fix: make up && make seed-demo")
+        print("\nBLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
         return 1
 
     # -- Stage 2: Generate test fixtures --

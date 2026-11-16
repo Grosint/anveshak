@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 import asyncpg
@@ -35,9 +33,6 @@ from tests.conftest import LABELS_JSON, POSTGRES_URL, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-CAPABILITY_SEED = (
-    Path(__file__).resolve().parents[2] / "scripts" / "seed_youth_grievance_capabilities.sql"
-)
 CASE_NUMBER = re.compile(r"^TRK-\d{4}-(\d{4,})$")
 
 
@@ -303,53 +298,3 @@ class TestACaseNeverNamesAnotherOrganisationsUser:
         for response in responses:
             assert response.status_code == 200, response.text
             assert outsider["username"] not in response.text, response.request.url
-
-
-def _seed_sequence_statement() -> str:
-    """The statement the capability seed runs to move the sequence past its cases."""
-    text = CAPABILITY_SEED.read_text()
-    match = re.search(r"SELECT setval\('tracker_case_seq'.*?;", text, re.DOTALL)
-    assert match, "the capability seed must advance tracker_case_seq past its case numbers"
-    return match.group(0)
-
-
-class TestSeededCaseNumbers:
-    async def test_a_generated_number_follows_the_seeded_ones(
-        self, client, db_pool, make_topic, users
-    ):
-        topic_id = await make_topic(name="Case number topic")
-        year = datetime.now(UTC).year
-        async with db_pool.acquire() as conn:
-            seq_now = await conn.fetchval(
-                "SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END "
-                "FROM tracker_case_seq"
-            )
-            # A seeded number well above anything the sequence has handed out yet.
-            seeded = seq_now + 40
-            await conn.execute(
-                """
-                INSERT INTO trackers (id, case_number, org_id, topic_id, title,
-                                      created_by, labels)
-                VALUES ($1, $2, $3, $4, 'Seeded case', $5, $6::jsonb)
-                """,
-                str(uuid.uuid4()),
-                f"TRK-{year}-{seeded:04d}",
-                TEST_ORG_ID,
-                topic_id,
-                users["admin"]["id"],
-                LABELS_JSON,
-            )
-            await conn.execute(_seed_sequence_statement())
-
-        case = await _open_case(client, topic_id, users["admin"])
-
-        match = CASE_NUMBER.match(case["case_number"])
-        assert match, case["case_number"]
-        assert int(match.group(1)) == seeded + 1
-
-    async def test_the_seed_never_moves_the_sequence_backwards(self, db_pool):
-        async with db_pool.acquire() as conn:
-            before = await conn.fetchval("SELECT nextval('tracker_case_seq')")
-            await conn.execute(_seed_sequence_statement())
-            after = await conn.fetchval("SELECT nextval('tracker_case_seq')")
-        assert after > before

@@ -1,9 +1,8 @@
 """Create the first super-admin on a deployment that has no account yet.
 
-A preprod or production VM must not carry the demonstration accounts
-(scripts/seed_demo_org.py refuses them outside development, test, local and
-replay), and every other account is created through the API by an account
-that already exists. This is the one way in on such a VM.
+Every account but the first is created through the API by an account that
+already exists, and nothing seeds one. This is the one way in on an empty
+database, laptop or VM.
 
 It runs inside the api container, which already has the database URL, the
 driver and the password hasher the login route verifies against, so the VM
@@ -51,7 +50,7 @@ log = structlog.get_logger(__name__)
 ROLE = "super-admin"
 
 # bcrypt hashes the first 72 bytes only, and bcrypt>=4 raises rather than
-# truncating. The same bounds scripts/seed_demo_org.py applies.
+# truncating.
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_BYTES = 72
 

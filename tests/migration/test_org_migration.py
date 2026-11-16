@@ -5,11 +5,8 @@ and RLS policies exist after migration. This schema originally arrived as
 007_organizations and 008_rls_policies, both since squashed into
 001_initial_schema, so nothing here names a migration file.
 
-Schema only. The default org is seed data, not migration data: migration 007
-backfilled it, the squashed schema creates the tables empty, and
-scripts/seed_demo.sql owns it now. The test DB is never seeded, so asserting
-it here could only ever skip. That assertion lives in
-tests/unit/test_org_multitenancy.py::TestSeedDefaultOrg, against the seed SQL.
+Schema only. The squashed schema creates the tables empty: organisations are
+created in the workbench by a super-admin, so there is no default org to assert.
 
 Requires: Docker Compose (PostgreSQL), migrations applied.
 """

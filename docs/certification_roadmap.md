@@ -144,7 +144,7 @@ STQC (Standardisation Testing and Quality Certification) is under MeitY (Ministr
 ### Preparation Checklist
 
 - [ ] User manual / product documentation (can generate from existing docs/architecture.md + docs/analyst_walkthrough.md)
-- [ ] Test environment setup instructions (already have: make up && make init && make seed-demo)
+- [ ] Test environment setup instructions (already have: make up && make init && make create-superadmin)
 - [ ] Claimed feature list mapped to PS-18 modules
 - [ ] Existing test reports (267 unit + 20 e2e test results)
 - [ ] Security scan reports (bandit output)

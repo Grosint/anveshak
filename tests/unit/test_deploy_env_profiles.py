@@ -218,7 +218,7 @@ class TestMakefileLayersTheProfile:
         assert "DEPLOY_ENV is not set" in _make("up-prod", "DEPLOY_ENV=")
 
     def test_host_scripts_see_the_profile(self):
-        recipe = _make("-n", "seed-demo-check", "DEPLOY_ENV=preprod", "ANVESHAK_GPU=false")
+        recipe = _make("-n", "demo-check", "DEPLOY_ENV=preprod", "ANVESHAK_GPU=false")
         assert ". ./.env; . ./infra/env/preprod.env;" in recipe
 
 

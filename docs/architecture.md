@@ -1855,11 +1855,10 @@ Data-dependent checks use WARN (not FAIL) on fresh deployments where no data has
 
 ```bash
 cp .env.example .env          # Configure secrets and model settings
-                               # including every ANVESHAK_DEMO_* password
 make up-dev                    # Start the application stack (no observability)
 make migrate                   # Run Alembic migrations
-make seed-demo                 # Seed the demonstration org, accounts and content (optional)
-make demo-detect               # Run detection over it - produces Clusters and Signals
+make create-superadmin         # First account; create organisations and users in the workbench
+make demo-detect               # Run detection over SEED_ORG_ID's collected content
 make ps                        # Check container health
 ```
 

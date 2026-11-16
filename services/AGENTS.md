@@ -48,7 +48,6 @@ After a migration adding a NOT NULL column, update ALL of:
 3. **Container test scripts**: `scripts/test_analyst_models.py` and similar
 4. **Unit test mock rows**: grep `{"id": "topic-1"}` across `tests/unit/`
 5. **Service code audit rows**: every INSERT path includes the new column
-6. **Seed SQL**: `scripts/seed_demo*.sql`
 
 Checklist shortcut: `grep -r 'INSERT INTO <table>' tests/ scripts/ | grep -v <new_column>`
 

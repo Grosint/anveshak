@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 BASE = "http://localhost:8000"
 # Demonstration credentials come from the environment - issue #41.
-# scripts/seed_demo_org.py seeds these; nothing here carries a password.
+# An existing analyst account, from .env; nothing here carries a password.
 DEMO_USER = os.environ.get("ANVESHAK_DEMO_ANALYST_USERNAME", "demo@anveshak.local")
 DEMO_PASS = os.environ.get("ANVESHAK_DEMO_ANALYST_PASSWORD", "")
 
@@ -133,7 +133,7 @@ def login() -> tuple[Check, str | None]:
 
     passed = bool(token)
     return Check(
-        "Login", passed, "OK" if passed else "no access_token — check seed_demo.sql is loaded"
+        "Login", passed, "OK" if passed else "no access_token - check ANVESHAK_DEMO_ANALYST_* names an existing analyst"
     ), token
 
 
@@ -442,7 +442,7 @@ def main() -> int:
             print("  Fix: make up")
         else:
             print("BLOCKED: Login failed — demo credentials may not be seeded.")
-            print("  Fix: make seed-demo")
+            print("  Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
         return 1
 
     # Fetch all metrics in one call

@@ -37,15 +37,8 @@ PATTERNS = (
     (DEMO_PASSWORD, "a demonstration password in clear text"),
 )
 
-# Agency demonstration seeds that still hard-code the shared demonstration
-# password and its hash. Issue #41 scoped the fix to the demonstration seed and
-# the scripts that log into it; each of these needs an account seeder of its
-# own before it can be removed from this list.
+# Files allowed to carry a pattern, each with a reason. The list may only shrink.
 KNOWN_SECRET_LITERALS = {
-    "scripts/seed_demo_engine_c.sql": "#41 covered seed_demo.sql only; Engine C 4-agency scenarios",
-    "scripts/seed_airforce_bengaluru_demo.sql": "#41 covered seed_demo.sql only; IAF scenario",
-    "scripts/seed_bidadi_demo.sql": "#41 covered seed_demo.sql only; Bidadi scenario",
-    "scripts/seed_ncb_demo.sql": "#41 covered seed_demo.sql only; NCB scenario",
     SELF: "the guard names the patterns it denies",
 }
 
@@ -80,11 +73,6 @@ class TestNoCommittedCredentials:
                     offenders.append(f"{relative.as_posix()} carries {what}")
         assert not offenders, "credential literals in tracked files: " + "; ".join(offenders)
 
-    def test_the_demonstration_seed_is_guarded(self) -> None:
-        # Guarding by glob is only meaningful if the file this issue fixed is
-        # in the scanned set rather than quietly exempted.
-        assert Path("scripts/seed_demo.sql") in _tracked_text_files()
-
     def test_exemptions_name_real_files_and_carry_a_reason(self) -> None:
         for name, reason in KNOWN_SECRET_LITERALS.items():
             assert (REPO_ROOT / name).exists(), f"exemption names a missing file: {name}"
@@ -107,21 +95,19 @@ class TestNoCommittedCredentials:
         assert BCRYPT_HASH.search(sample)
 
 
-class TestDemonstrationCredentialsAreDeclared:
-    def test_env_example_declares_every_demo_variable(self) -> None:
-        from scripts.seed_demo_org import ACCOUNT_SLOTS
+class TestScriptCredentialsAreDeclared:
+    """The analyst the host scripts log in as is declared, with a placeholder only."""
 
+    VARS = ("ANVESHAK_DEMO_ANALYST_USERNAME", "ANVESHAK_DEMO_ANALYST_PASSWORD")
+
+    def test_env_example_declares_the_script_login(self) -> None:
         example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-        for _role, username_var, _default, password_var in ACCOUNT_SLOTS:
-            assert f"{username_var}=" in example, f"{username_var} missing from .env.example"
-            assert f"{password_var}=" in example, f"{password_var} missing from .env.example"
+        for var in self.VARS:
+            assert f"{var}=" in example, f"{var} missing from .env.example"
 
-    def test_env_example_carries_placeholders_only(self) -> None:
-        from scripts.seed_demo_org import ACCOUNT_SLOTS
-
+    def test_env_example_carries_a_placeholder_password_only(self) -> None:
         example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-        for _role, _username_var, _default, password_var in ACCOUNT_SLOTS:
-            line = next(ln for ln in example.splitlines() if ln.startswith(f"{password_var}="))
-            assert line.split("=", 1)[1].startswith("change-me"), (
-                f"{password_var} in .env.example must be a placeholder"
-            )
+        line = next(
+            ln for ln in example.splitlines() if ln.startswith("ANVESHAK_DEMO_ANALYST_PASSWORD=")
+        )
+        assert line.split("=", 1)[1].startswith("change-me")
