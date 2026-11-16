@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
+  qualityGateLabel,
   inferSeverity,
   confidenceVariant,
   credibilityLabel,
@@ -522,5 +523,24 @@ describe('isIsolatedReading (issue #79)', () => {
 
   it('is false for a bucket with no reading', () => {
     expect(isIsolatedReading(withHostility([null, null]), 0)).toBe(false)
+  })
+})
+
+describe('qualityGateLabel', () => {
+  it('names every gate the classifier and the scripts write', () => {
+    expect(qualityGateLabel('too_short')).toBe('too short')
+    expect(qualityGateLabel('paywall')).toBe('paywall')
+    expect(qualityGateLabel('nav_icon')).toBe('menu icons')
+    expect(qualityGateLabel('unique_ratio')).toBe('repeated words')
+    expect(qualityGateLabel('punctuation')).toBe('link list')
+    expect(qualityGateLabel('ratio')).toBe('mostly page layout')
+    expect(qualityGateLabel('unfetchable')).toBe('page gone')
+    expect(qualityGateLabel('duplicate')).toBe('duplicate')
+    expect(qualityGateLabel('legacy')).toBe('older rules')
+  })
+
+  it('shows an unknown gate as written rather than hiding it', () => {
+    expect(qualityGateLabel('page_clutter')).toBe('page clutter')
+    expect(qualityGateLabel(null)).toBe('unknown reason')
   })
 })

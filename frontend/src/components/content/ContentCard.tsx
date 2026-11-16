@@ -6,7 +6,7 @@ import { PlatformBadge } from './PlatformBadge'
 import { Badge } from '../ui/Badge'
 import { format, formatDistanceToNow } from 'date-fns'
 import { visionApi } from '../../api/vision'
-import { contentDisplayText, feedTimestamp } from '../../lib/domain'
+import { contentDisplayText, feedTimestamp, qualityGateLabel } from '../../lib/domain'
 import { externalHref } from '../../lib/url'
 
 interface ContentCardProps {
@@ -51,6 +51,11 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
     >
       {/* Top row: badges */}
       <div className="flex items-center gap-2 flex-wrap mb-2">
+        {item.content_quality === 'low_quality' && (
+          <Badge variant="warning" className="text-[10px]">
+            Hidden: {qualityGateLabel(item.quality_gate)}
+          </Badge>
+        )}
         {item.platform && <PlatformBadge platform={item.platform} />}
         <CredibilityBadge score={item.credibility_score_at_capture} />
         {item.sentiment && <SentimentBadge compound={item.sentiment.compound} />}

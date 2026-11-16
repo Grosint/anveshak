@@ -82,3 +82,21 @@ describe('ContentCard text (issue #77)', () => {
     expect(screen.getByText('No text extracted')).toBeInTheDocument()
   })
 })
+
+describe('ContentCard hidden item', () => {
+  it('says an item is hidden and which rule hid it', () => {
+    const item = makeContentItem({ content_quality: 'low_quality', quality_gate: 'unique_ratio' })
+
+    render(<ContentCard item={item} onClick={vi.fn()} />)
+
+    expect(screen.getByText('Hidden: repeated words')).toBeInTheDocument()
+  })
+
+  it('shows no hidden badge on a usable item', () => {
+    const item = makeContentItem({ content_quality: 'good', quality_gate: 'passed' })
+
+    render(<ContentCard item={item} onClick={vi.fn()} />)
+
+    expect(screen.queryByText(/^Hidden:/)).not.toBeInTheDocument()
+  })
+})

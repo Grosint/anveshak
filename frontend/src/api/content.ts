@@ -31,6 +31,10 @@ export interface ContentItem {
   template_confidence?: number | null
   // Vision analysis indicator (from content list SQL)
   has_vision?: boolean
+  // The verdict decided at insert, and the rule that decided it (ADR 0011).
+  // A low_quality item reaches the feed only when include_low_quality is set.
+  content_quality?: 'good' | 'low_quality'
+  quality_gate?: string | null
   // Detail-only fields (GET /api/v1/content/{id})
   source_name?: string
   platform?: string
@@ -61,6 +65,8 @@ export interface ContentFilters {
   has_embedding?: boolean
   sentiment?: 'positive' | 'negative' | 'neutral'
   sort_by?: 'captured_at' | 'relevance'
+  // Show items hidden by the quality verdict, each with the gate that hid it.
+  include_low_quality?: boolean
 }
 
 export const contentApi = {
@@ -76,6 +82,7 @@ export const contentApi = {
           ...(filters.sort_by ? { sort_by: filters.sort_by } : {}),
           ...(filters.date_from ? { date_from: filters.date_from } : {}),
           ...(filters.date_to ? { date_to: filters.date_to } : {}),
+          ...(filters.include_low_quality ? { include_low_quality: true } : {}),
         },
       })
       .then((r) => r.data),

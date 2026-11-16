@@ -62,3 +62,14 @@ describe('contentApi.list', () => {
     expect(lastParams()).toEqual({ offset: 0, limit: 50 })
   })
 })
+
+describe('contentApi.list hidden items', () => {
+  it('asks the server for hidden items only when the analyst does', async () => {
+    await contentApi.list('topic-1', 0, 50, { include_low_quality: true })
+    expect(lastParams()).toMatchObject({ include_low_quality: true })
+
+    mockGet.mockClear()
+    await contentApi.list('topic-1', 0, 50, { include_low_quality: false })
+    expect(lastParams()).not.toHaveProperty('include_low_quality')
+  })
+})

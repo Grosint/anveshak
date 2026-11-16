@@ -475,6 +475,30 @@ export function contentDisplayText(
   return { headline: NO_TEXT_EXTRACTED, excerpt: null, hasText: false }
 }
 
+/**
+ * Why a hidden item is hidden, in the words an analyst would use.
+ *
+ * Gates come from anveshak.quality.classify and from the scripts that set an
+ * override verdict. A gate added there and not here is shown as written, so a
+ * new rule is visible before it has a label rather than hidden behind one.
+ */
+const QUALITY_GATE_LABELS: Record<string, string> = {
+  too_short: 'too short',
+  paywall: 'paywall',
+  nav_icon: 'menu icons',
+  unique_ratio: 'repeated words',
+  punctuation: 'link list',
+  ratio: 'mostly page layout',
+  unfetchable: 'page gone',
+  duplicate: 'duplicate',
+  legacy: 'older rules',
+}
+
+export function qualityGateLabel(gate: string | null | undefined): string {
+  if (!gate) return 'unknown reason'
+  return QUALITY_GATE_LABELS[gate] ?? gate.replace(/_/g, ' ')
+}
+
 export function applyClientFilters(items: ContentItem[], filters: ContentFilters): ContentItem[] {
   return items.filter((item) => {
     if (filters.language && item.language !== filters.language) return false

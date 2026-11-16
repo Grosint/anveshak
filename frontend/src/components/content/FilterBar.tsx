@@ -98,8 +98,20 @@ export function FilterBar({ filters, onChange, clusterView, onToggleCluster }: F
         <option value="relevance">Most Relevant</option>
       </select>
 
+      {/* Items the quality verdict hid, each badged with the gate that hid it */}
+      <label className="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={filters.include_low_quality ?? false}
+          onChange={(e) => onChange({ ...filters, include_low_quality: e.target.checked || undefined })}
+          className="accent-anveshak-accent"
+          aria-label="Show hidden items"
+        />
+        Show hidden
+      </label>
+
       {/* Clear */}
-      {(filters.language || filters.sentiment || filters.credibility_min || filters.date_from || filters.date_to || filters.sort_by) && (
+      {(filters.language || filters.sentiment || filters.credibility_min || filters.date_from || filters.date_to || filters.sort_by || filters.include_low_quality) && (
         <button
           onClick={() => onChange({})}
           className="text-xs text-signal-high hover:underline"

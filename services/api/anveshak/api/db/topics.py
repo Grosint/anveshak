@@ -434,6 +434,8 @@ async def get_topic_content(
                    ci.clean_hash,
                    ci.labels,
                    ci.topic_relevance_score,
+                   ci.content_quality,
+                   ci.quality_gate,
                    s.name AS source_name,
                    s.platform,
                    FALSE AS backfilled
@@ -461,6 +463,8 @@ async def get_topic_content(
                    ci.clean_hash,
                    ci.labels,
                    ci.topic_relevance_score,
+                   ci.content_quality,
+                   ci.quality_gate,
                    s.name AS source_name,
                    s.platform,
                    TRUE AS backfilled
@@ -480,6 +484,7 @@ async def get_topic_content(
                    id, url, title, clean_text, translated_text,
                    language, credibility_score_at_capture, captured_at,
                    published_at, clean_hash, labels, topic_relevance_score,
+                   content_quality, quality_gate,
                    source_name, platform, backfilled
             FROM all_items
             ORDER BY COALESCE(clean_hash, id), captured_at DESC
@@ -498,6 +503,9 @@ async def get_topic_content(
                language, credibility_score_at_capture, captured_at, published_at,
                source_name, platform, backfilled, duplicate_count, labels,
                topic_relevance_score,
+               -- With include_low_quality an analyst sees hidden items, and
+               -- the gate says why each one is hidden (ADR 0011).
+               content_quality, quality_gate,
                EXISTS (
                    SELECT 1 FROM media_assets ma
                    JOIN vision_results vr ON vr.media_asset_id = ma.id
