@@ -325,6 +325,37 @@ class TestFallbackLabel:
             label = fallback_label(top_entities=entities)
             assert " — " not in label, f"Entity-soup detected: {label}"
 
+    def test_entities_come_before_the_topic_name(self):
+        """Every cluster in a topic shares the topic name, so it must not lead."""
+        from anveshak.analyst.labeller import fallback_label
+
+        label = fallback_label(
+            top_entities=["Kaur", "Punjab"],
+            topic_name="India Pakistan Border Tension",
+        )
+        assert label.startswith("Kaur, Punjab")
+        assert label.index("Kaur") < label.index("India Pakistan Border Tension")
+
+    def test_a_scam_template_comes_before_entities_and_topic(self):
+        from anveshak.analyst.labeller import fallback_label
+
+        label = fallback_label(
+            top_entities=["TGCSB", "Hyderabad"],
+            topic_name="Telangana Cyber Fraud Intelligence",
+            scam_templates=["mule_recruitment"],
+        )
+        assert label.startswith("Mule Recruitment")
+        assert label.index("Mule Recruitment") < label.index("TGCSB") < label.index("Telangana")
+
+    def test_two_clusters_in_one_topic_get_different_labels(self):
+        from anveshak.analyst.labeller import fallback_label
+
+        topic = "India Pakistan Border Tension"
+        first = fallback_label(top_entities=["Kaur", "Punjab"], topic_name=topic)
+        second = fallback_label(top_entities=["Poonch", "LoC"], topic_name=topic)
+        assert first != second
+        assert first[:20] != second[:20]
+
 
 # ---------------------------------------------------------------------------
 # Tests: generate_label_for_cluster when the answer is cut off

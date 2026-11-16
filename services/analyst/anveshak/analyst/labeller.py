@@ -358,20 +358,26 @@ def fallback_label(
     topic_name: str = "",
     scam_templates: list[str] | None = None,
 ) -> str:
-    """Fallback label when Ollama fails — template-driven, never NULL (criteria 2.8).
+    """Fallback label when the LLM fails. Template-driven, never NULL (criteria 2.8).
 
-    Priority: scam template > topic + entities > entities only > unclassified.
+    The cluster's own content leads and the topic name comes last: every
+    cluster in a topic shares the topic name, so a label that opens with it
+    makes a list of clusters unreadable. Order: scam template, then
+    entities, then the topic name.
     """
-    if scam_templates:
-        template = scam_templates[0].replace("_", " ").title()
-        if topic_name:
-            return f"{template}: {topic_name}"
-        return template
-    if top_entities and topic_name:
-        return f"{topic_name}: {', '.join(top_entities[:2])}"
-    if top_entities:
+    template = scam_templates[0].replace("_", " ").title() if scam_templates else ""
+    if template and top_entities:
+        lead = f"{template}: {', '.join(top_entities[:2])}"
+    elif template:
+        lead = template
+    elif top_entities and topic_name:
+        lead = ", ".join(top_entities[:2])
+    elif top_entities:
+        # No topic to anchor the entities, so say what they are doing.
         return f"Activity: {', '.join(top_entities[:3])}"
-    return "Unclassified cluster"
+    else:
+        return "Unclassified cluster"
+    return f"{lead} - {topic_name}" if topic_name else lead
 
 
 # ---------------------------------------------------------------------------
