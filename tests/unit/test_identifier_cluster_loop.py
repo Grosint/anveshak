@@ -138,6 +138,8 @@ class TestIdentifierClusterLoopCallsBuildClusters:
                 [{"id": "topic-1"}],
                 # Second call: unclustered identifiers for topic-1
                 fake_entity_rows,
+                # Third call: clusters that already hold these identifiers
+                [],
             ]
         )
         conn.fetchrow = AsyncMock(return_value={"id": "cluster-1"})

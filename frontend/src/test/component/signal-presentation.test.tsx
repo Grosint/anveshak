@@ -70,6 +70,19 @@ describe('Titles state what was measured', () => {
     expect(title).not.toMatch(/will|predict|expect|likely|imminent|risk of/i)
   })
 
+  it('identifier convergence reports the source count the evidence carries', () => {
+    const signal = makeSignal({
+      signal_type: 'identifier_convergence',
+      evidence: { identifier_value: 'gupta_rekha', source_count: 2 },
+    })
+    expect(signalTitle(signal)).toBe('Identifier seen in 2 sources')
+  })
+
+  it('identifier convergence invents no count the evidence lacks', () => {
+    const signal = makeSignal({ signal_type: 'identifier_convergence', evidence: {} })
+    expect(signalTitle(signal)).not.toMatch(/\d/)
+  })
+
   it('no title asserts a conclusion about content', () => {
     const types = [
       'multi_source_convergence',

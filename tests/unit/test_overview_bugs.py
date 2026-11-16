@@ -187,6 +187,7 @@ class TestIdentifierClusterCycleCallSite:
             side_effect=[
                 [{"id": "topic-1"}],  # active topics
                 fake_entity_rows,  # unclustered identifiers
+                [],  # existing clusters for these identifiers
             ]
         )
         conn.fetchrow = AsyncMock(return_value={"id": "cluster-1"})

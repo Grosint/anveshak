@@ -210,8 +210,12 @@ export function signalTitle(signal: SignalLike): string {
       return `Public call to assemble found${count}`
     }
 
-    case 'identifier_convergence':
-      return `Identifier seen in ${num('topic_count') ?? 2} topics`
+    case 'identifier_convergence': {
+      const sources = num('source_count')
+      return sources === null
+        ? 'Identifier seen across independent sources'
+        : `Identifier seen in ${sources} sources`
+    }
 
     case 'scam_template_match':
       return `Content matched a known template in ${num('match_count') ?? 1} items`

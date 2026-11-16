@@ -539,14 +539,16 @@ SQL_REPORT_ENTITIES = """
     LIMIT 30
 """
 
+# analyst/jobs.py writes the score as labels.sentiment.compound, a nested
+# object, not a flat sentiment_compound key.
 SQL_REPORT_SENTIMENT_TREND = """
     SELECT DATE(ci.captured_at) AS date,
-           AVG((ci.labels->>'sentiment_compound')::float) AS avg_sentiment,
+           AVG((ci.labels->'sentiment'->>'compound')::float) AS avg_sentiment,
            COUNT(*) AS item_count
     FROM content_items ci
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.labels->>'sentiment_compound' IS NOT NULL
+      AND ci.labels->'sentiment'->>'compound' IS NOT NULL
       AND ci.captured_at >= $2::timestamptz - INTERVAL '30 days'
     GROUP BY DATE(ci.captured_at)
     ORDER BY DATE(ci.captured_at)

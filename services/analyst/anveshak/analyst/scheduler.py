@@ -581,20 +581,43 @@ SQL_UNCLUSTERED_IDENTIFIERS = """
     LIMIT 1000
 """
 
+SQL_EXISTING_IDENTIFIER_CLUSTERS = """
+    SELECT id, identifier_type, identifier_value
+    FROM identifier_clusters
+    WHERE topic_id = $1
+      AND (identifier_type, identifier_value) IN (
+          SELECT * FROM unnest($2::text[], $3::text[])
+      )
+"""
+
+# Counts are not written here. A cycle sees only the identifiers not yet in a
+# cluster, so the batch's counts are not the cluster's; SQL_RECOUNT sets them.
 SQL_UPSERT_IDENTIFIER_CLUSTER = """
     INSERT INTO identifier_clusters (
         id, topic_id, identifier_type, identifier_value,
         source_count, content_item_count,
         first_seen_at, last_seen_at, labels
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+    VALUES ($1, $2, $3, $4, 0, 0, $5, $6,
             '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
     ON CONFLICT (topic_id, identifier_type, identifier_value)
-    DO UPDATE SET
-        source_count = EXCLUDED.source_count,
-        content_item_count = EXCLUDED.content_item_count,
-        last_seen_at = EXCLUDED.last_seen_at
+    DO UPDATE SET last_seen_at = GREATEST(identifier_clusters.last_seen_at, EXCLUDED.last_seen_at)
     RETURNING id
+"""
+
+SQL_RECOUNT_IDENTIFIER_CLUSTER = """
+    UPDATE identifier_clusters ic
+    SET source_count       = counts.source_count,
+        content_item_count = counts.content_item_count,
+        first_seen_at      = LEAST(ic.first_seen_at, $2),
+        last_seen_at       = GREATEST(ic.last_seen_at, $3)
+    FROM (
+        SELECT COUNT(DISTINCT source_id)       AS source_count,
+               COUNT(DISTINCT content_item_id) AS content_item_count
+        FROM identifier_cluster_items
+        WHERE identifier_cluster_id = $1
+    ) counts
+    WHERE ic.id = $1
 """
 
 SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """
@@ -641,40 +664,64 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
                 for r in rows
             ]
 
-            clusters = build_clusters(identifiers)
+            groups: dict[tuple[str, str], list[ContentIdentifier]] = defaultdict(list)
+            for ident in identifiers:
+                groups[(ident.identifier_type, ident.normalized_value)].append(ident)
+            keys = list(groups)
 
-            if not clusters:
+            async with pool.acquire() as conn:
+                existing_rows = await conn.fetch(
+                    SQL_EXISTING_IDENTIFIER_CLUSTERS,
+                    topic_id,
+                    [k[0] for k in keys],
+                    [k[1] for k in keys],
+                )
+            existing = {
+                (r["identifier_type"], r["identifier_value"]): r["id"] for r in existing_rows
+            }
+
+            # An identifier already clustered takes its new items whatever their
+            # number. Only a new one has to meet build_clusters' thresholds on
+            # this batch alone.
+            fresh = build_clusters(
+                [i for i in identifiers if (i.identifier_type, i.normalized_value) not in existing]
+            )
+            targets = [key for key in keys if key in existing] + [
+                (c.identifier_type, c.identifier_value) for c in fresh
+            ]
+
+            if not targets:
                 continue
 
             async with pool.acquire() as conn:
                 async with conn.transaction():
-                    for cluster in clusters:
-                        row = await conn.fetchrow(
-                            SQL_UPSERT_IDENTIFIER_CLUSTER,
-                            str(uuid.uuid4()),
-                            topic_id,
-                            cluster.identifier_type,
-                            cluster.identifier_value,
-                            cluster.source_count,
-                            cluster.content_item_count,
-                            cluster.first_seen_at,
-                            cluster.last_seen_at,
-                        )
-                        cluster_id = row["id"]
-
-                        for ci_id in cluster.content_item_ids:
-                            # Find the source_id for this content item
-                            source_id = next(
-                                (i.source_id for i in identifiers if i.content_item_id == ci_id),
-                                None,
+                    for key in targets:
+                        items = groups[key]
+                        first_seen = min(i.seen_at for i in items)
+                        last_seen = max(i.seen_at for i in items)
+                        cluster_id = existing.get(key)
+                        if cluster_id is None:
+                            row = await conn.fetchrow(
+                                SQL_UPSERT_IDENTIFIER_CLUSTER,
+                                str(uuid.uuid4()),
+                                topic_id,
+                                key[0],
+                                key[1],
+                                first_seen,
+                                last_seen,
                             )
-                            if source_id:
-                                await conn.execute(
-                                    SQL_INSERT_IDENTIFIER_CLUSTER_ITEM,
-                                    cluster_id,
-                                    ci_id,
-                                    source_id,
-                                )
+                            cluster_id = row["id"]
+
+                        for item in items:
+                            await conn.execute(
+                                SQL_INSERT_IDENTIFIER_CLUSTER_ITEM,
+                                cluster_id,
+                                item.content_item_id,
+                                item.source_id,
+                            )
+                        await conn.execute(
+                            SQL_RECOUNT_IDENTIFIER_CLUSTER, cluster_id, first_seen, last_seen
+                        )
 
                         total += 1
                         analyst_identifier_clusters_total.inc()
@@ -682,7 +729,7 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
             log.info(
                 "scheduler.identifier_cluster.topic_done",
                 topic_id=topic_id,
-                clusters=len(clusters),
+                clusters=len(targets),
             )
 
         except Exception as exc:
