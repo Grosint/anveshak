@@ -380,7 +380,17 @@ class TestActionsReachThePdf:
         settings_mock.topic_relevance_threshold = 0.35
         settings_mock.ollama_retry_max = 2
         settings_mock.pdf_output_dir = "/tmp"
-        ctx = {"db": AsyncMock(), "settings": settings_mock}
+        # pool.acquire() is a sync call returning an async context manager.
+        # An AsyncMock pool made it a coroutine that `async with` never awaited.
+        conn = AsyncMock()
+        pool = MagicMock()
+        pool.acquire = MagicMock(
+            return_value=AsyncMock(
+                __aenter__=AsyncMock(return_value=conn),
+                __aexit__=AsyncMock(return_value=False),
+            )
+        )
+        ctx = {"db": pool, "settings": settings_mock}
 
         with (
             patch("anveshak.reporter.worker.db") as mock_db,
@@ -451,6 +461,8 @@ class TestActionsReachThePdf:
             pdf_data = mock_pdf.call_args[0][1]
             assert pdf_data["actions_heading"] == "Assessment Priorities"
             assert any("Map the recruitment network" in a for a in pdf_data["recommended_actions"])
+            # The PDF path is written back once the PDF exists.
+            conn.execute.assert_awaited()
 
     def test_a_report_with_no_actions_gives_back_nothing(self):
         from anveshak.reporter.main import extract_actions_from_md
