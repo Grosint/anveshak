@@ -22,9 +22,11 @@ import asyncpg
 import structlog
 from anveshak.jobs import enqueue_analyse_content
 from anveshak.media.downloader import download_media_asset
+from anveshak.quality import ContentOrigin, classify
 from arq import ArqRedis
 
 from .adapters.base import RawItem
+from .metrics import content_quality_verdicts_total
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -46,9 +48,10 @@ SQL_INSERT_CONTENT = """
         content_hash, url, captured_at, credibility_score_at_capture,
         created_at, updated_at, labels,
         forwarded_from_channel_id, forwarded_from_channel_name, org_id,
-        published_at
+        published_at, content_quality, quality_gate, quality_ruleset
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+            $18, $19, $20)
     ON CONFLICT(content_hash) DO NOTHING
     RETURNING id
 """
@@ -125,6 +128,12 @@ async def ingest_raw_item(
     # falls through to the normalised-text hash RawItem computes by default.
     content_hash = raw.content_hash()
 
+    # A post that carries an image or video has its substance there, not in
+    # the caption, so it is exempt rather than judged on a short caption. The
+    # writer knows this before the media is downloaded (ADR 0011).
+    origin = ContentOrigin.MEDIA if raw.media_urls else ContentOrigin.SOCIAL_POST
+    verdict = classify(raw.raw_text, clean_text, origin=origin)
+
     # Look up source row by handle + platform
     async with pool.acquire() as conn:
         source_row = await conn.fetchrow(SQL_GET_SOURCE_BY_HANDLE, raw.source_handle, raw.platform)
@@ -186,6 +195,9 @@ async def ingest_raw_item(
             # $17 — publication time as the platform stated it. NULL when the
             # platform gave none, never the collection time.
             raw.published_at,
+            verdict.quality,  # $18-$20, decided before insert (ADR 0011)
+            verdict.gate,
+            verdict.ruleset,
         )
 
     if result is None:
@@ -198,6 +210,7 @@ async def ingest_raw_item(
         return False
 
     content_item_id = result["id"]
+    content_quality_verdicts_total.labels(origin=origin, gate=verdict.gate).inc()
 
     # New row — enqueue NLP analysis job
     await enqueue_analyse_content(arq_pool, content_item_id)

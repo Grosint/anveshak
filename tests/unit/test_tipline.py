@@ -231,6 +231,25 @@ class TestTiplineContentInsert:
         assert result["id"] == "ci-001"
 
     @pytest.mark.asyncio
+    async def test_short_tip_is_exempt_not_filtered(self, mock_conn):
+        """A person sent it on purpose, so a three-word tip is still a tip (ADR 0011)."""
+        from anveshak.quality import current_ruleset
+
+        mock_conn.fetchrow = AsyncMock(return_value={"id": "ci-002"})
+        await insert_tipline_content(
+            mock_conn,
+            content_item_id="ci-002",
+            topic_id="topic-001",
+            source_id="src-001",
+            raw_text="call me back",
+            content_hash="def456",
+            credibility_score=50.0,
+            org_id="org-001",
+        )
+        args = mock_conn.fetchrow.call_args.args
+        assert args[-3:] == ("good", "exempt_tipline", current_ruleset())
+
+    @pytest.mark.asyncio
     async def test_duplicate_returns_none(self, mock_conn):
         mock_conn.fetchrow = AsyncMock(return_value=None)
         result = await insert_tipline_content(

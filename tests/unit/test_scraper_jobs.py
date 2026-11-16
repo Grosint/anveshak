@@ -630,7 +630,7 @@ class TestRateDelay:
 # ---------------------------------------------------------------------------
 
 # Position of the title among SQL_INSERT_CONTENT's arguments, the SQL included.
-_INSERT_TITLE_ARG = 16
+_INSERT_TITLE_ARG = 18
 
 
 async def _scrape_direct_article(article: FetchedArticle) -> list:

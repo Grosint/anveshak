@@ -180,8 +180,8 @@ async def test_rls_filters_content_items_by_org(db_pool, two_orgs):
                 INSERT INTO content_items (
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
-                    org_id, created_at, updated_at, labels
-                ) VALUES ($1,$2,$3,$4,$5,'en',$6,$7,$8,50.0,$9,$10,$11,$12)
+                    org_id, created_at, updated_at, labels, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,$4,$5,'en',$6,$7,$8,50.0,$9,$10,$11,$12, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 item_id,

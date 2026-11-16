@@ -46,9 +46,9 @@ async def _insert(
             INSERT INTO content_items (
                 id, topic_id, source_id, org_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, published_at,
-                credibility_score_at_capture, created_at, updated_at, labels
+                credibility_score_at_capture, created_at, updated_at, labels, content_quality, quality_gate, quality_ruleset
             )
-            VALUES ($1,$2,$3,$4,$5,$5,'en',$6,$7,$8,$9,75.0,$8,$8,$10)
+            VALUES ($1,$2,$3,$4,$5,$5,'en',$6,$7,$8,$9,75.0,$8,$8,$10, 'good', 'passed', 'test:fixture')
             """,
             item_id,
             topic_id,

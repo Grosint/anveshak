@@ -86,9 +86,9 @@ async def _add_items(
             INSERT INTO content_items (
                 id, topic_id, source_id, narrative_cluster_id, org_id,
                 raw_text, clean_text, content_hash, url, title, captured_at,
-                published_at, labels, content_quality
+                published_at, labels, content_quality, quality_gate, quality_ruleset
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, NOW(), $10, $11::jsonb, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, NOW(), $10, $11::jsonb, $12, 'fixture', 'test:fixture')
             """,
             item_id,
             topic_id,

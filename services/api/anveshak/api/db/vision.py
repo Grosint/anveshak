@@ -7,6 +7,9 @@ import uuid
 from typing import Any, Optional
 
 from anveshak.db import DBConnection
+from anveshak.quality import ContentOrigin, classify
+
+from ..metrics import content_quality_verdicts_total
 
 # ---------------------------------------------------------------------------
 # SQL constants
@@ -48,9 +51,11 @@ SQL_UPSERT_MANUAL_SOURCE = """
 """
 
 SQL_INSERT_STUB_CONTENT_ITEM = """
-    INSERT INTO content_items (id, source_id, raw_text, clean_text, content_hash, topic_id, labels)
+    INSERT INTO content_items (id, source_id, raw_text, clean_text, content_hash, topic_id, labels,
+                               content_quality, quality_gate, quality_ruleset)
     VALUES ($1, $2, $3, $3, $4, $5,
-            '{"classification":"OPEN","domain":"vision","owner_org":"anveshak"}'::jsonb)
+            '{"classification":"OPEN","domain":"vision","owner_org":"anveshak"}'::jsonb,
+            $6, $7, $8)
     ON CONFLICT (content_hash) DO NOTHING
     RETURNING id
 """
@@ -143,6 +148,8 @@ async def get_or_create_stub_content_item(
     stub_hash = hashlib.sha256(f"manual:{content_hash}".encode()).hexdigest()
     stub_id = str(uuid.uuid4())
 
+    # The substance of an upload is the media, never the stub text (ADR 0011).
+    verdict = classify(stub_text, stub_text, origin=ContentOrigin.MEDIA)
     row = await conn.fetchrow(
         SQL_INSERT_STUB_CONTENT_ITEM,
         stub_id,
@@ -150,9 +157,13 @@ async def get_or_create_stub_content_item(
         stub_text,
         stub_hash,
         topic_id,
+        verdict.quality,
+        verdict.gate,
+        verdict.ruleset,
     )
     if row:
         content_item_id = str(row["id"])
+        content_quality_verdicts_total.labels(origin=ContentOrigin.MEDIA, gate=verdict.gate).inc()
     else:
         # ON CONFLICT: fetch existing. Reachable as None if the conflicting row
         # was deleted between the insert and this read (retention purge), so fail

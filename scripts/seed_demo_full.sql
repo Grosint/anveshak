@@ -452,7 +452,7 @@ INSERT INTO content_items (
     id, topic_id, source_id, narrative_cluster_id, url,
     title, raw_text, clean_text, content_hash,
     language, captured_at, credibility_score_at_capture,
-    labels, created_at, updated_at
+    labels, created_at, updated_at, content_quality, quality_gate, quality_ruleset
 ) VALUES
 -- CI-01: Reuters on IRGC fast-boats
 (
@@ -469,7 +469,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '7 days',
     88.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000001"}'::jsonb,
-    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days'
+    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-02: Al Jazeera on Hormuz shipping risks
 (
@@ -486,7 +489,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     70.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000001"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-03: Telegram Gulf Watch — Arabic content with translation
 (
@@ -503,7 +509,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     48.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000001"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-04: Bellingcat on Great Prophet exercise
 (
@@ -520,7 +529,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '4 days',
     89.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000001"}'::jsonb,
-    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days'
+    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-05: OSINT Aggregator on tanker diversion
 (
@@ -537,7 +549,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '3 days',
     55.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000001"}'::jsonb,
-    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days'
+    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 
 -- --- T2: Bangladesh Border (5 items) ---
@@ -557,7 +572,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '9 days',
     65.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000002"}'::jsonb,
-    NOW() - INTERVAL '9 days', NOW() - INTERVAL '9 days'
+    NOW() - INTERVAL '9 days', NOW() - INTERVAL '9 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-07: NDTV on border fencing gaps
 (
@@ -574,7 +592,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '8 days',
     68.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000002"}'::jsonb,
-    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days'
+    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-08: Telegram Dhaka Leaks — Bengali with translation
 (
@@ -591,7 +612,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     35.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000002"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-09: The Hindu on Rohingya repatriation
 (
@@ -608,7 +632,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     72.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000002"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-10: Reddit on anti-India social media campaign
 (
@@ -625,7 +652,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '4 days',
     52.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000002"}'::jsonb,
-    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days'
+    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 
 -- --- T3: China LAC (5 items) ---
@@ -645,7 +675,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '10 days',
     91.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000003"}'::jsonb,
-    NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days'
+    NOW() - INTERVAL '10 days', NOW() - INTERVAL '10 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-12: SCMP on PLA Western Theatre readiness
 (
@@ -662,7 +695,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '8 days',
     74.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000003"}'::jsonb,
-    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days'
+    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-13: Global Security on Hotan PLAAF activity
 (
@@ -679,7 +715,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     82.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000003"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-14: Bellingcat on new PLA positions
 (
@@ -696,7 +735,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     89.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000003"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-15: Reddit — OSINT community discussion
 (
@@ -713,7 +755,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '4 days',
     52.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000003"}'::jsonb,
-    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days'
+    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 
 -- --- T4: Pakistan Proxy Networks (5 items) ---
@@ -733,7 +778,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '9 days',
     91.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000004"}'::jsonb,
-    NOW() - INTERVAL '9 days', NOW() - INTERVAL '9 days'
+    NOW() - INTERVAL '9 days', NOW() - INTERVAL '9 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-17: Reuters on hawala crackdown
 (
@@ -750,7 +798,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '7 days',
     88.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000004"}'::jsonb,
-    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days'
+    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-18: TOI — Hindi content with translation
 (
@@ -767,7 +818,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     65.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000004"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-19: Pak Defence Forum — low credibility
 (
@@ -784,7 +838,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     42.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000004"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-20: OSINT Aggregator on JeM camps
 (
@@ -801,7 +858,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '4 days',
     55.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000004"}'::jsonb,
-    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days'
+    NOW() - INTERVAL '4 days', NOW() - INTERVAL '4 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 
 -- --- T5: Indian Ocean Region (5 items) ---
@@ -821,7 +881,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '8 days',
     91.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000005"}'::jsonb,
-    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days'
+    NOW() - INTERVAL '8 days', NOW() - INTERVAL '8 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-22: Reuters on Djibouti base
 (
@@ -838,7 +901,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     88.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000005"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-23: SCMP on PLAN survey vessel
 (
@@ -855,7 +921,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     74.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000005"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-24: Global Security on string of pearls
 (
@@ -872,7 +941,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '3 days',
     82.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000005"}'::jsonb,
-    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days'
+    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-25: Bellingcat on PLAN deployments
 (
@@ -889,7 +961,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '2 days',
     89.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000005"}'::jsonb,
-    NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days'
+    NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 
 -- --- T6: Internal Security LWE (5 items) ---
@@ -909,7 +984,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '7 days',
     65.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000006"}'::jsonb,
-    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days'
+    NOW() - INTERVAL '7 days', NOW() - INTERVAL '7 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-27: NDTV on Maoist leaflet campaign
 (
@@ -926,7 +1004,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '6 days',
     68.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000006"}'::jsonb,
-    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days'
+    NOW() - INTERVAL '6 days', NOW() - INTERVAL '6 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-28: The Hindu — Hindi article on Gadchiroli ops
 (
@@ -943,7 +1024,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '5 days',
     72.0,
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000006"}'::jsonb,
-    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days'
+    NOW() - INTERVAL '5 days', NOW() - INTERVAL '5 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-29: Reddit on Maoist supply routes
 (
@@ -960,7 +1044,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '3 days',
     52.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000006"}'::jsonb,
-    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days'
+    NOW() - INTERVAL '3 days', NOW() - INTERVAL '3 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- CI-30: OSINT Aggregator on IED forensics
 (
@@ -977,7 +1064,10 @@ INSERT INTO content_items (
     NOW() - INTERVAL '2 days',
     55.0,
     '{"classification": "OPEN", "domain": "social", "owner_org": "anveshak", "topic_id": "topic001-0000-0000-0000-000000000006"}'::jsonb,
-    NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days'
+    NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days',
+    'good',
+    'passed',
+    '1:427ba3ee'
 )
 ON CONFLICT (content_hash) DO NOTHING;
 

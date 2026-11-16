@@ -27,6 +27,7 @@ from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.media.downloader import download_media_asset
 from anveshak.net.safe_fetch import fetch_text
 from anveshak.net.url_safety import validate_external_url
+from anveshak.quality import ContentOrigin
 from arq import cron
 from arq.connections import RedisSettings
 from prometheus_client import start_http_server
@@ -47,7 +48,7 @@ from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
     arq_jobs_expired_total,
     arq_jobs_failed_total,
-    scraper_content_quality_total,
+    content_quality_verdicts_total,
     scraper_darkweb_fetch_duration_seconds,
     scraper_fetch_duration_seconds,
     scraper_fetch_errors_total,
@@ -91,10 +92,11 @@ SQL_INSERT_CONTENT = """
         id, topic_id, source_id, raw_text, clean_text, language,
         content_hash, url, captured_at, credibility_score_at_capture,
         created_at, updated_at, labels,
-        content_quality, clean_hash, title, org_id, published_at
+        content_quality, quality_gate, quality_ruleset,
+        clean_hash, title, org_id, published_at
     )
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-            $14, $15, $16, $17, $18)
+            $14, $15, $16, $17, $18, $19, $20)
     ON CONFLICT(content_hash) DO NOTHING
     RETURNING id
 """
@@ -240,9 +242,6 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
         line of the body is the fallback, because that line is often a menu.
         """
         derived = derive_content(raw_text, title)
-        scraper_content_quality_total.labels(
-            quality=derived.content_quality, gate=derived.quality_gate
-        ).inc()
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -261,6 +260,8 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 now,
                 _LABELS_JSON,
                 derived.content_quality,
+                derived.quality_gate,
+                derived.quality_ruleset,
                 derived.clean_hash,
                 derived.title,
                 topic["org_id"],
@@ -271,6 +272,9 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
         if result is not None:
             content_item_id = result["id"]
             counter["inserted"] += 1
+            content_quality_verdicts_total.labels(
+                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+            ).inc()
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="web").inc()
             try:
                 await enqueue_analyse_content(redis, content_item_id)
@@ -459,9 +463,6 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                         # already put the page's headline there when the feed
                         # gave none, and a guess from the body comes last.
                         derived = derive_content(item.raw_text, item.title)
-                        scraper_content_quality_total.labels(
-                            quality=derived.content_quality, gate=derived.quality_gate
-                        ).inc()
                         now = datetime.now(UTC)
 
                         async with db_pool.acquire() as conn:
@@ -487,6 +488,8 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                                     **publication_time_signal_labels(item.published_at_signal)
                                 ),
                                 derived.content_quality,
+                                derived.quality_gate,
+                                derived.quality_ruleset,
                                 derived.clean_hash,
                                 derived.title,
                                 topic["org_id"],
@@ -496,6 +499,9 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                         if result is not None:
                             rss_item_id = result["id"]
                             counter["inserted"] += 1
+                            content_quality_verdicts_total.labels(
+                                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+                            ).inc()
                             scraper_items_fetched_total.labels(
                                 topic_id=topic_id, source_platform="rss"
                             ).inc()
@@ -568,9 +574,6 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         the fallback.
         """
         derived = derive_content(raw_text, title)
-        scraper_content_quality_total.labels(
-            quality=derived.content_quality, gate=derived.quality_gate
-        ).inc()
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -589,6 +592,8 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 now,
                 _DARKWEB_LABELS_JSON,
                 derived.content_quality,
+                derived.quality_gate,
+                derived.quality_ruleset,
                 derived.clean_hash,
                 derived.title,
                 topic["org_id"],
@@ -598,6 +603,9 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         if result is not None:
             content_item_id = result["id"]
             counter["inserted"] += 1
+            content_quality_verdicts_total.labels(
+                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+            ).inc()
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="darkweb").inc()
             try:
                 await enqueue_analyse_content(redis, content_item_id)

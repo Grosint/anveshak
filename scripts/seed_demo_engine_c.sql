@@ -248,7 +248,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO content_items (
     id, topic_id, source_id, url, raw_text, clean_text, content_hash,
     language, captured_at, credibility_score_at_capture, labels,
-    created_at, updated_at, narrative_cluster_id, org_id
+    created_at, updated_at, narrative_cluster_id, org_id, content_quality, quality_gate, quality_ruleset
 ) VALUES
     -- Cluster 1: "Arunachal = South Tibet" narrative (4 items, 3 sources)
     ('ec-ci-mea-01', 'ec-topic-mea', 'ec-src-mea-1',
@@ -258,7 +258,7 @@ INSERT INTO content_items (
      'ec01mea01hash0000000000000000000000000000000000000000000000000001',
      'en', NOW()-INTERVAL '12 days', 35.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '12 days', NOW()-INTERVAL '12 days', 'ec-nc-mea-1', 'org_mea'),
+     NOW()-INTERVAL '12 days', NOW()-INTERVAL '12 days', 'ec-nc-mea-1', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-mea-02', 'ec-topic-mea', 'ec-src-mea-2',
      'https://www.cgtn.com/news/2026-06-01/india-arunachal-south-tibet.html',
@@ -267,7 +267,7 @@ INSERT INTO content_items (
      'ec01mea02hash0000000000000000000000000000000000000000000000000002',
      'en', NOW()-INTERVAL '11 days', 40.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '11 days', NOW()-INTERVAL '11 days', 'ec-nc-mea-1', 'org_mea'),
+     NOW()-INTERVAL '11 days', NOW()-INTERVAL '11 days', 'ec-nc-mea-1', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-mea-03', 'ec-topic-mea', 'ec-src-mea-3',
      'https://www.xinhuanet.com/english/202606/zangnan-historical-claim.htm',
@@ -276,7 +276,7 @@ INSERT INTO content_items (
      'ec01mea03hash0000000000000000000000000000000000000000000000000003',
      'en', NOW()-INTERVAL '10 days', 38.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '10 days', NOW()-INTERVAL '10 days', 'ec-nc-mea-1', 'org_mea'),
+     NOW()-INTERVAL '10 days', NOW()-INTERVAL '10 days', 'ec-nc-mea-1', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-mea-04', 'ec-topic-mea', 'ec-src-mea-1',
      'https://www.globaltimes.cn/page/202606/1330015.shtml',
@@ -285,7 +285,7 @@ INSERT INTO content_items (
      'ec01mea04hash0000000000000000000000000000000000000000000000000004',
      'en', NOW()-INTERVAL '9 days', 35.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '9 days', NOW()-INTERVAL '9 days', 'ec-nc-mea-1', 'org_mea'),
+     NOW()-INTERVAL '9 days', NOW()-INTERVAL '9 days', 'ec-nc-mea-1', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     -- Cluster 2: "India road building provocation" narrative (3 items, 3 sources)
     ('ec-ci-mea-05', 'ec-topic-mea', 'ec-src-mea-4',
@@ -295,7 +295,7 @@ INSERT INTO content_items (
      'ec01mea05hash0000000000000000000000000000000000000000000000000005',
      'en', NOW()-INTERVAL '8 days', 36.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '8 days', NOW()-INTERVAL '8 days', 'ec-nc-mea-2', 'org_mea'),
+     NOW()-INTERVAL '8 days', NOW()-INTERVAL '8 days', 'ec-nc-mea-2', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-mea-06', 'ec-topic-mea', 'ec-src-mea-5',
      'https://eng.chinamil.com.cn/OPINIONS/202606/lac-strategic-road.htm',
@@ -304,7 +304,7 @@ INSERT INTO content_items (
      'ec01mea06hash0000000000000000000000000000000000000000000000000006',
      'en', NOW()-INTERVAL '7 days', 30.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', 'ec-nc-mea-2', 'org_mea'),
+     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', 'ec-nc-mea-2', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-mea-07', 'ec-topic-mea', 'ec-src-mea-2',
      'https://www.cgtn.com/news/2026-06-04/lac-road-military-purpose.html',
@@ -313,7 +313,7 @@ INSERT INTO content_items (
      'ec01mea07hash0000000000000000000000000000000000000000000000000007',
      'en', NOW()-INTERVAL '6 days', 40.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-mea-2', 'org_mea'),
+     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-mea-2', 'org_mea', 'good', 'passed', '1:427ba3ee'),
 
     -- Chinese-language article (for multilingual demo)
     ('ec-ci-mea-08', 'ec-topic-mea', 'ec-src-mea-3',
@@ -323,7 +323,7 @@ INSERT INTO content_items (
      'ec01mea08hash0000000000000000000000000000000000000000000000000008',
      'zh', NOW()-INTERVAL '5 days', 38.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"mea"}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_mea')
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_mea', 'good', 'passed', '1:427ba3ee')
 ON CONFLICT (content_hash) DO NOTHING;
 
 -- -------------------------------------------------------------------------
@@ -333,7 +333,7 @@ ON CONFLICT (content_hash) DO NOTHING;
 INSERT INTO content_items (
     id, topic_id, source_id, url, raw_text, clean_text, content_hash,
     language, captured_at, credibility_score_at_capture, labels,
-    created_at, updated_at, narrative_cluster_id, org_id
+    created_at, updated_at, narrative_cluster_id, org_id, content_quality, quality_gate, quality_ruleset
 ) VALUES
     -- Mule recruitment (4 items, phone +91-9876543210 appears in 3 sources)
     ('ec-ci-cy-01', 'ec-topic-cyber', 'ec-src-cy-1', NULL,
@@ -342,7 +342,7 @@ INSERT INTO content_items (
      'ec01cy01hash00000000000000000000000000000000000000000000000000c001',
      'en', NOW()-INTERVAL '8 days', 15.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"mule_recruitment","template_confidence":0.92}'::jsonb,
-     NOW()-INTERVAL '8 days', NOW()-INTERVAL '8 days', 'ec-nc-cyber-1', 'org_cyber'),
+     NOW()-INTERVAL '8 days', NOW()-INTERVAL '8 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-02', 'ec-topic-cyber', 'ec-src-cy-2', NULL,
      'Bank account for sale! Commission ₹3000-5000 per transaction. WhatsApp: +91-9876543210. Account service 24/7. UPI: service123@paytm. No questions asked.',
@@ -350,7 +350,7 @@ INSERT INTO content_items (
      'ec01cy02hash00000000000000000000000000000000000000000000000000c002',
      'en', NOW()-INTERVAL '7 days', 12.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"mule_recruitment","template_confidence":0.88}'::jsonb,
-     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', 'ec-nc-cyber-1', 'org_cyber'),
+     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-03', 'ec-topic-cyber', 'ec-src-cy-3', NULL,
      'Passive income opportunity! Lend your bank account, earn daily. Call +91-9876543210 for details. Telegram: @account_service. Easy money guaranteed.',
@@ -358,7 +358,7 @@ INSERT INTO content_items (
      'ec01cy03hash00000000000000000000000000000000000000000000000000c003',
      'en', NOW()-INTERVAL '6 days', 18.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"mule_recruitment","template_confidence":0.85}'::jsonb,
-     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-cyber-1', 'org_cyber'),
+     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-04', 'ec-topic-cyber', 'ec-src-cy-1', NULL,
      'Urgent: Need 10 bank accounts immediately. ₹8000 per account per month. DM @account_service or call +91-9876543210. GSTIN: 29AABCU9603R1ZM (verified company).',
@@ -366,7 +366,7 @@ INSERT INTO content_items (
      'ec01cy04hash00000000000000000000000000000000000000000000000000c004',
      'en', NOW()-INTERVAL '5 days', 15.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"mule_recruitment","template_confidence":0.90}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-cyber-1', 'org_cyber'),
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     -- Investment fraud (4 items, phone +91-8765432109 in 2 sources)
     ('ec-ci-cy-05', 'ec-topic-cyber', 'ec-src-cy-4', NULL,
@@ -375,7 +375,7 @@ INSERT INTO content_items (
      'ec01cy05hash00000000000000000000000000000000000000000000000000c005',
      'en', NOW()-INTERVAL '7 days', 20.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"investment_fraud","template_confidence":0.87}'::jsonb,
-     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', NULL, 'org_cyber'),
+     NOW()-INTERVAL '7 days', NOW()-INTERVAL '7 days', NULL, 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-06', 'ec-topic-cyber', 'ec-src-cy-5', NULL,
      'Double your investment in 30 days! Our platform has 99% accuracy. Call +91-8765432109. WhatsApp for VIP access. No risk, guaranteed returns.',
@@ -383,7 +383,7 @@ INSERT INTO content_items (
      'ec01cy06hash00000000000000000000000000000000000000000000000000c006',
      'en', NOW()-INTERVAL '6 days', 16.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"investment_fraud","template_confidence":0.82}'::jsonb,
-     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', NULL, 'org_cyber'),
+     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', NULL, 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-07', 'ec-topic-cyber', 'ec-src-cy-4', NULL,
      'High returns investment opportunity. Monthly 15% guaranteed. Risk free. Visit https://fakeinvestment.example.com for details. Limited slots.',
@@ -391,7 +391,7 @@ INSERT INTO content_items (
      'ec01cy07hash00000000000000000000000000000000000000000000000000c007',
      'en', NOW()-INTERVAL '5 days', 20.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"investment_fraud","template_confidence":0.78}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_cyber'),
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-08', 'ec-topic-cyber', 'ec-src-cy-6',
      'https://fakeinvestment.example.com/testimonials',
@@ -400,7 +400,7 @@ INSERT INTO content_items (
      'ec01cy08hash00000000000000000000000000000000000000000000000000c008',
      'en', NOW()-INTERVAL '4 days', 10.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"investment_fraud","template_confidence":0.91}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_cyber'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     -- MaaS (2 items)
     ('ec-ci-cy-09', 'ec-topic-cyber', 'ec-src-cy-2', NULL,
@@ -409,7 +409,7 @@ INSERT INTO content_items (
      'ec01cy09hash00000000000000000000000000000000000000000000000000c009',
      'en', NOW()-INTERVAL '4 days', 12.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"maas","template_confidence":0.80}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-cyber-1', 'org_cyber'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-cy-10', 'ec-topic-cyber', 'ec-src-cy-3', NULL,
      'Account supply service. Clean accounts ready for cash out. Bulk orders accepted. Call +91-7654321098 or DM @account_service.',
@@ -417,7 +417,7 @@ INSERT INTO content_items (
      'ec01cy10hash00000000000000000000000000000000000000000000000000c010',
      'en', NOW()-INTERVAL '3 days', 18.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"cyber","scam_template":"maas","template_confidence":0.75}'::jsonb,
-     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-cyber-1', 'org_cyber')
+     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-cyber-1', 'org_cyber', 'good', 'passed', '1:427ba3ee')
 ON CONFLICT (content_hash) DO NOTHING;
 
 -- -------------------------------------------------------------------------
@@ -427,7 +427,7 @@ ON CONFLICT (content_hash) DO NOTHING;
 INSERT INTO content_items (
     id, topic_id, source_id, url, raw_text, clean_text, content_hash,
     language, captured_at, credibility_score_at_capture, labels,
-    created_at, updated_at, narrative_cluster_id, org_id
+    created_at, updated_at, narrative_cluster_id, org_id, content_quality, quality_gate, quality_ruleset
 ) VALUES
     -- Pump-and-dump: XYZLTD stock (6 items, @stockguru_india in 3 sources)
     ('ec-ci-sebi-01', 'ec-topic-sebi', 'ec-src-sebi-1', NULL,
@@ -436,7 +436,7 @@ INSERT INTO content_items (
      'ec01sebi01hash000000000000000000000000000000000000000000000000s001',
      'en', NOW()-INTERVAL '6 days', 14.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"pump_and_dump","template_confidence":0.93}'::jsonb,
-     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-sebi-1', 'org_sebi'),
+     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-sebi-1', 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-sebi-02', 'ec-topic-sebi', 'ec-src-sebi-2', NULL,
      'XYZLTD breaking out! Small cap gem confirmed by @stockguru_india. 100% guaranteed profit. Buy now or regret later. Operator stock.',
@@ -444,7 +444,7 @@ INSERT INTO content_items (
      'ec01sebi02hash000000000000000000000000000000000000000000000000s002',
      'en', NOW()-INTERVAL '5 days', 11.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"pump_and_dump","template_confidence":0.89}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-sebi-1', 'org_sebi'),
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-sebi-1', 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-sebi-03', 'ec-topic-sebi', 'ec-src-sebi-3', NULL,
      'Urgent: XYZLTD will hit circuit tomorrow. @stockguru_india premium pick. Free tips available. Call +91-9998877665.',
@@ -452,7 +452,7 @@ INSERT INTO content_items (
      'ec01sebi03hash000000000000000000000000000000000000000000000000s003',
      'en', NOW()-INTERVAL '4 days', 16.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"pump_and_dump","template_confidence":0.86}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-sebi-1', 'org_sebi'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-sebi-1', 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-sebi-04', 'ec-topic-sebi', 'ec-src-sebi-1', NULL,
      'XYZLTD crossed ₹300! Next target ₹500 as predicted by @stockguru_india. Buy more on dips. SEBI registered analyst INZ000123456789.',
@@ -460,7 +460,7 @@ INSERT INTO content_items (
      'ec01sebi04hash000000000000000000000000000000000000000000000000s004',
      'en', NOW()-INTERVAL '3 days', 14.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"pump_and_dump","template_confidence":0.91}'::jsonb,
-     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-sebi-1', 'org_sebi'),
+     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-sebi-1', 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     -- Fake research reports (2 items)
     ('ec-ci-sebi-05', 'ec-topic-sebi', 'ec-src-sebi-4', NULL,
@@ -469,7 +469,7 @@ INSERT INTO content_items (
      'ec01sebi05hash000000000000000000000000000000000000000000000000s005',
      'en', NOW()-INTERVAL '4 days', 13.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"fake_research_report","template_confidence":0.84}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_sebi'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-sebi-06', 'ec-topic-sebi', 'ec-src-sebi-5',
      'https://fakeresearch.example.com/reports/xyz.pdf',
@@ -478,7 +478,7 @@ INSERT INTO content_items (
      'ec01sebi06hash000000000000000000000000000000000000000000000000s006',
      'en', NOW()-INTERVAL '3 days', 8.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi","scam_template":"fake_research_report","template_confidence":0.88}'::jsonb,
-     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', NULL, 'org_sebi'),
+     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', NULL, 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     -- Control: generic stock tip (no template match)
     ('ec-ci-sebi-07', 'ec-topic-sebi', 'ec-src-sebi-3', NULL,
@@ -487,7 +487,7 @@ INSERT INTO content_items (
      'ec01sebi07hash000000000000000000000000000000000000000000000000s007',
      'en', NOW()-INTERVAL '2 days', 16.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi"}'::jsonb,
-     NOW()-INTERVAL '2 days', NOW()-INTERVAL '2 days', NULL, 'org_sebi'),
+     NOW()-INTERVAL '2 days', NOW()-INTERVAL '2 days', NULL, 'org_sebi', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-sebi-08', 'ec-topic-sebi', 'ec-src-sebi-2', NULL,
      'Quarterly results: Top 5 small caps to watch. Diversify your portfolio across sectors. Standard investment advice from trading community.',
@@ -495,7 +495,7 @@ INSERT INTO content_items (
      'ec01sebi08hash000000000000000000000000000000000000000000000000s008',
      'en', NOW()-INTERVAL '1 day', 11.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"sebi"}'::jsonb,
-     NOW()-INTERVAL '1 day', NOW()-INTERVAL '1 day', NULL, 'org_sebi')
+     NOW()-INTERVAL '1 day', NOW()-INTERVAL '1 day', NULL, 'org_sebi', 'good', 'passed', '1:427ba3ee')
 ON CONFLICT (content_hash) DO NOTHING;
 
 -- -------------------------------------------------------------------------
@@ -505,7 +505,7 @@ ON CONFLICT (content_hash) DO NOTHING;
 INSERT INTO content_items (
     id, topic_id, source_id, url, raw_text, clean_text, content_hash,
     language, captured_at, credibility_score_at_capture, labels,
-    created_at, updated_at, narrative_cluster_id, org_id
+    created_at, updated_at, narrative_cluster_id, org_id, content_quality, quality_gate, quality_ruleset
 ) VALUES
     -- Drug sale (4 items, phone +91-9753186420 in 3 channels, BTC wallet in 2)
     ('ec-ci-ncb-01', 'ec-topic-ncb', 'ec-src-ncb-1', NULL,
@@ -514,7 +514,7 @@ INSERT INTO content_items (
      'ec01ncb01hash000000000000000000000000000000000000000000000000n001',
      'en', NOW()-INTERVAL '6 days', 10.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.90}'::jsonb,
-     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-ncb-1', 'org_ncb'),
+     NOW()-INTERVAL '6 days', NOW()-INTERVAL '6 days', 'ec-nc-ncb-1', 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-ncb-02', 'ec-topic-ncb', 'ec-src-ncb-2', NULL,
      '420 stuff ready for delivery Bangalore 🔥. Premium and regular available. Call +91-9753186420. BTC accepted: bc1qr8fakew4ll3taddr3ssm4n0000000000000000. Sample available.',
@@ -522,7 +522,7 @@ INSERT INTO content_items (
      'ec01ncb02hash000000000000000000000000000000000000000000000000n002',
      'en', NOW()-INTERVAL '5 days', 8.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.87}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-ncb-1', 'org_ncb'),
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', 'ec-nc-ncb-1', 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-ncb-03', 'ec-topic-ncb', 'ec-src-ncb-3', NULL,
      'Green life Bangalore delivery service. Bulk order discount. Contact +91-9753186420 or DM @stuff_blr admin. Delivery Koramangala, HSR, Whitefield.',
@@ -530,7 +530,7 @@ INSERT INTO content_items (
      'ec01ncb03hash000000000000000000000000000000000000000000000000n003',
      'en', NOW()-INTERVAL '4 days', 12.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.85}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-ncb-1', 'org_ncb'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', 'ec-nc-ncb-1', 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-ncb-04', 'ec-topic-ncb', 'ec-src-ncb-1', NULL,
      'Menu update: New stock arrived. Quality guaranteed. DM for price list. UPI: dealer420@paytm. Escrow for new customers. @stuff_blr verified.',
@@ -538,7 +538,7 @@ INSERT INTO content_items (
      'ec01ncb04hash000000000000000000000000000000000000000000000000n004',
      'en', NOW()-INTERVAL '3 days', 10.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.82}'::jsonb,
-     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-ncb-1', 'org_ncb'),
+     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', 'ec-nc-ncb-1', 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     -- Dark web listings (2 items, same BTC wallet links to Telegram)
     ('ec-ci-ncb-05', 'ec-topic-ncb', 'ec-src-ncb-4',
@@ -548,7 +548,7 @@ INSERT INTO content_items (
      'ec01ncb05hash000000000000000000000000000000000000000000000000n005',
      'en', NOW()-INTERVAL '5 days', 5.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.78}'::jsonb,
-     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_ncb'),
+     NOW()-INTERVAL '5 days', NOW()-INTERVAL '5 days', NULL, 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-ncb-06', 'ec-topic-ncb', 'ec-src-ncb-4',
      'http://indiamarket.onion/listings/blr-premium',
@@ -557,7 +557,7 @@ INSERT INTO content_items (
      'ec01ncb06hash000000000000000000000000000000000000000000000000n006',
      'en', NOW()-INTERVAL '4 days', 5.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"drug_sale","template_confidence":0.75}'::jsonb,
-     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_ncb'),
+     NOW()-INTERVAL '4 days', NOW()-INTERVAL '4 days', NULL, 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     -- Mule recruitment (shared infra with cyber fraud, 2 items)
     ('ec-ci-ncb-07', 'ec-topic-ncb', 'ec-src-ncb-2', NULL,
@@ -566,7 +566,7 @@ INSERT INTO content_items (
      'ec01ncb07hash000000000000000000000000000000000000000000000000n007',
      'en', NOW()-INTERVAL '3 days', 8.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"mule_recruitment","template_confidence":0.72}'::jsonb,
-     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', NULL, 'org_ncb'),
+     NOW()-INTERVAL '3 days', NOW()-INTERVAL '3 days', NULL, 'org_ncb', 'good', 'passed', '1:427ba3ee'),
 
     ('ec-ci-ncb-08', 'ec-topic-ncb', 'ec-src-ncb-3', NULL,
      'Earn daily income. Lend your bank account for commission. Call +91-8642097531 for details. Passive income guaranteed.',
@@ -574,7 +574,7 @@ INSERT INTO content_items (
      'ec01ncb08hash000000000000000000000000000000000000000000000000n008',
      'en', NOW()-INTERVAL '2 days', 12.0,
      '{"classification":"OPEN","domain":"osint","owner_org":"ncb","scam_template":"mule_recruitment","template_confidence":0.68}'::jsonb,
-     NOW()-INTERVAL '2 days', NOW()-INTERVAL '2 days', NULL, 'org_ncb')
+     NOW()-INTERVAL '2 days', NOW()-INTERVAL '2 days', NULL, 'org_ncb', 'good', 'passed', '1:427ba3ee')
 ON CONFLICT (content_hash) DO NOTHING;
 
 -- =============================================================================

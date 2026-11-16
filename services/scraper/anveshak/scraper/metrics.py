@@ -75,11 +75,12 @@ scraper_sources_skipped_total = Counter(
     registry=REGISTRY,
 )
 
-# Pipeline funnel — content quality gate outcomes
-scraper_content_quality_total = Counter(
-    "scraper_content_quality_total",
-    "Content items by quality gate outcome",
-    ["quality", "gate"],
+# Pipeline funnel: quality verdicts decided at insert (ADR 0011). The same
+# name in every service that inserts content items, so one query covers all.
+content_quality_verdicts_total = Counter(
+    "content_quality_verdicts_total",
+    "Content quality verdicts decided at insert, by origin and deciding gate",
+    ["origin", "gate"],
     registry=REGISTRY,
 )
 

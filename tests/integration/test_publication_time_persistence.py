@@ -24,11 +24,11 @@ async def _insert(db_pool, topic_id, source_id, *, published_at, captured_at):
             """
             INSERT INTO content_items (
                 id, topic_id, source_id, org_id, raw_text, clean_text,
-                content_hash, captured_at, published_at, labels
+                content_hash, captured_at, published_at, labels, content_quality, quality_gate, quality_ruleset
             )
             VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8,
                     '{"classification":"OPEN","domain":"osint",
-                      "owner_org":"anveshak"}'::jsonb)
+                      "owner_org":"anveshak"}'::jsonb, 'good', 'passed', 'test:fixture')
             """,
             content_id,
             topic_id,

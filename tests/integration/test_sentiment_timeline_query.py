@@ -54,9 +54,9 @@ async def seeded(db_pool, make_topic, make_source):
                 """
                 INSERT INTO content_items (
                     id, topic_id, source_id, org_id, raw_text, clean_text,
-                    content_hash, captured_at, published_at, stance, hostility, labels
+                    content_hash, captured_at, published_at, stance, hostility, labels, content_quality, quality_gate, quality_ruleset
                 )
-                VALUES ($1, $2, $3, $4, $5, $5, $6, NOW(), $7, $8, $9, $10::jsonb)
+                VALUES ($1, $2, $3, $4, $5, $5, $6, NOW(), $7, $8, $9, $10::jsonb, 'good', 'passed', 'test:fixture')
                 """,
                 str(uuid.uuid4()),
                 topic_id,
@@ -75,9 +75,9 @@ async def seeded(db_pool, make_topic, make_source):
                 """
                 INSERT INTO content_items (
                     id, topic_id, source_id, org_id, raw_text, clean_text,
-                    content_hash, captured_at, published_at, labels
+                    content_hash, captured_at, published_at, labels, content_quality, quality_gate, quality_ruleset
                 )
-                VALUES ($1, $2, $3, $4, $5, $5, $6, NOW(), NULL, $7::jsonb)
+                VALUES ($1, $2, $3, $4, $5, $5, $6, NOW(), NULL, $7::jsonb, 'good', 'passed', 'test:fixture')
                 """,
                 str(uuid.uuid4()),
                 topic_id,

@@ -77,8 +77,8 @@ async def _insert_content_item_m1(
             """
             INSERT INTO content_items
                 (id, topic_id, source_id, raw_text, clean_text, content_hash,
-                 narrative_cluster_id, captured_at, created_at, updated_at, labels, org_id)
-            VALUES ($1, $2, $3, 'test text', 'test text', $4, $5, NOW(), NOW(), NOW(), $6::jsonb, $7)
+                 narrative_cluster_id, captured_at, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
+            VALUES ($1, $2, $3, 'test text', 'test text', $4, $5, NOW(), NOW(), NOW(), $6::jsonb, $7, 'good', 'passed', 'test:fixture')
             ON CONFLICT (content_hash) DO NOTHING
         """,
             item_id,

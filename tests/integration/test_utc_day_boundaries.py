@@ -77,9 +77,9 @@ async def _insert_item(
         """
         INSERT INTO content_items (
             id, topic_id, source_id, org_id, raw_text, clean_text,
-            content_hash, captured_at, published_at, narrative_cluster_id, labels
+            content_hash, captured_at, published_at, narrative_cluster_id, labels, content_quality, quality_gate, quality_ruleset
         )
-        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10::jsonb)
+        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10::jsonb, 'good', 'passed', 'test:fixture')
         """,
         item_id,
         topic_id,

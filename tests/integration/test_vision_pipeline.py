@@ -33,10 +33,10 @@ async def test_media_asset_insert_dedup(db_pool, make_topic, make_source):
             """
             INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, content_hash,
-                url, labels, org_id
+                url, labels, org_id, content_quality, quality_gate, quality_ruleset
             )
             VALUES ($1, $2, $3, 'test content', 'test content', $4, 'http://test.example.com',
-                    '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb, $5)
+                    '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb, $5, 'good', 'passed', 'test:fixture')
             ON CONFLICT (content_hash) DO NOTHING
         """,
             ci_id,

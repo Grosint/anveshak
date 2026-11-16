@@ -3,35 +3,31 @@
 RED phase: these tests define the expected new metrics before they exist.
 """
 
+import importlib
+
 import pytest
+
+# Every service that inserts content items counts its verdicts under one name,
+# so the funnel dashboard sums them with one query (ADR 0011).
+INSERTING_SERVICES = ["scraper", "social", "api", "vision"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("service", INSERTING_SERVICES)
+def test_every_inserting_service_counts_quality_verdicts(service: str):
+    metrics = importlib.import_module(f"anveshak.{service}.metrics")
+    counter = metrics.content_quality_verdicts_total
+    assert counter._name == "content_quality_verdicts"
+    assert counter._labelnames == ("origin", "gate")
+    counter.labels(origin="social_post", gate="passed").inc()
+    value = metrics.REGISTRY.get_sample_value(
+        "content_quality_verdicts_total", {"origin": "social_post", "gate": "passed"}
+    )
+    assert value is not None and value >= 1.0
 
 
 class TestScraperPipelineMetrics:
     """New scraper metrics for pipeline funnel dashboard."""
-
-    @pytest.mark.unit
-    def test_content_quality_counter_exists(self):
-        from anveshak.scraper.metrics import scraper_content_quality_total
-
-        assert scraper_content_quality_total._name == "scraper_content_quality"
-
-    @pytest.mark.unit
-    def test_content_quality_counter_labels(self):
-        from anveshak.scraper.metrics import scraper_content_quality_total
-
-        assert "quality" in scraper_content_quality_total._labelnames
-        assert "gate" in scraper_content_quality_total._labelnames
-
-    @pytest.mark.unit
-    def test_content_quality_counter_increments(self):
-        from anveshak.scraper.metrics import REGISTRY, scraper_content_quality_total
-
-        scraper_content_quality_total.labels(quality="good", gate="passed").inc()
-        val = REGISTRY.get_sample_value(
-            "scraper_content_quality_total",
-            {"quality": "good", "gate": "passed"},
-        )
-        assert val is not None and val >= 1.0
 
     @pytest.mark.unit
     def test_url_seen_skip_counter_exists(self):

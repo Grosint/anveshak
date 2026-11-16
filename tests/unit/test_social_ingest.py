@@ -242,7 +242,7 @@ class TestIngestRawItem:
 
     @pytest.mark.asyncio
     async def test_insert_sql_passes_org_id(self):
-        """SQL_INSERT_CONTENT has 17 params — org_id is $16, published_at is $17."""
+        """SQL_INSERT_CONTENT has 20 params: org_id is $16, published_at $17, verdict $18-$20."""
         from anveshak.social.ingest import ingest_raw_item
 
         raw = _make_raw_item()
@@ -265,11 +265,11 @@ class TestIngestRawItem:
             org_id="org_cyber",
         )
         assert result is True
-        # Verify INSERT call received 17 args (SQL has $1-$17)
+        # Verify INSERT call received 20 args (SQL has $1-$20)
         insert_call = conn.fetchrow.call_args_list[1]
         insert_args = insert_call.args
         # First arg is SQL string, rest are positional params
-        assert len(insert_args) == 18  # SQL + 17 params
+        assert len(insert_args) == 21  # SQL + 20 params
         assert insert_args[16] == "org_cyber"  # $16 = org_id
 
     @pytest.mark.asyncio
@@ -292,7 +292,7 @@ class TestIngestRawItem:
         assert result is True
         insert_call = conn.fetchrow.call_args_list[1]
         insert_args = insert_call.args
-        assert len(insert_args) == 18  # SQL + 17 params
+        assert len(insert_args) == 21  # SQL + 20 params
         assert insert_args[16] is None  # $16 = org_id defaults to None
         # $17 = published_at. The fixture RawItem sets none, so it stays NULL
         # rather than inheriting the collection time.
@@ -422,3 +422,42 @@ class TestExtraLabels:
         labels = json.loads(next(a for a in insert_args if isinstance(a, str) and "domain" in a))
         assert labels["classification"] == "OPEN"
         assert labels["owner_org"] == "anveshak"
+
+
+class TestQualityVerdictAtInsert:
+    """Social items are classified before insert, not defaulted to good (ADR 0011)."""
+
+    async def _insert_args(self, raw):
+        from unittest.mock import patch
+
+        from anveshak.social.ingest import ingest_raw_item
+
+        pool, conn = _mock_pool()
+        conn.fetchrow = AsyncMock(side_effect=[_make_source_row(), {"id": "ci-q"}])
+        with patch("anveshak.social.ingest._download_media_attachments", new=AsyncMock()):
+            await ingest_raw_item(raw, "topic-1", pool, AsyncMock(), "reddit-v1")
+        return conn.fetchrow.call_args_list[1].args
+
+    @pytest.mark.asyncio
+    async def test_short_text_post_is_low_quality(self):
+        from anveshak.quality import current_ruleset
+
+        args = await self._insert_args(_make_raw_item(raw_text="UAV spotted near border"))
+        assert args[18:21] == ("low_quality", "too_short", current_ruleset())
+
+    @pytest.mark.asyncio
+    async def test_post_with_media_is_exempt(self):
+        raw = _make_raw_item(
+            raw_text="lol look", media_urls=["https://example.com/image.jpg"]
+        )
+        args = await self._insert_args(raw)
+        assert args[18:20] == ("good", "exempt_media")
+
+    @pytest.mark.asyncio
+    async def test_real_post_passes_as_a_social_post(self):
+        text = (
+            "Police refused permission for the march on Friday and the organisers "
+            "said they would gather at the station regardless of the order."
+        )
+        args = await self._insert_args(_make_raw_item(raw_text=text))
+        assert args[18:20] == ("good", "passed")

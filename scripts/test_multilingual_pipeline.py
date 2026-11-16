@@ -161,8 +161,10 @@ SQL_INSERT = """
     INSERT INTO content_items (
         id, topic_id, source_id, raw_text, clean_text, language,
         content_hash, url, captured_at, credibility_score_at_capture,
-        created_at, updated_at, labels, content_quality, clean_hash, title, org_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'org-test')
+        created_at, updated_at, labels, content_quality, clean_hash, title, org_id,
+        quality_gate, quality_ruleset
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'org-test',
+              $17, $18)
     RETURNING id
 """
 
@@ -207,6 +209,11 @@ async def _insert_item(pool, text: str, lang: str, url: str) -> str:
     content_hash = _compute_hash(text)
     now = datetime.now(UTC)
     labels = '{"classification":"OPEN","domain":"test","owner_org":"anveshak"}'
+    # Classified like any web page, so a test text the classifier rejects shows
+    # up as a skipped item rather than as an analysis no real item would get.
+    from anveshak.quality import ContentOrigin, classify
+
+    verdict = classify(text, text, origin=ContentOrigin.SCRAPED_PAGE)
     async with pool.acquire() as conn:
         await conn.fetchrow(
             SQL_INSERT,
@@ -223,9 +230,11 @@ async def _insert_item(pool, text: str, lang: str, url: str) -> str:
             now,
             now,
             labels,
-            "good",
+            verdict.quality,
             content_hash,
             "Test",
+            verdict.gate,
+            verdict.ruleset,
         )
     return item_id
 

@@ -79,8 +79,8 @@ async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding
             """INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING""",
             item_id,
             topic_id,
@@ -484,8 +484,8 @@ class TestScraperToAnalystSeam:
         emb = _random_embedding(seed=800)
         embedding_str = "[" + ",".join(f"{x:.8f}" for x in emb) + "]"
 
-        # Insert using scraper's exact SQL (18 params: content_quality,
-        # clean_hash, title, org_id, published_at)
+        # Insert using scraper's exact SQL (20 params: the verdict, clean_hash,
+        # title, org_id, published_at)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
                 SQL_INSERT_CONTENT,
@@ -503,10 +503,12 @@ class TestScraperToAnalystSeam:
                 now,  # $12: updated_at
                 LABELS_JSON,  # $13: labels
                 "good",  # $14: content_quality
-                clean_hash,  # $15: clean_hash
-                "Test Article",  # $16: title
-                "org-integration-test",  # $17: org_id
-                None,  # $18: published_at — a crawled page states none
+                "passed",  # $15: quality_gate
+                "test:fixture",  # $16: quality_ruleset
+                clean_hash,  # $17: clean_hash
+                "Test Article",  # $18: title
+                "org-integration-test",  # $19: org_id
+                None,  # $20: published_at — a crawled page states none
             )
             assert result is not None, "Scraper INSERT returned nothing (content_hash conflict?)"
 
@@ -572,8 +574,8 @@ class TestSocialToAnalystSeam:
         emb = _random_embedding(seed=810)
         embedding_str = "[" + ",".join(f"{x:.8f}" for x in emb) + "]"
 
-        # Insert using social's exact SQL (17 params — forwarded_from, org_id,
-        # published_at)
+        # Insert using social's exact SQL (20 params: forwarded_from, org_id,
+        # published_at, the verdict)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
                 SOCIAL_INSERT,
@@ -594,6 +596,9 @@ class TestSocialToAnalystSeam:
                 None,  # $15: forwarded_from_channel_name
                 "org-integration-test",  # $16: org_id
                 None,  # $17: published_at — this fixture states none
+                "good",  # $18: content_quality
+                "passed",  # $19: quality_gate
+                "test:fixture",  # $20: quality_ruleset
             )
             assert result is not None, "Social INSERT returned nothing"
 

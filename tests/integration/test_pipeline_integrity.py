@@ -133,8 +133,8 @@ async def _insert_raw_content(
             INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{embedding_str}'::vector,$11,$12,$13,$14)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{embedding_str}'::vector,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING
             """,
             item_id,
@@ -283,8 +283,8 @@ async def test_content_dedup_prevents_double_counting(db_pool, pipeline_topic, p
                 INSERT INTO content_items (
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
-                    created_at, updated_at, labels, org_id
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                    created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 item_id,

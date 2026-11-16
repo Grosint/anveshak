@@ -286,12 +286,16 @@ async def insert_content_item(
     language: str = "en",
     cluster_id: str | None = None,
     org_id: str = TEST_ORG_ID,
+    content_quality: str = "good",
+    quality_gate: str = "passed",
 ) -> str:
     """Insert a content_item directly (simulates scraper output).
 
     Returns the item_id. If content_hash collides, returns the id but row is a no-op.
     """
     import hashlib
+
+    from anveshak.quality import current_ruleset
 
     item_id = str(uuid.uuid4())
     now = datetime.now(UTC)
@@ -306,8 +310,10 @@ async def insert_content_item(
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
                 {embedding_col}narrative_cluster_id,
-                org_id, created_at, updated_at, labels
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14,$15)
+                org_id, created_at, updated_at, labels,
+                content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14,$15,
+                      $16,$17,$18)
             ON CONFLICT(content_hash) DO NOTHING
         """
         if embedding is not None:
@@ -335,5 +341,8 @@ async def insert_content_item(
             now,
             now,
             LABELS_JSON,
+            content_quality,
+            quality_gate,
+            current_ruleset(),
         )
     return item_id

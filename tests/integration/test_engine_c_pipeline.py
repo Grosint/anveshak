@@ -177,8 +177,8 @@ SQL_INSERT_CONTENT_ITEM = """
         (id, topic_id, source_id, raw_text, clean_text,
          content_hash, url, captured_at, language,
          credibility_score_at_capture,
-         created_at, updated_at, labels, org_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'good', 'passed', 'test:fixture')
 """
 
 SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """

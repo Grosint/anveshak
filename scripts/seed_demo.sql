@@ -219,7 +219,7 @@ WHERE id IN (
 INSERT INTO content_items (
     id, topic_id, source_id, url, raw_text, clean_text, content_hash,
     language, captured_at, published_at, credibility_score_at_capture,
-    labels, created_at, updated_at, org_id
+    labels, created_at, updated_at, org_id, content_quality, quality_gate, quality_ruleset
 )
 VALUES
 (
@@ -237,7 +237,10 @@ VALUES
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "b0000000-0000-0000-0000-000000000001"}'::jsonb,
     NOW(),
     NOW(),
-    'org-anshul'
+    'org-anshul',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 (
     'e0000000-0000-0000-0000-000000000002',
@@ -254,7 +257,10 @@ VALUES
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "b0000000-0000-0000-0000-000000000002"}'::jsonb,
     NOW(),
     NOW(),
-    'org-anshul'
+    'org-anshul',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- Second, independent report of the Hotan deployment. The UAV topic has a
 -- signal_threshold of 2, so this is what gives the Signal engine something
@@ -275,7 +281,10 @@ VALUES
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "b0000000-0000-0000-0000-000000000002"}'::jsonb,
     NOW(),
     NOW(),
-    'org-anshul'
+    'org-anshul',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 (
     'e0000000-0000-0000-0000-000000000003',
@@ -292,7 +301,10 @@ VALUES
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "b0000000-0000-0000-0000-000000000003"}'::jsonb,
     NOW(),
     NOW(),
-    'org-anshul'
+    'org-anshul',
+    'good',
+    'passed',
+    '1:427ba3ee'
 ),
 -- The same fabricated video carried by a second, independent source. Two
 -- sources on one narrative is what the disinformation topic''s threshold of 2
@@ -312,7 +324,10 @@ VALUES
     '{"classification": "OPEN", "domain": "osint", "owner_org": "anveshak", "topic_id": "b0000000-0000-0000-0000-000000000003"}'::jsonb,
     NOW(),
     NOW(),
-    'org-anshul'
+    'org-anshul',
+    'good',
+    'passed',
+    '1:427ba3ee'
 )
 ON CONFLICT (content_hash) DO NOTHING;
 

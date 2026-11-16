@@ -44,50 +44,55 @@ async def scenario(db_pool, make_topic, make_source, other_org):
     theirs = str(uuid.uuid4())
     created_content: list[str] = []
 
-    async with db_pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO topics (id, name, keywords, signal_threshold, status,
-                                org_id, created_at, updated_at, labels)
-            VALUES ($1, 'Integration Test Topic actor theirs', '{}', 2, 'active', $2,
-                    NOW(), NOW(),
-                    '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
-            """,
-            theirs,
-            OTHER_ORG_ID,
-        )
+    # Teardown runs even when setup fails part-way, so a failed insert cannot
+    # leave the other organisation's topic behind and break every later run.
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO topics (id, name, keywords, signal_threshold, status,
+                                    org_id, created_at, updated_at, labels)
+                VALUES ($1, 'Integration Test Topic actor theirs', '{}', 2, 'active', $2,
+                        NOW(), NOW(),
+                        '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
+                """,
+                theirs,
+                OTHER_ORG_ID,
+            )
 
-        for topic_id, org_id, count in ((mine, TEST_ORG_ID, 3), (theirs, OTHER_ORG_ID, 5)):
-            for i in range(count):
-                content_id = str(uuid.uuid4())
-                created_content.append(content_id)
-                await conn.execute(
-                    """
-                    INSERT INTO content_items (
-                        id, topic_id, source_id, org_id, raw_text, clean_text,
-                        content_hash, captured_at, published_at, labels
+            for topic_id, org_id, count in ((mine, TEST_ORG_ID, 3), (theirs, OTHER_ORG_ID, 5)):
+                for i in range(count):
+                    content_id = str(uuid.uuid4())
+                    created_content.append(content_id)
+                    await conn.execute(
+                        """
+                        INSERT INTO content_items (
+                            id, topic_id, source_id, org_id, raw_text, clean_text,
+                            content_hash, captured_at, published_at, labels, content_quality, quality_gate, quality_ruleset
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9::jsonb, 'good', 'passed', 'test:fixture')
+                        """,
+                        content_id,
+                        topic_id,
+                        source_id,
+                        org_id,
+                        f"post {content_id}",
+                        content_id,
+                        datetime.now(UTC),
+                        datetime.now(UTC) - timedelta(days=i),
+                        '{"classification":"OPEN","domain":"social","owner_org":"anveshak",'
+                        f'"author_handle":"@{HANDLE}",'
+                        '"engagement":{"likes":10,"views":100}}',
                     )
-                    VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9::jsonb)
-                    """,
-                    content_id,
-                    topic_id,
-                    source_id,
-                    org_id,
-                    f"post {content_id}",
-                    content_id,
-                    datetime.now(UTC),
-                    datetime.now(UTC) - timedelta(days=i),
-                    '{"classification":"OPEN","domain":"social","owner_org":"anveshak",'
-                    f'"author_handle":"@{HANDLE}",'
-                    '"engagement":{"likes":10,"views":100}}',
-                )
 
-    yield {"mine": mine, "theirs": theirs}
-
-    async with db_pool.acquire() as conn:
-        await conn.execute("DELETE FROM content_items WHERE id = ANY($1::text[])", created_content)
-        await conn.execute("DELETE FROM topics WHERE id = $1", theirs)
-        await conn.execute("DELETE FROM organizations WHERE id = $1", OTHER_ORG_ID)
+        yield {"mine": mine, "theirs": theirs}
+    finally:
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM content_items WHERE id = ANY($1::text[])", created_content
+            )
+            await conn.execute("DELETE FROM topics WHERE id = $1", theirs)
+            await conn.execute("DELETE FROM organizations WHERE id = $1", OTHER_ORG_ID)
 
 
 class TestActorViewIsolation:

@@ -348,8 +348,8 @@ async def test_deepfake_score_zero_vs_null_distinction(db_pool, make_topic, make
                 INSERT INTO content_items (
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
-                    org_id, created_at, updated_at, labels
-                ) VALUES ($1,$2,$3,'t','t','en',$4,'https://x.com',$5,80.0,$6,$7,$8,$9)
+                    org_id, created_at, updated_at, labels, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,'t','t','en',$4,'https://x.com',$5,80.0,$6,$7,$8,$9, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 item_id,

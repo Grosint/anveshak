@@ -42,10 +42,10 @@ async def test_deepfake_amplifier_reduces_source_credibility(db_pool, make_topic
         await conn.execute(
             """
             INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,
-                                       content_hash, url, labels, org_id)
+                                       content_hash, url, labels, org_id, content_quality, quality_gate, quality_ruleset)
             VALUES ($1, $2, $3, 'deepfake test content', 'deepfake test content',
                     $4, 'http://deepfake-test.example.com/post',
-                    $5::jsonb, $6)
+                    $5::jsonb, $6, 'good', 'passed', 'test:fixture')
         """,
             ci_id,
             topic_id,

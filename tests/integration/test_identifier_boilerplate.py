@@ -41,9 +41,9 @@ async def _seed_item(
             """
             INSERT INTO content_items (
                 id, topic_id, source_id, narrative_cluster_id, org_id,
-                raw_text, clean_text, content_hash, captured_at, labels
+                raw_text, clean_text, content_hash, captured_at, labels, content_quality, quality_gate, quality_ruleset
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9::jsonb)
+            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9::jsonb, 'good', 'passed', 'test:fixture')
             """,
             item_id,
             topic_id,
