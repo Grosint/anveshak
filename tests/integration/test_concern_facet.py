@@ -14,16 +14,12 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 async def _seed_cluster(db_pool, topic_id, source_id, *, label, isc, items, concern):
     cluster_id = str(uuid.uuid4())
-    concern_json = (
-        f'{{"classification":"OPEN","domain":"osint","owner_org":"anveshak","concern":{concern}}}'
-        if concern
-        else LABELS
-    )
+    concern_json = {**LABELS, "concern": concern} if concern else LABELS
     async with db_pool.acquire() as conn:
         await conn.execute(
             """
@@ -74,7 +70,7 @@ async def seeded(db_pool, make_topic, make_source):
         label="Wide spread",
         isc=6,
         items=3,
-        concern='{"financial_fraud": 2}',
+        concern={"financial_fraud": 2},
     )
     mid = await _seed_cluster(
         db_pool, topic_id, source_id, label="Mid spread", isc=4, items=3, concern=None
@@ -86,7 +82,7 @@ async def seeded(db_pool, make_topic, make_source):
         label="Narrow spread",
         isc=2,
         items=3,
-        concern='{"financial_fraud": 9}',
+        concern={"financial_fraud": 9},
     )
 
     yield {"topic_id": topic_id, "wide": wide, "mid": mid, "narrow": narrow}

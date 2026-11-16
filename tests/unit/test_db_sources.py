@@ -90,7 +90,7 @@ async def test_update_credibility_calls_both_sqls(mock_conn):
         "deepfake amplification",
         "user:analyst1",
         now,
-        '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+        {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
     )
     assert mock_conn.execute.await_count == 2
     calls = [c[0][0] for c in mock_conn.execute.call_args_list]

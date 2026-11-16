@@ -28,7 +28,7 @@ from ..pagination import paginate_rows
 router = APIRouter(prefix="/api/v1/sources", tags=["sources"])
 log = structlog.get_logger(__name__)
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 # A probe reads enough of a document to judge it. The host is the one being
 # judged, so the size of its answer is not ours to choose.
 _MAX_PROBE_BYTES = 8 * 1024 * 1024
@@ -213,7 +213,7 @@ async def create_source(
             req.platform,
             score,
             now,
-            _LABELS_JSON,
+            _LABELS,
             org_id=org_id,
         )
         if basis == "rubric" and declaration is not None:
@@ -225,7 +225,7 @@ async def create_source(
                 reason=rubric.reason_for(declaration),
                 changed_by=rubric_changed_by(rubric.version),
                 now=now,
-                labels_json=_LABELS_JSON,
+                labels=_LABELS,
                 org_id=org_id,
             )
     # Write initial health status
@@ -370,7 +370,7 @@ async def update_credibility(
             reason,
             f"user:{user['sub']}",
             now,
-            _LABELS_JSON,
+            _LABELS,
         )
     await audit_db.log_action(
         db,

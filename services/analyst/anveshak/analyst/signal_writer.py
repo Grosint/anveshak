@@ -20,7 +20,6 @@ only the orchestrator.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
@@ -93,15 +92,8 @@ async def earlier_signal_evidence(
     signal_type: str,
     now: datetime,
 ) -> list[dict[str, Any]]:
-    """The evidence of every signal of this type on the cluster up to `now`, oldest first.
-
-    The column comes back decoded or as text depending on whether the pool
-    registered a jsonb codec, so both are read.
-    """
+    """The evidence of every signal of this type on the cluster up to `now`, oldest first."""
     row = await conn.fetchrow(SQL_EARLIER_SIGNAL_EVIDENCE, cluster_id, signal_type, now)
     if row is None:
         return []
-    value = row["evidence"]
-    if isinstance(value, str):
-        value = json.loads(value)
-    return [e for e in value if isinstance(e, dict)]
+    return [e for e in row["evidence"] if isinstance(e, dict)]

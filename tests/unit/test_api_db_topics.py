@@ -5,7 +5,6 @@ Validates parameter ordering, label parsing, and filter composition.
 
 from __future__ import annotations
 
-import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -35,7 +34,7 @@ def _make_row(**overrides) -> dict:
         "platform": "web",
         "backfilled": False,
         "duplicate_count": 1,
-        "labels": json.dumps({"sentiment": {"compound": 0.5}, "keywords": ["osint", "defence"]}),
+        "labels": {"sentiment": {"compound": 0.5}, "keywords": ["osint", "defence"]},
     }
     base.update(overrides)
     return base
@@ -136,27 +135,6 @@ async def test_get_topic_content_param_order_with_all_filters(mock_conn: AsyncMo
 
 
 # ---- Test 4: Labels column returns JSON string -> parsed to dict ----
-
-
-@pytest.mark.unit
-async def test_get_topic_content_labels_as_string(mock_conn: AsyncMock) -> None:
-    """When labels is a JSON string, it should be parsed and sentiment/keywords extracted."""
-    labels_str = json.dumps({"sentiment": {"compound": -0.3}, "keywords": ["crisis"]})
-    mock_conn.fetch = AsyncMock(return_value=[_make_row(labels=labels_str)])
-
-    result = await get_topic_content(
-        conn=mock_conn,
-        topic_id=TOPIC_ID,
-        limit=10,
-        offset=0,
-        has_embedding=None,
-        platform=None,
-    )
-
-    assert result[0]["sentiment"] == {"compound": -0.3}
-    assert result[0]["keywords"] == ["crisis"]
-    # labels key should NOT be in the final dict (it's popped)
-    assert "labels" not in result[0]
 
 
 # ---- Test 5: Labels column returns dict directly ----

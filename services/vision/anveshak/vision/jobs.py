@@ -512,9 +512,8 @@ async def run_yolo(ctx: dict, media_asset_id: str) -> dict:
         yolo_detections = yolo.to_jsonb(detections)
         high_interest = yolo.high_interest_labels(detections)
 
-        # Upsert yolo_detections into vision_results
-        import json
-
+        # Upsert yolo_detections into vision_results. The list is passed as is;
+        # the jsonb codec serialises it (ADR 0012).
         await conn.execute(
             """
             INSERT INTO vision_results (id, media_asset_id, yolo_detections, labels)
@@ -525,7 +524,7 @@ async def run_yolo(ctx: dict, media_asset_id: str) -> dict:
         """,
             str(__import__("uuid").uuid4()),
             media_asset_id,
-            json.dumps(yolo_detections),
+            yolo_detections,
         )
 
         if high_interest:
@@ -572,8 +571,6 @@ async def run_clip(ctx: dict, media_asset_id: str, categories: list[str]) -> dic
         clip_results = await asyncio.to_thread(clip.classify, image_bytes, categories)
         clip_labels = clip.to_jsonb(clip_results)
 
-        import json
-
         await conn.execute(
             """
             INSERT INTO vision_results (id, media_asset_id, clip_labels, labels)
@@ -584,7 +581,7 @@ async def run_clip(ctx: dict, media_asset_id: str, categories: list[str]) -> dic
         """,
             str(__import__("uuid").uuid4()),
             media_asset_id,
-            json.dumps(clip_labels),
+            clip_labels,
         )
 
     log.info(

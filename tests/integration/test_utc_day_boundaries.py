@@ -15,7 +15,6 @@ pytest.mark.integration - requires running PostgreSQL.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -24,7 +23,7 @@ from datetime import UTC, datetime, time, timedelta
 import asyncpg
 import pytest
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -69,7 +68,7 @@ async def _insert_item(
     source_id: str,
     captured_at: datetime,
     published_at: datetime | None,
-    labels: str = LABELS_JSON,
+    labels: dict = TEST_LABELS,
     narrative_cluster_id: str | None = None,
 ) -> str:
     item_id = str(uuid.uuid4())
@@ -161,7 +160,7 @@ class TestActorActivity:
         topic_id = await make_topic(name="Integration Test Topic utc actor")
         source_id = await make_source(name="Test Source utc actor", platform="twitter")
         day = datetime.now(UTC) - timedelta(days=3)
-        labels = json.dumps({**json.loads(LABELS_JSON), "author_handle": f"@{HANDLE}"})
+        labels = {**TEST_LABELS, "author_handle": f"@{HANDLE}"}
         async with db_pool.acquire() as conn:
             # One dated item, and one whose activity falls back to capture time.
             await _insert_item(
@@ -200,7 +199,7 @@ class TestLocationTimeline:
                 VALUES ($1, 'GPE', 20.0, 78.0, 0.9, 'geonamescache', $2::jsonb)
                 """,
                 PLACE,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         yield PLACE
         async with db_pool.acquire() as conn:
@@ -233,7 +232,7 @@ class TestLocationTimeline:
                 str(uuid.uuid4()),
                 item_id,
                 place,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         async with _session_in(db_pool, SESSION_TIME_ZONE) as conn:
@@ -265,7 +264,7 @@ class TestContentArchiveMonth:
                 """,
                 cluster_id,
                 topic_id,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             item_id = await _insert_item(
                 conn,

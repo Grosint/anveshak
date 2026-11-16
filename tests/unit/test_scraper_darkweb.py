@@ -114,36 +114,28 @@ class TestDarkwebSQLFilter:
 
 class TestDarkwebLabels:
     def test_darkweb_labels_classification_restricted(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["classification"] == "RESTRICTED"
 
     def test_darkweb_labels_domain_darkweb(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["domain"] == "darkweb"
 
     def test_darkweb_labels_has_owner_org(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["owner_org"] == "anveshak"
 
     def test_web_labels_classification_open(self):
         """Web labels must remain OPEN — dark web change must not affect them."""
-        import json
+        from anveshak.scraper.jobs import _LABELS
 
-        from anveshak.scraper.jobs import _LABELS_JSON
-
-        labels = json.loads(_LABELS_JSON)
+        labels = _LABELS
         assert labels["classification"] == "OPEN"
 
 

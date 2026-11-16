@@ -25,11 +25,11 @@ import asyncpg
 import httpx
 import pytest
 from anveshak.api.auth.jwt import create_access_token
-from anveshak.api.db.pool import _init_connection, get_db
+from anveshak.api.db.pool import get_db
 from anveshak.api.main import app
-from anveshak.db import DBConnection
+from anveshak.db import DBConnection, create_db_pool
 
-from tests.conftest import LABELS_JSON, POSTGRES_URL, TEST_ORG_ID
+from tests.conftest import POSTGRES_URL, TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -39,7 +39,7 @@ CASE_NUMBER = re.compile(r"^TRK-\d{4}-(\d{4,})$")
 @pytest.fixture
 async def api_pool() -> AsyncIterator[asyncpg.Pool]:
     """A pool opened as the API opens its own, with the jsonb codec registered."""
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3, init=_init_connection)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     yield pool
     await pool.close()
 
@@ -76,7 +76,7 @@ async def users(db_pool, ensure_org) -> AsyncIterator[dict[str, dict[str, str]]]
                 account["username"],
                 role,
                 TEST_ORG_ID,
-                LABELS_JSON,
+                TEST_LABELS,
             )
     yield accounts
     async with db_pool.acquire() as conn:
@@ -207,7 +207,7 @@ async def outsider(db_pool) -> AsyncIterator[dict[str, str]]:
             "labels) VALUES ($1, $1, $1, true, NOW(), NOW(), $2::jsonb) "
             "ON CONFLICT (id) DO NOTHING",
             OTHER_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         await conn.execute(
             """
@@ -218,7 +218,7 @@ async def outsider(db_pool) -> AsyncIterator[dict[str, str]]:
             account["id"],
             account["username"],
             OTHER_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield account
     async with db_pool.acquire() as conn:
@@ -275,7 +275,7 @@ class TestACaseNeverNamesAnotherOrganisationsUser:
                 "UPDATE tracker_audit_log SET actor_id = $1, detail = $2::jsonb "
                 "WHERE tracker_id = $3 AND action = 'assigned'",
                 outsider["id"],
-                f'{{"assigned_to": "{outsider["id"]}"}}',
+                {"assigned_to": outsider["id"]},
                 case_id,
             )
             await conn.execute(

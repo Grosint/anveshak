@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 import uuid
@@ -45,6 +44,7 @@ from typing import Optional
 
 import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 from anveshak.source_rubric import CHANGED_BY_PREFIX, load_rubric, rubric_changed_by
 
 log = structlog.get_logger(__name__)
@@ -58,7 +58,7 @@ __all__ = ["CHANGED_BY_PREFIX", "apply_rubric", "changed_by", "decide"]
 # nothing. Credibility is stored to two decimal places.
 EPSILON = 0.01
 
-_LABELS_JSON = json.dumps({"classification": "OPEN", "domain": "osint"})
+_LABELS = {"classification": "OPEN", "domain": "osint"}
 
 # ---------------------------------------------------------------------------
 # SQL - module-level constants
@@ -234,7 +234,7 @@ async def apply_rubric(
                             reason,
                             author,
                             now,
-                            _LABELS_JSON,
+                            _LABELS,
                             row["org_id"],
                         )
                     log.info(
@@ -281,7 +281,7 @@ def _report(outcomes: list[Outcome], *, apply_changes: bool, org_id: Optional[st
 
 
 async def _run(args: argparse.Namespace) -> int:
-    pool = await asyncpg.create_pool(args.postgres_url, min_size=1, max_size=2)
+    pool = await create_db_pool(args.postgres_url, min_size=1, max_size=2)
     if pool is None:
         print("Could not open a connection pool.", file=sys.stderr)
         return 1

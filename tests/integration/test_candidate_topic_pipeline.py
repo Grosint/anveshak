@@ -18,7 +18,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 def _unit_vector(seed: int, base: np.ndarray | None = None, noise: float = 0.03):
@@ -46,7 +46,7 @@ async def watch_space(db_pool, ensure_org):
             """,
             topic_id,
             TEST_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield topic_id
     async with db_pool.acquire() as conn:
@@ -85,7 +85,7 @@ async def _make_cluster(
             item_count,
             len(source_ids),
             _vector_literal(base),
-            LABELS_JSON,
+            TEST_LABELS,
         )
         for i in range(item_count):
             await conn.execute(
@@ -104,8 +104,7 @@ async def _make_cluster(
                 TEST_ORG_ID,
                 f"item {seed}-{i}",
                 f"{cluster_id}-{i}",
-                f'{{"classification":"OPEN","domain":"osint","owner_org":"anveshak",'
-                f'"author_handle":"@account{i % 4}"}}',
+                {**TEST_LABELS, "author_handle": f"@account{i % 4}"},
             )
     return cluster_id, base
 
@@ -224,7 +223,7 @@ class TestPromotionGating:
                 str(uuid.uuid4()),
                 existing_topic,
                 _vector_literal(shared),
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         sources = [await make_source(name=f"Test Source redis {i}") for i in range(3)]
@@ -445,7 +444,7 @@ class TestAcceptancePopulatesTheTopic:
                 None,
                 None,
                 datetime.now(UTC),
-                LABELS_JSON,
+                TEST_LABELS,
                 org_id=TEST_ORG_ID,
                 parent_topic_id=candidate["watch_space_id"],
             )

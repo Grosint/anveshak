@@ -240,13 +240,6 @@ async def list_recent_vision_jobs(
     jobs = []
     for r in rows:
         result = r["result"] or {}
-        if isinstance(result, str):
-            import json as _json
-
-            try:
-                result = _json.loads(result)
-            except Exception:
-                result = {}
         yolo = result.get("yolo_detections") or []
         jobs.append(
             {

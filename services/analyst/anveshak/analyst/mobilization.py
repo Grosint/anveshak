@@ -17,7 +17,6 @@ issue #34 and ships disabled unless it clears its acceptance bar.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from collections import defaultdict
@@ -677,7 +676,7 @@ async def check_mobilization_calls(
                 cluster_id,
                 _SIGNAL_TYPE_MOBILIZATION,
                 description,
-                json.dumps(evidence),
+                evidence,
                 now,
             )
             analyst_signals_fired_total.labels(severity="MEDIUM").inc()

@@ -30,7 +30,7 @@ from anveshak.clock import ClockOverrideRefusedError
 # clustering window excludes all of it when measured from the wall clock.
 REPLAY_TIME = datetime(2026, 5, 20, 9, 30, tzinfo=UTC)
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +110,7 @@ async def _insert_item(
             f"https://example.com/{uuid.uuid4()}",
             captured_at,
             embedding_str,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
     return item_id

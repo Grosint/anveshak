@@ -64,6 +64,7 @@ from typing import Awaitable, Callable, Iterable, Sequence
 
 import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 
@@ -1018,7 +1019,7 @@ async def _run(args: argparse.Namespace) -> int:
     items = load_corpus(args.corpus)
     print(f"  corpus read: {len(items)} items from {args.corpus}", flush=True)
 
-    pool = await asyncpg.create_pool(args.postgres_url, min_size=1, max_size=4)
+    pool = await create_db_pool(args.postgres_url, min_size=1, max_size=4)
     if pool is None:
         print("Could not open a database pool", file=sys.stderr)
         return 1

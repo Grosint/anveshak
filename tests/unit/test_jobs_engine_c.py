@@ -12,7 +12,6 @@ pytest.mark.unit -- no external dependencies, no DB, no network.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -373,7 +372,7 @@ class TestAnalyseContentTemplateMatchInLabels:
         assert len(update_calls) >= 1, "SQL_UPDATE_CONTENT_NLP not called"
 
         # $5 = labels_json
-        labels = json.loads(update_calls[0].args[5])
+        labels = update_calls[0].args[5]
         assert labels.get("scam_template") == "investment_fraud", (
             f"labels must contain scam_template, got {labels}"
         )
@@ -432,7 +431,7 @@ class TestAnalyseContentNoTemplateMatch:
         ]
         assert len(update_calls) >= 1
 
-        labels = json.loads(update_calls[0].args[5])
+        labels = update_calls[0].args[5]
         assert "scam_template" not in labels, (
             "labels should NOT contain scam_template when no match"
         )

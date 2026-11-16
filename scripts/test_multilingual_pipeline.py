@@ -208,7 +208,7 @@ async def _insert_item(pool, text: str, lang: str, url: str) -> str:
     item_id = str(uuid.uuid4())
     content_hash = _compute_hash(text)
     now = datetime.now(UTC)
-    labels = '{"classification":"OPEN","domain":"test","owner_org":"anveshak"}'
+    labels = {"classification": "OPEN", "domain": "test", "owner_org": "anveshak"}
     # Classified like any web page, so a test text the classifier rejects shows
     # up as a skipped item rather than as an analysis no real item would get.
     from anveshak.quality import ContentOrigin, classify
@@ -631,11 +631,11 @@ async def test_cross_language_clustering(pool) -> tuple[dict, list[str]]:
 
 
 async def main():
-    import asyncpg
     from anveshak.analyst.embeddings import load_encoder
 
     # Load models at startup (same as production worker)
     from anveshak.analyst.nlp import load_models
+    from anveshak.db import create_db_pool
 
     load_models()
     load_encoder()
@@ -643,7 +643,7 @@ async def main():
     postgres_url = os.environ.get(
         "POSTGRES_URL", "postgresql://anveshak:anveshak@postgres:5432/anveshak"
     )
-    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=3)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=3)
 
     await _setup(pool)
 

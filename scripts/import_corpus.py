@@ -55,6 +55,7 @@ from urllib.parse import urlparse
 
 import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 from anveshak.social.adapters.base import RawItem
 from anveshak.social.ingest import ingest_raw_item
 from anveshak.source_rubric import creation_score
@@ -425,14 +426,14 @@ class ImportSummary:
     missing: int = 0
 
 
-def _source_labels(org_id: str) -> str:
+def _source_labels(org_id: str) -> dict[str, str]:
     """Classification labels for a Source the import creates.
 
     owner_org is the organisation the row is written with, matching the Watch
     Space seeder: pinning it to a constant made the label disagree with the row
     for every organisation except the default.
     """
-    return json.dumps({"classification": "OPEN", "domain": "osint", "owner_org": org_id})
+    return {"classification": "OPEN", "domain": "osint", "owner_org": org_id}
 
 
 def _creation_score(handle: str, source: CorpusSource) -> float:
@@ -664,7 +665,7 @@ async def _run(args: argparse.Namespace) -> int:
     items = load_corpus(args.corpus)
     print(f"  [1/3] corpus read: {len(items)} items from {args.corpus}")
 
-    pool = await asyncpg.create_pool(args.postgres_url, min_size=1, max_size=4)
+    pool = await create_db_pool(args.postgres_url, min_size=1, max_size=4)
     if pool is None:
         print("Could not open a database pool", file=sys.stderr)
         return 1

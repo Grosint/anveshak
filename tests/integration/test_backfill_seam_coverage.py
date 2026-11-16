@@ -16,7 +16,6 @@ Run with:
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 
@@ -25,7 +24,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +48,7 @@ def _similar_embedding(base: list[float], seed: int, noise: float = 0.02) -> lis
 
 
 async def _insert_content(
-    pool, topic_id, source_id, text, embedding, language="en", labels_json=LABELS_JSON
+    pool, topic_id, source_id, text, embedding, language="en", labels=TEST_LABELS
 ):
     """Insert content_item with embedding. Returns item_id."""
     from tests.conftest import insert_content_item
@@ -66,7 +65,7 @@ async def _insert_content(
     )
 
 
-async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding, labels_str):
+async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding, labels):
     """Insert content_item with custom labels JSON (for sentiment/keywords)."""
     item_id = str(uuid.uuid4())
     now = datetime.now(UTC)
@@ -95,7 +94,7 @@ async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding
             embedding_str,
             now,
             now,
-            labels_str,
+            labels,
             "org-integration-test",
         )
     return item_id
@@ -197,7 +196,7 @@ class TestCrossVerifyBackfilled:
                 centroid_str,
                 2,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             # Assign items to the cluster
             await conn.execute(
@@ -279,7 +278,7 @@ class TestBackfillAPIEntities:
                 "Xi Jinping",
                 0.92,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Backfill to Topic B
@@ -322,14 +321,12 @@ class TestBackfillAPISentimentTrend:
         source = await make_source(name="Source", platform="web")
 
         # Topic B's own items: positive sentiment
-        positive_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "sentiment": {"compound": 0.5},
-            }
-        )
+        positive_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "sentiment": {"compound": 0.5},
+        }
         for i in range(2):
             await _insert_content_with_labels(
                 db_pool,
@@ -337,18 +334,16 @@ class TestBackfillAPISentimentTrend:
                 source,
                 f"Positive development at border region edition {i} unique text {uuid.uuid4().hex[:8]}",
                 embedding=_random_embedding(seed=711 + i),
-                labels_str=positive_labels,
+                labels=positive_labels,
             )
 
         # Topic A's items: negative sentiment, backfilled to Topic B
-        negative_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "sentiment": {"compound": -0.8},
-            }
-        )
+        negative_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "sentiment": {"compound": -0.8},
+        }
         for i in range(2):
             item_id = await _insert_content_with_labels(
                 db_pool,
@@ -356,7 +351,7 @@ class TestBackfillAPISentimentTrend:
                 source,
                 f"Negative incident at border region edition {i} unique text {uuid.uuid4().hex[:8]}",
                 embedding=_random_embedding(seed=721 + i),
-                labels_str=negative_labels,
+                labels=negative_labels,
             )
             await _backfill_item(db_pool, topic_b, item_id)
 
@@ -403,39 +398,35 @@ class TestBackfillAPITrendingKeywords:
         source = await make_source(name="Source", platform="web")
 
         # Topic B's own item with keyword 'border'
-        owned_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "keywords": ["border", "patrol"],
-            }
-        )
+        owned_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "keywords": ["border", "patrol"],
+        }
         await _insert_content_with_labels(
             db_pool,
             topic_b,
             source,
             f"Border patrol activities increased significantly {uuid.uuid4().hex[:8]}",
             embedding=_random_embedding(seed=730),
-            labels_str=owned_labels,
+            labels=owned_labels,
         )
 
         # Backfilled item with keywords 'LAC', 'PLA'
-        backfill_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "keywords": ["LAC", "PLA"],
-            }
-        )
+        backfill_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "keywords": ["LAC", "PLA"],
+        }
         item_id = await _insert_content_with_labels(
             db_pool,
             topic_a,
             source,
             f"PLA forces observed near LAC in eastern sector {uuid.uuid4().hex[:8]}",
             embedding=_random_embedding(seed=731),
-            labels_str=backfill_labels,
+            labels=backfill_labels,
         )
         await _backfill_item(db_pool, topic_b, item_id)
 
@@ -501,7 +492,7 @@ class TestScraperToAnalystSeam:
                 80.0,  # $10: credibility_score_at_capture
                 now,  # $11: created_at
                 now,  # $12: updated_at
-                LABELS_JSON,  # $13: labels
+                TEST_LABELS,  # $13: labels
                 "good",  # $14: content_quality
                 "passed",  # $15: quality_gate
                 "test:fixture",  # $16: quality_ruleset
@@ -570,7 +561,12 @@ class TestSocialToAnalystSeam:
         text = f"Telegram message about LAC activity {uuid.uuid4().hex[:8]}"
         clean_text = text.lower().strip()
         content_hash = hashlib.sha256(clean_text.encode()).hexdigest()
-        labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","adapter_id":"telegram-v1"}'
+        labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "adapter_id": "telegram-v1",
+        }
         emb = _random_embedding(seed=810)
         embedding_str = "[" + ",".join(f"{x:.8f}" for x in emb) + "]"
 

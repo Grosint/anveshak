@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import asyncpg
+from anveshak.db import create_db_pool
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -485,7 +486,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         return 2
 
-    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=4)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=4)
     if pool is None:
         print("Could not open a database pool", file=sys.stderr)
         return 2

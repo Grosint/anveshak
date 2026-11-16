@@ -6,6 +6,7 @@ into the database with historical captured_at timestamps preserved.
 
 All benchmark records carry labels: {"benchmark": true} for easy cleanup.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -24,12 +25,12 @@ from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-BENCHMARK_LABELS = json.dumps({
+BENCHMARK_LABELS = {
     "benchmark": True,
     "classification": "OPEN",
     "domain": "benchmark",
     "owner_org": "anveshak",
-})
+}
 BENCHMARK_ORG_ID = "org_benchmark"
 
 # ---------------------------------------------------------------------------
@@ -225,6 +226,7 @@ async def inject_event(
             offset_from_earliest = (original_captured - event_earliest).total_seconds()
             # Place earliest signal at 5 days ago, preserve relative offsets
             from datetime import timedelta
+
             captured_at = now - timedelta(days=5) + timedelta(seconds=offset_from_earliest)
             source_id = source_ids[src["fixture"]]
             clean_text = fixture["clean_text"]

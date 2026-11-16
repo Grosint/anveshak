@@ -27,10 +27,9 @@ import os
 from dataclasses import dataclass
 from typing import TextIO
 
-import asyncpg
 import structlog
 from anveshak.analyst.identifiers import IdentifierMatch, sponsored_only_identifiers
-from anveshak.db import DBConnection
+from anveshak.db import DBConnection, create_db_pool
 
 log = structlog.get_logger(__name__)
 
@@ -175,18 +174,19 @@ async def main(dry_run: bool, batch_size: int, topic_id: str | None, archive_pat
     dsn = os.environ.get("POSTGRES_URL")
     if not dsn:
         raise SystemExit("POSTGRES_URL env var required")
-    conn = await asyncpg.connect(dsn)
+    pool = await create_db_pool(dsn, min_size=1, max_size=1)
     try:
-        with open(archive_path, "a", encoding="utf-8") as archive:
-            await backfill(
-                conn,
-                dry_run=dry_run,
-                batch_size=batch_size,
-                archive=archive,
-                topic_id=topic_id,
-            )
+        async with pool.acquire() as conn:
+            with open(archive_path, "a", encoding="utf-8") as archive:
+                await backfill(
+                    conn,
+                    dry_run=dry_run,
+                    batch_size=batch_size,
+                    archive=archive,
+                    topic_id=topic_id,
+                )
     finally:
-        await conn.close()
+        await pool.close()
 
 
 if __name__ == "__main__":

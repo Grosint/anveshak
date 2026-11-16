@@ -6,7 +6,6 @@ for citizen-forwarded scam messages.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from datetime import UTC, datetime
@@ -61,17 +60,15 @@ SQL_INSERT_TIPLINE_CONTENT = """
 """
 
 
-def _build_labels(source_phone: str | None, forwarded_from: str | None) -> str:
-    """Build labels JSON safely — no user input in format strings."""
-    return json.dumps(
-        {
-            "classification": "OPEN",
-            "domain": "tipline",
-            "owner_org": "anveshak",
-            "source_phone": source_phone or "",
-            "forwarded_from": forwarded_from or "",
-        }
-    )
+def _build_labels(source_phone: str | None, forwarded_from: str | None) -> dict[str, str]:
+    """Build the labels object. The pool's codec serialises it (ADR 0012)."""
+    return {
+        "classification": "OPEN",
+        "domain": "tipline",
+        "owner_org": "anveshak",
+        "source_phone": source_phone or "",
+        "forwarded_from": forwarded_from or "",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +109,7 @@ async def get_or_create_tipline_source(
     # Create tipline source for this org
     now = datetime.now(UTC)
     source_id = str(uuid.uuid4())
-    labels = '{"classification":"OPEN","domain":"tipline","owner_org":"anveshak"}'
+    labels = {"classification": "OPEN", "domain": "tipline", "owner_org": "anveshak"}
     row = await conn.fetchrow(
         SQL_CREATE_TIPLINE_SOURCE,
         source_id,

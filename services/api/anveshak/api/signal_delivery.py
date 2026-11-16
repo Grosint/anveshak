@@ -17,7 +17,6 @@ Design:
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -48,16 +47,7 @@ SQL_MARK_DELIVERED = """
 
 def _build_ws_payload(row: asyncpg.Record) -> dict:
     """Build the WebSocket push message from a signals row (criterion 2.19 schema)."""
-    evidence: dict = {}
-    if row["evidence"]:
-        raw = row["evidence"]
-        if isinstance(raw, str):
-            try:
-                evidence = json.loads(raw)
-            except (ValueError, TypeError):
-                pass
-        elif isinstance(raw, dict):
-            evidence = raw
+    evidence: dict = row["evidence"] or {}
 
     isc = evidence.get("independent_source_count", 0)
     severity = "HIGH" if isc >= 3 else "MEDIUM"

@@ -82,9 +82,7 @@ async def _state(db_pool, ids: dict[str, str]) -> dict[str, tuple[str, str, str]
     return {name: by_id[item] for name, item in ids.items()}
 
 
-async def test_reclassify_brings_every_row_to_the_current_ruleset(
-    db_pool, make_topic, make_source
-):
+async def test_reclassify_brings_every_row_to_the_current_ruleset(db_pool, make_topic, make_source):
     ids = await _rows(db_pool, make_topic, make_source)
     arq = AsyncMock()
     summary = await _script().reclassify(db_pool, arq, dry_run=False, batch_size=2)

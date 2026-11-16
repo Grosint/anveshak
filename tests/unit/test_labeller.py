@@ -9,7 +9,6 @@ TDD RED phase — these tests define the expected interface for:
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -24,14 +23,14 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
-def _text_row(text: str, labels_json: str | None = None):
+def _text_row(text: str, labels: dict | None = None):
     """Simulate a 'texts' row from SQL_CLUSTER_LABEL_CONTEXT."""
     return {
         "section": "texts",
         "val1": text,
         "val2": None,
         "val3": None,
-        "val4": labels_json,
+        "val4": labels,
         "val5": None,
         "val6": None,
         "val7": None,
@@ -83,12 +82,10 @@ def _make_context_rows():
     """Full set of context rows for a cyber fraud cluster."""
     t1 = datetime(2026, 6, 20, tzinfo=timezone.utc)
     t2 = datetime(2026, 6, 26, tzinfo=timezone.utc)
-    labels_with_template = json.dumps({"scam_template": "mule_recruitment"})
-    labels_with_identifiers = json.dumps(
-        {
-            "identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
-        }
-    )
+    labels_with_template = {"scam_template": "mule_recruitment"}
+    labels_with_identifiers = {
+        "identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
+    }
     return [
         _topic_row("Telangana Cyber Fraud Intelligence", "cyber fraud, TGCSB, telangana"),
         _text_row("Fake investment scheme targeting youth via Telegram", labels_with_template),

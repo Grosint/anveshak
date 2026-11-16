@@ -79,7 +79,7 @@ def _latest_match_row(
     row.__getitem__ = lambda self, key: {
         "content_item_id": content_item_id,
         "confidence": str(confidence),
-        "item_labels": json.dumps(labels),
+        "item_labels": labels,
     }[key]
     return row
 
@@ -430,8 +430,7 @@ class TestFireTemplateSignal:
         )
         # Evidence arg to conn.execute: SQL[0], sig_id[1], topic[2], cluster[3], type[4], desc[5], evidence[6]
         call_args = conn.execute.call_args[0]
-        evidence_json = call_args[6]
-        parsed = json.loads(evidence_json)
+        parsed = call_args[6]  # a dict, never pre-serialised JSON (ADR 0012)
         assert parsed["template_name"] == "drug_sale"
         assert parsed["confidence"] == 0.72
 

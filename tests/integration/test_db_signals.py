@@ -21,7 +21,7 @@ from anveshak.api.db.signals import (
     list_signals_by_org,
 )
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -51,7 +51,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         """,
         topic_id,
         f"Signal Test {topic_id[:8]}",
-        LABELS_JSON,
+        TEST_LABELS,
         ORG_ID,
     )
     await conn.execute(
@@ -64,7 +64,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         """,
         cluster_id,
         topic_id,
-        LABELS_JSON,
+        TEST_LABELS,
     )
     await conn.execute(
         """
@@ -78,7 +78,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         signal_id,
         topic_id,
         cluster_id,
-        LABELS_JSON,
+        TEST_LABELS,
     )
 
 

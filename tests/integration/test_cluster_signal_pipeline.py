@@ -125,7 +125,7 @@ async def insert_item_with_embedding(
             embedding_str,
             now,
             now,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     return item_id

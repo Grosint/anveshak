@@ -14,7 +14,6 @@ Design:
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -119,15 +118,13 @@ async def check_cross_topic_convergence(
                 f"and '{label_b}' (topic {row['topic_b_id'][:8]}) "
                 f"share {similarity:.0%} narrative similarity"
             )
-            evidence = json.dumps(
-                {
-                    "cluster_a_id": cluster_a_id,
-                    "cluster_b_id": row["cluster_b_id"],
-                    "topic_a_id": topic_a_id,
-                    "topic_b_id": row["topic_b_id"],
-                    "similarity": round(similarity, 4),
-                }
-            )
+            evidence = {
+                "cluster_a_id": cluster_a_id,
+                "cluster_b_id": row["cluster_b_id"],
+                "topic_a_id": topic_a_id,
+                "topic_b_id": row["topic_b_id"],
+                "similarity": round(similarity, 4),
+            }
 
             await conn.execute(
                 SQL_INSERT_SIGNAL,

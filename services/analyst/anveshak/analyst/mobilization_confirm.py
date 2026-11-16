@@ -277,17 +277,15 @@ async def confirm_candidates(
                 # lexicon match stands on its own.
                 continue
 
-            payload = json.dumps(
-                {
-                    "mobilization_confirmation": {
-                        "is_call_to_assemble": result.is_call_to_assemble,
-                        "date": result.date.isoformat() if result.date else None,
-                        "place": result.place,
-                        "confidence": result.confidence,
-                        "model": settings.ollama_model,
-                    }
+            payload = {
+                "mobilization_confirmation": {
+                    "is_call_to_assemble": result.is_call_to_assemble,
+                    "date": result.date.isoformat() if result.date else None,
+                    "place": result.place,
+                    "confidence": result.confidence,
+                    "model": settings.ollama_model,
                 }
-            )
+            }
             await conn.execute(SQL_STORE_CONFIRMATION, row["id"], payload)
             confirmed += 1
 

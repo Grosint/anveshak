@@ -391,14 +391,11 @@ class TestFireIdentifierSignal:
         )
 
         call_args = conn.execute.call_args[0]
-        # Evidence is the JSON string arg — find it
-        evidence_str = None
-        for arg in call_args:
-            if isinstance(arg, str) and "identifier_cluster_id" in arg:
-                evidence_str = arg
-                break
-        assert evidence_str is not None
-        evidence = json.loads(evidence_str)
+        # Evidence is the dict arg, never pre-serialised JSON (ADR 0012)
+        evidence = next(
+            (a for a in call_args if isinstance(a, dict) and "identifier_cluster_id" in a), None
+        )
+        assert evidence is not None
         assert evidence["identifier_cluster_id"] == "ic-1"
         assert evidence["identifier_type"] == "PHONE_IN"
         assert evidence["source_count"] == 5
@@ -509,9 +506,9 @@ class TestFireIdentifierSignal:
         )
 
         labels_args = [
-            json.loads(arg)
+            arg
             for arg in conn.execute.call_args[0]
-            if isinstance(arg, str) and '"classification"' in arg
+            if isinstance(arg, dict) and "classification" in arg
         ]
         assert len(labels_args) == 1
         assert ("synthetic" in labels_args[0]) is synthetic

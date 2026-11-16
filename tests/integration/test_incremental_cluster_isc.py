@@ -24,7 +24,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 def _unit_vector(seed: int) -> np.ndarray:
@@ -49,7 +49,7 @@ async def _item(conn, topic_id: str, source_id: str, item_id: str, cluster_id: s
         TEST_ORG_ID,
         text,
         hashlib.sha256(text.encode()).hexdigest(),
-        LABELS_JSON,
+        TEST_LABELS,
     )
 
 
@@ -81,7 +81,7 @@ async def test_a_near_duplicate_assigned_incrementally_does_not_inflate_the_coun
             cluster_id,
             topic_id,
             "[" + ",".join(f"{x:.8f}" for x in centroid) + "]",
-            LABELS_JSON,
+            TEST_LABELS,
         )
         await _item(conn, topic_id, first_source, original, cluster_id)
         await _item(conn, topic_id, second_source, copy, None)
@@ -132,7 +132,7 @@ async def test_an_independent_source_assigned_incrementally_still_counts(
             cluster_id,
             topic_id,
             "[" + ",".join(f"{x:.8f}" for x in centroid) + "]",
-            LABELS_JSON,
+            TEST_LABELS,
         )
         await _item(conn, topic_id, first_source, first, cluster_id)
         await _item(conn, topic_id, second_source, second, None)

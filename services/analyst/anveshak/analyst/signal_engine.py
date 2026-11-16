@@ -11,7 +11,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -171,12 +170,10 @@ async def fire_signal(
         f"Cluster '{cluster_label}' confirmed by "
         f"{independent_source_count} independent source platforms"
     )
-    evidence = json.dumps(
-        {
-            "cluster_id": cluster_id,
-            "independent_source_count": independent_source_count,
-        }
-    )
+    evidence = {
+        "cluster_id": cluster_id,
+        "independent_source_count": independent_source_count,
+    }
 
     await conn.execute(
         SQL_INSERT_SIGNAL,
@@ -332,17 +329,15 @@ async def check_hostility_shifts(
                 f"{settings.hostility_shift_window_hours}h "
                 f"(baseline: {baseline_avg:.2f}, recent: {recent_avg:.2f})"
             )
-            evidence = json.dumps(
-                {
-                    "baseline_avg": round(baseline_avg, 4),
-                    "recent_avg": round(recent_avg, 4),
-                    "drop": round(rise, 4),
-                    "window_hours": settings.hostility_shift_window_hours,
-                    "baseline_days": settings.hostility_shift_baseline_days,
-                    "baseline_sample_count": baseline["sample_count"],
-                    "recent_sample_count": recent["sample_count"],
-                }
-            )
+            evidence = {
+                "baseline_avg": round(baseline_avg, 4),
+                "recent_avg": round(recent_avg, 4),
+                "drop": round(rise, 4),
+                "window_hours": settings.hostility_shift_window_hours,
+                "baseline_days": settings.hostility_shift_baseline_days,
+                "baseline_sample_count": baseline["sample_count"],
+                "recent_sample_count": recent["sample_count"],
+            }
 
             await conn.execute(
                 SQL_INSERT_SIGNAL,

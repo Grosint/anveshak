@@ -125,7 +125,7 @@ async def test_a_truncated_answer_is_logged_as_truncated_not_as_a_failed_call(mo
             "named_cluster_ids": [],
             "cluster_ids": ["c-1"],
             "named_at": None,
-            "labels": "{}",
+            "labels": {},
             "topic_name": "Campus protests",
         }
     )

@@ -19,12 +19,7 @@ from . import situations as situations_db
 # SQL constants
 # ---------------------------------------------------------------------------
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
-
-# JSONB values are passed as JSON text and cast with ::text::jsonb. On the
-# API's pool, which registers a jsonb codec, a str bound straight to a jsonb
-# parameter is encoded a second time and stored as a JSON string, not an
-# object. The text cast keeps the codec out of it on every pool.
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 SQL_INSERT_TRACKER = """
     INSERT INTO trackers (
@@ -32,7 +27,7 @@ SQL_INSERT_TRACKER = """
         title, external_case_ref, centroid, centroid_threshold,
         status, priority, assigned_to, created_by,
         created_at, updated_at, labels
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::text::jsonb)
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb)
 """
 
 SQL_GET_TRACKER = """
@@ -189,7 +184,7 @@ SQL_INSERT_EXCLUSION = """
 SQL_INSERT_NOTE = """
     INSERT INTO tracker_notes (
         id, tracker_id, user_id, body, created_at, labels
-    ) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)
+    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
 """
 
 SQL_LIST_NOTES = """
@@ -232,7 +227,7 @@ SQL_LIST_TRACKER_SIGNALS = """
 SQL_INSERT_AUDIT_LOG = """
     INSERT INTO tracker_audit_log (
         id, tracker_id, action, actor_id, detail, created_at
-    ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6)
+    ) VALUES ($1, $2, $3, $4, $5::jsonb, $6)
 """
 
 # An "assigned" entry records the assignee's id in detail; it is named here so
@@ -333,7 +328,7 @@ async def create_tracker(
         created_by,
         now,
         now,
-        _LABELS_JSON,
+        _LABELS,
     )
 
     # Log creation
@@ -639,7 +634,7 @@ async def add_note(conn: DBConnection, tracker_id: str, user_id: str, body: str)
         user_id,
         body,
         now,
-        _LABELS_JSON,
+        _LABELS,
     )
     await _log_audit(conn, tracker_id, "note_added", user_id, {"note_id": note_id})
     row = await conn.fetchrow(SQL_GET_NOTE, note_id)
@@ -684,15 +679,13 @@ async def _log_audit(
     detail: dict[str, Any],
 ) -> None:
     """Append to tracker audit log."""
-    import json
-
     await conn.execute(
         SQL_INSERT_AUDIT_LOG,
         str(uuid.uuid4()),
         tracker_id,
         action,
         actor_id,
-        json.dumps(detail),
+        detail,
         datetime.now(UTC),
     )
 

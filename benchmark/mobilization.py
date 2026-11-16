@@ -71,9 +71,7 @@ def score_predictions(
     null the arm produced by missing the call altogether.
     """
     if len(predictions) != len(truth):
-        raise ValueError(
-            f"{len(predictions)} predictions against {len(truth)} labelled examples"
-        )
+        raise ValueError(f"{len(predictions)} predictions against {len(truth)} labelled examples")
 
     true_positives = 0
     false_positives = 0
@@ -99,9 +97,7 @@ def score_predictions(
             extraction_total += 1
             if _normalise(predicted.get("date")) == _normalise(
                 actual.get("expected_date")
-            ) and _normalise(predicted.get("place")) == _normalise(
-                actual.get("expected_place")
-            ):
+            ) and _normalise(predicted.get("place")) == _normalise(actual.get("expected_place")):
                 extraction_correct += 1
 
     predicted_calls = true_positives + false_positives
@@ -111,9 +107,7 @@ def score_predictions(
         "precision": (true_positives / predicted_calls) if predicted_calls else 0.0,
         # Reported for context. It is not a bar.
         "recall": (true_positives / actual_calls) if actual_calls else 0.0,
-        "date_place_accuracy": (
-            extraction_correct / extraction_total if extraction_total else 0.0
-        ),
+        "date_place_accuracy": (extraction_correct / extraction_total if extraction_total else 0.0),
         "true_positives": true_positives,
         "false_positives": false_positives,
         "false_negatives": false_negatives,

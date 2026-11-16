@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 import uuid
@@ -26,9 +25,10 @@ from typing import Any
 
 import asyncpg
 import yaml
+from anveshak.db import create_db_pool
 
 
-def _labels_json(org_id: str) -> str:
+def _labels(org_id: str) -> dict[str, str]:
     """Classification labels for a seeded row.
 
     owner_org tracks the org_id the row is actually written with. Pinning it
@@ -36,7 +36,7 @@ def _labels_json(org_id: str) -> str:
     the default, so a classification-based check attributed the Watch Space
     to the wrong organisation.
     """
-    return json.dumps({"classification": "OPEN", "domain": "osint", "owner_org": org_id})
+    return {"classification": "OPEN", "domain": "osint", "owner_org": org_id}
 
 
 SQL_FIND_TOPIC = "SELECT id FROM topics WHERE name = $1 AND org_id = $2"
@@ -111,7 +111,7 @@ async def _upsert_topic(conn: asyncpg.Connection, spec: dict[str, Any], org_id: 
         spec.get("status", "active"),
         org_id,
         now,
-        _labels_json(org_id),
+        _labels(org_id),
     )
     print(f"  [+] Watch Space created: {spec['name']}")
     return topic_id
@@ -133,7 +133,7 @@ async def _upsert_source(conn: asyncpg.Connection, source: dict[str, Any], org_i
         float(source.get("credibility_score", 50.0)),
         org_id,
         datetime.now(UTC),
-        _labels_json(org_id),
+        _labels(org_id),
     )
     return source_id
 
@@ -144,9 +144,9 @@ async def seed(spec_path: Path, postgres_url: str, org_id: str) -> None:
     if not spec.get("is_watch_space"):
         raise SystemExit(f"{spec_path} is not marked is_watch_space: true")
 
-    conn = await asyncpg.connect(postgres_url)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=1)
     try:
-        async with conn.transaction():
+        async with pool.acquire() as conn, conn.transaction():
             topic_id = await _upsert_topic(conn, spec, org_id)
 
             linked = 0
@@ -159,7 +159,7 @@ async def seed(spec_path: Path, postgres_url: str, org_id: str) -> None:
         print(f"  [+] {linked} sources linked to the Watch Space")
         print(f"  [+] topic_id={topic_id}")
     finally:
-        await conn.close()
+        await pool.close()
 
 
 def main() -> int:

@@ -10,7 +10,6 @@ Bugs caught:
 pytest.mark.unit — no DB, no Redis, no external dependencies.
 """
 
-import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -94,8 +93,7 @@ class TestFireSignal:
 
         # SQL_INSERT_SIGNAL args: signal_id, topic_id, cluster_id, signal_type, description, evidence, now
         call_args = conn.execute.call_args[0]
-        evidence_json = call_args[6]  # 7th positional arg (0-indexed: 6)
-        evidence = json.loads(evidence_json)
+        evidence = call_args[6]  # 7th positional arg (0-indexed: 6), a dict (ADR 0012)
         assert evidence["cluster_id"] == "c1"
         assert evidence["independent_source_count"] == 5
 

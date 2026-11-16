@@ -31,7 +31,7 @@ log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/candidate-topics", tags=["candidate-topics"])
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 class AcceptCandidateRequest(BaseModel):
@@ -123,7 +123,7 @@ async def accept_candidate(
             None,
             None,
             now,
-            _LABELS_JSON,
+            _LABELS,
             org_id=org_id,
             # Lineage: the Watch Space that found it stays visible on the Topic.
             parent_topic_id=candidate["watch_space_id"],

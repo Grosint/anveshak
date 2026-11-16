@@ -26,7 +26,6 @@ left as it was.
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Any, Literal, Optional
@@ -65,11 +64,6 @@ router = APIRouter(prefix="/api/v1/topics", tags=["situations"])
 
 
 _FORMER_NAMES = TypeAdapter(list[SituationFormerName])
-
-
-def _json(raw: Any) -> Any:
-    """JSON arrives as a string on a pool without the JSON codec."""
-    return json.loads(raw) if isinstance(raw, str) else raw
 
 
 def _former_names(raw: str | None) -> list[SituationFormerName]:
@@ -161,8 +155,8 @@ def _summary_fields(
         "unacknowledged_signal_count": row["unacknowledged_signal_count"],
         "warning": situation_warning(signals),
         "created_at": row["created_at"],
-        "narratives": [SituationNarrative(**n) for n in _json(row["narratives"]) or []],
-        "labels": Labels.model_validate(_json(row["labels"])),
+        "narratives": [SituationNarrative(**n) for n in row["narratives"] or []],
+        "labels": Labels.model_validate(row["labels"]),
     }
 
 
@@ -301,7 +295,7 @@ async def get_timeline_evidence(
         published_at=max(dates, default=None),
         earliest_published_at=min(dates, default=None),
         items=items,
-        labels=Labels.model_validate(_json(labels)),
+        labels=Labels.model_validate(labels),
     )
 
 

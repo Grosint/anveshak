@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any, Optional
 
@@ -23,7 +22,7 @@ SQL_INSERT_TOPIC = """
 """
 # Param order: topic_id, name, keywords, languages, credibility_min,
 # signal_threshold, status, clip_categories, scheduled_report_cron,
-# scheduled_report_type, created_at, updated_at, labels_json, org_id,
+# scheduled_report_type, created_at, updated_at, labels, org_id,
 # identifier_signal_threshold, is_watch_space, parent_topic_id
 
 SQL_LIST_TOPICS_BY_ORG = """
@@ -230,7 +229,7 @@ async def insert_topic(
     scheduled_report_cron: Optional[str],
     scheduled_report_type: Optional[str],
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     *,
     org_id: Optional[str] = None,
     identifier_signal_threshold: int = 2,
@@ -251,7 +250,7 @@ async def insert_topic(
         scheduled_report_type,
         now,
         now,
-        labels_json,
+        labels,
         org_id,
         identifier_signal_threshold,
         is_watch_space,
@@ -520,10 +519,6 @@ async def get_topic_content(
     for r in rows:
         d = dict(r)
         labels = d.pop("labels", None) or {}
-        if isinstance(labels, str):
-            labels = json.loads(labels)
-        if not isinstance(labels, dict):
-            labels = {}
         d["sentiment"] = labels.get("sentiment")
         d["keywords"] = labels.get("keywords", [])
         d["scam_template"] = labels.get("scam_template")
@@ -726,11 +721,9 @@ async def get_cluster_content(
             d["similarity_score"] = round(float(d["similarity_score"]), 4)
             d["relevance_tier"] = _relevance_tier(d["similarity_score"])
         # Extract sentiment from labels JSONB
-        raw_labels = d.pop("labels", None)
-        if raw_labels:
-            labels = json.loads(raw_labels) if isinstance(raw_labels, str) else raw_labels
-            if isinstance(labels, dict) and "sentiment" in labels:
-                d["sentiment"] = labels["sentiment"]
+        labels = d.pop("labels", None) or {}
+        if "sentiment" in labels:
+            d["sentiment"] = labels["sentiment"]
         results.append(d)
     return results
 

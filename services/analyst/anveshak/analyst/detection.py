@@ -24,7 +24,6 @@ anything here or anywhere else. See ADR 0001.
 
 from __future__ import annotations
 
-import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -39,7 +38,8 @@ from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012).
+LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 # ---------------------------------------------------------------------------
 # SQL
@@ -310,8 +310,8 @@ async def detect_candidate_topics(
                 row["item_count"] or 0,
                 row["contributing_account_count"] or 0,
                 novelty,
-                json.dumps(evidence),
-                LABELS_JSON,
+                evidence,
+                LABELS,
                 status,
                 now,
             )

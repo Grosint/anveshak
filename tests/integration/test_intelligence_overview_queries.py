@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -78,7 +78,7 @@ async def _seed_item(
             f"location test {item_id}",
             f"location-test-{item_id}",
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         for entity_type, entity_text in entities:
             await conn.execute(
@@ -94,7 +94,7 @@ async def _seed_item(
                 entity_type,
                 entity_text,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
     return item_id
 
@@ -125,7 +125,7 @@ async def make_geocoded(db_pool):
                 latitude,
                 longitude,
                 source,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         created.append(name)
 

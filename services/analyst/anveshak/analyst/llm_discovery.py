@@ -22,7 +22,8 @@ from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012).
+LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 SQL_GET_TOPIC = "SELECT name, keywords FROM topics WHERE id = $1"
 
@@ -210,9 +211,9 @@ async def suggest_source_types(
                 domain_handle,
                 ss.platform,
                 settings.llm_discovery_confidence,
-                json.dumps(evidence),
+                evidence,
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             count += 1
 

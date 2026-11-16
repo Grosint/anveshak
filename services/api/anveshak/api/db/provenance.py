@@ -8,7 +8,6 @@ and return plain dicts (route layer handles serialization).
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import asyncpg
@@ -702,19 +701,7 @@ async def get_content_provenance(
 
     # Vision results
     vision_rows = await conn.fetch(SQL_CONTENT_VISION, content_id)
-    vision_results = []
-    for vr in vision_rows:
-        d = dict(vr)
-        # Parse JSONB fields defensively
-        for field in ("yolo_detections", "clip_labels", "exif_data"):
-            val = d.get(field)
-            if isinstance(val, str):
-                try:
-                    d[field] = json.loads(val)
-                except (json.JSONDecodeError, TypeError):
-                    pass
-        vision_results.append(d)
-    result["vision_results"] = vision_results
+    result["vision_results"] = [dict(vr) for vr in vision_rows]
 
     return result
 

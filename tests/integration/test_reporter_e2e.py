@@ -22,7 +22,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 def _random_embedding(seed: int, dim: int = 384) -> list[float]:

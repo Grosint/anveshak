@@ -43,8 +43,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-import asyncpg
 from anveshak.analyst.settings import settings
+from anveshak.db import create_db_pool
 
 DamageReason = Literal["overwritten", "formed_into_archived_row"]
 
@@ -105,7 +105,8 @@ def damage_reason(cluster: ClusterState, archive_after: timedelta) -> DamageReas
 async def repair(postgres_url: str, apply: bool) -> int:
     """Report the damaged cluster rows and, with apply, repair them one topic at a time."""
     archive_after = timedelta(days=settings.cluster_archive_after_days)
-    conn = await asyncpg.connect(postgres_url)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=1)
+    conn = await pool.acquire()
     try:
         rows = await conn.fetch(SQL_CLUSTERS_WITH_MEMBERS)
         damaged: dict[str, list[tuple[ClusterState, DamageReason]]] = defaultdict(list)
@@ -142,7 +143,8 @@ async def repair(postgres_url: str, apply: bool) -> int:
             )
         return 0
     finally:
-        await conn.close()
+        await pool.release(conn)
+        await pool.close()
 
 
 def main() -> int:

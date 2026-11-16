@@ -132,7 +132,7 @@ async def _insert(
             "[" + ",".join(f"{x:.8f}" for x in embedding) + "]",
             now,
             now,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             org_id,
         )
     return item_id

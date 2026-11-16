@@ -25,7 +25,7 @@ from ..db.pool import get_db
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["catalog"])
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 async def _insert_with_baseline(
@@ -66,7 +66,7 @@ async def _insert_with_baseline(
             platform=platform,
             credibility_score=score,
             now=now,
-            labels_json=_LABELS_JSON,
+            labels=_LABELS,
             org_id=org_id,
         )
         if basis == "rubric" and declaration is not None:
@@ -78,7 +78,7 @@ async def _insert_with_baseline(
                 reason=rubric.reason_for(declaration),
                 changed_by=rubric_changed_by(rubric.version),
                 now=now,
-                labels_json=_LABELS_JSON,
+                labels=_LABELS,
                 org_id=org_id,
             )
 
@@ -171,7 +171,7 @@ async def approve_catalog_entry(
         topic_id=topic_id,
         source_id=source_id,
         approved_by=user.get("user_id", "unknown"),
-        labels_json=_LABELS_JSON,
+        labels=_LABELS,
     )
 
     log.info(

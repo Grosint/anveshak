@@ -105,7 +105,7 @@ class TestDarkwebContentDedup:
         raw_text = "Dark web content for dedup test"
         content_hash = compute_content_hash(raw_text)
         now = datetime.now(UTC)
-        labels = '{"classification":"RESTRICTED","domain":"darkweb","owner_org":"anveshak"}'
+        labels = {"classification": "RESTRICTED", "domain": "darkweb", "owner_org": "anveshak"}
 
         async with db_pool.acquire() as conn:
             # First insert

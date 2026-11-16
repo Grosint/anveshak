@@ -13,7 +13,7 @@ import uuid
 
 import pytest
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 
 @pytest.mark.integration
@@ -51,7 +51,7 @@ async def test_deepfake_amplifier_reduces_source_credibility(db_pool, make_topic
             topic_id,
             source_id,
             ci_hash,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
 
@@ -67,7 +67,7 @@ async def test_deepfake_amplifier_reduces_source_credibility(db_pool, make_topic
             ma_id,
             ci_id,
             ma_hash,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Insert a vision_result with high deepfake_score (> 0.8 threshold)
@@ -80,7 +80,7 @@ async def test_deepfake_amplifier_reduces_source_credibility(db_pool, make_topic
         """,
             vr_id,
             ma_id,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
     # Run the credibility update loop

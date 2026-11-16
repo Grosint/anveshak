@@ -15,7 +15,6 @@ AGENTS.md rules enforced:
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -839,11 +838,6 @@ async def check_source_warnings(ctx: dict) -> None:
 
     for report in reports:
         snapshot = report.get("source_snapshot") or {}
-        if isinstance(snapshot, str):
-            try:
-                snapshot = json.loads(snapshot)
-            except (json.JSONDecodeError, TypeError):
-                continue
         if not snapshot:
             continue
 
@@ -919,11 +913,8 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 
     # 5. Parse stats summary for prompt context
     stats_summary = ""
-    stats_raw = assessment.get("stats")
-    if stats_raw:
-        import json as _json
-
-        stats_data = _json.loads(stats_raw) if isinstance(stats_raw, str) else stats_raw
+    stats_data = assessment.get("stats")
+    if stats_data:
         stats_summary = (
             f"Total posts: {stats_data.get('total_posts', 'N/A')}\n"
             f"Avg posts/day: {stats_data.get('avg_posts_per_day', 'N/A')}\n"
@@ -936,13 +927,9 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 
     # 6. Parse platform metadata
     platform_meta_str = ""
-    meta_raw = assessment.get("platform_metadata")
-    if meta_raw:
-        import json as _json
-
-        meta = _json.loads(meta_raw) if isinstance(meta_raw, str) else meta_raw
-        if meta:
-            platform_meta_str = "\n".join(f"{k}: {v}" for k, v in meta.items() if v is not None)
+    meta = assessment.get("platform_metadata")
+    if meta:
+        platform_meta_str = "\n".join(f"{k}: {v}" for k, v in meta.items() if v is not None)
 
     # 7. Get source info
     source_row = await db.fetch_source_info(pool, source_id)

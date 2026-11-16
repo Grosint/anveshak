@@ -7,7 +7,6 @@ back, never which comes first.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from anveshak.concern import apply_filter, load_taxonomy
@@ -94,24 +93,8 @@ async def list_clusters_by_concern(
     """
     rows = await conn.fetch(SQL_CLUSTERS_WITH_CONCERN, topic_id, org_id, limit)
 
-    clusters: list[dict[str, Any]] = []
-    for row in rows:
-        cluster = dict(row)
-        # asyncpg returns JSONB as text unless a codec is registered on the
-        # pool, and the filter reads it as a mapping.
-        cluster["concern"] = _as_mapping(cluster.get("concern"))
-        clusters.append(cluster)
+    # concern is a jsonb_object_agg COALESCEd to '{}', so the pool's codec
+    # always decodes it to a dict.
+    clusters: list[dict[str, Any]] = [dict(row) for row in rows]
 
     return apply_filter(clusters, categories=categories)
-
-
-def _as_mapping(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, (str, bytes)):
-        try:
-            decoded = json.loads(value)
-        except (ValueError, TypeError):
-            return {}
-        return decoded if isinstance(decoded, dict) else {}
-    return {}

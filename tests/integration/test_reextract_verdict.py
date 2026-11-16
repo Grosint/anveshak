@@ -17,7 +17,7 @@ import pytest
 from anveshak.quality import OVERRIDE_RULESET
 from anveshak.scraper.derive import derive_content
 
-from tests.conftest import LABELS_JSON, insert_content_item
+from tests.conftest import TEST_LABELS, insert_content_item
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -48,7 +48,7 @@ async def _item_with_entity(db_pool, make_topic, make_source, text: str) -> str:
             " VALUES ($1, $2, 'ORG', 'Clutter Menu', $3::jsonb)",
             str(uuid.uuid4()),
             item,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return item
 

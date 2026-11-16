@@ -172,7 +172,7 @@ class TestImportedRows:
         topic_id, _, _, _, _ = imported
 
         rows = await _rows(db_pool, topic_id)
-        labels = {r["url"].rsplit("/", 1)[-1]: json.loads(r["labels"]) for r in rows}
+        labels = {r["url"].rsplit("/", 1)[-1]: r["labels"] for r in rows}
 
         assert labels["founded"]["publication_time_signal"] == "jsonld_date_published"
         assert labels["reaction"]["publication_time_signal"] == "url_path_date"
@@ -185,7 +185,7 @@ class TestImportedRows:
         topic_id, _, _, _, _ = imported
 
         rows = await _rows(db_pool, topic_id)
-        labels = {r["url"].rsplit("/", 1)[-1]: json.loads(r["labels"]) for r in rows}
+        labels = {r["url"].rsplit("/", 1)[-1]: r["labels"] for r in rows}
 
         assert labels["founded"]["discovery"] == "archive_sitemap"
         assert labels["founded"]["body_source"] == "publisher"

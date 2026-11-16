@@ -15,7 +15,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint"}'
+LABELS = {"classification": "OPEN", "domain": "osint"}
 
 
 # ---------------------------------------------------------------------------

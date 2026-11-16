@@ -11,7 +11,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 CLAIM = "The same claim repeated verbatim across many accounts"
 
 
@@ -57,8 +57,12 @@ async def _seed_cluster(
                 TEST_ORG_ID,
                 f"{CLAIM}. Variation {i}.",
                 f"{cluster_id}-{i}",
-                '{"classification":"OPEN","domain":"social","owner_org":"anveshak",'
-                f'"author_handle":"@amp{i % accounts}"}}',
+                {
+                    "classification": "OPEN",
+                    "domain": "social",
+                    "owner_org": "anveshak",
+                    "author_handle": f"@amp{i % accounts}",
+                },
             )
     return cluster_id
 
@@ -100,7 +104,6 @@ class TestPipeline:
         assert "independent" in row["description"]
 
     async def test_the_signal_carries_the_items_that_fired_it(self, db_pool, topic, make_source):
-        import json
 
         from anveshak.analyst.manufactured import check_manufactured_narratives
 
@@ -121,7 +124,7 @@ class TestPipeline:
                 "AND signal_type = 'manufactured_narrative'",
                 topic,
             )
-        evidence = raw if isinstance(raw, dict) else json.loads(raw)
+        evidence = raw
 
         assert evidence["content_item_ids"]
         assert CLAIM in evidence["repeated_claim"]

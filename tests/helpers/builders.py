@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 class ContentItemBuilder:
@@ -104,7 +104,7 @@ class ContentItemBuilder:
                 data["narrative_cluster_id"],
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return data["id"]
 
@@ -154,7 +154,7 @@ class SourceBuilder:
                 self._score,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return source_id
 
@@ -198,6 +198,6 @@ class TopicBuilder:
                 self._status,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return topic_id

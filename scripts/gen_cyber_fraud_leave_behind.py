@@ -26,9 +26,9 @@ OUTPUT_PATH = "/tmp/cyber_fraud_leave_behind.pdf"
 
 
 async def main() -> None:
-    import asyncpg
+    from anveshak.db import create_db_pool
 
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=2)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=2)
     assert pool is not None
 
     async with pool.acquire() as conn:

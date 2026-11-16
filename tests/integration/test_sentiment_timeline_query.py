@@ -11,7 +11,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 OTHER_ORG_ID = "org-timeline-other"
 
 

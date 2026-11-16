@@ -139,11 +139,25 @@ class _Transaction:
         return False
 
 
-def _db(monkeypatch: pytest.MonkeyPatch, conn: AsyncMock) -> AsyncMock:
+class _Acquire:
+    def __init__(self, conn: AsyncMock) -> None:
+        self._conn = conn
+
+    async def __aenter__(self) -> AsyncMock:
+        return self._conn
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+def _db(monkeypatch: pytest.MonkeyPatch, conn: AsyncMock) -> MagicMock:
+    """Patch the pool factory; the returned pool's close() records the shutdown."""
     conn.transaction = MagicMock(return_value=_Transaction())
-    connect = AsyncMock(return_value=conn)
-    monkeypatch.setattr(cli.asyncpg, "connect", connect)
-    return connect
+    pool = MagicMock()
+    pool.acquire = MagicMock(return_value=_Acquire(conn))
+    pool.close = AsyncMock()
+    monkeypatch.setattr(cli, "create_db_pool", AsyncMock(return_value=pool))
+    return pool
 
 
 def _terminal(
@@ -169,7 +183,7 @@ class TestEntryPoint:
         """getpass echoes the password when stdin is not a terminal."""
         monkeypatch.setattr(cli.sys, "stdin", io.StringIO(f"ops@grosint.in\n{GOOD_PASSWORD}\n"))
         connect = AsyncMock()
-        monkeypatch.setattr(cli.asyncpg, "connect", connect)
+        monkeypatch.setattr(cli, "create_db_pool", connect)
 
         assert await cli._run() == 2
         assert "interactively" in capsys.readouterr().err
@@ -178,21 +192,19 @@ class TestEntryPoint:
     @pytest.mark.asyncio
     async def test_success_closes_the_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _terminal(monkeypatch)
-        conn = _conn()
-        _db(monkeypatch, conn)
+        pool = _db(monkeypatch, _conn())
         assert await cli._run() == 0
-        conn.close.assert_awaited_once()
+        pool.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_refusal_exits_1_and_closes_the_connection(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         _terminal(monkeypatch)
-        conn = _conn(superadmin="first@grosint.in")
-        _db(monkeypatch, conn)
+        pool = _db(monkeypatch, _conn(superadmin="first@grosint.in"))
         assert await cli._run() == 1
         assert "already exists" in capsys.readouterr().err
-        conn.close.assert_awaited_once()
+        pool.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_unique_violation_is_reported_as_a_refusal(
@@ -212,7 +224,7 @@ class TestEntryPoint:
     ) -> None:
         _terminal(monkeypatch, raises=interrupt)
         connect = AsyncMock()
-        monkeypatch.setattr(cli.asyncpg, "connect", connect)
+        monkeypatch.setattr(cli, "create_db_pool", connect)
         assert await cli._run() == 1
         connect.assert_not_awaited()
 
@@ -222,7 +234,7 @@ class TestEntryPoint:
     ) -> None:
         _terminal(monkeypatch)
         monkeypatch.setattr(
-            cli.asyncpg, "connect", AsyncMock(side_effect=OSError(f"boom {GOOD_PASSWORD}"))
+            cli, "create_db_pool", AsyncMock(side_effect=OSError(f"boom {GOOD_PASSWORD}"))
         )
         assert await cli._run() == 1
         captured = capsys.readouterr()

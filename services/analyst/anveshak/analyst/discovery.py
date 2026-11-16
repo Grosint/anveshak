@@ -5,7 +5,6 @@ Pure functions for extraction/ranking + async job functions for ARQ scheduling.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
@@ -16,7 +15,8 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012).
+LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 # ---------------------------------------------------------------------------
 # SQL
@@ -197,9 +197,9 @@ async def discover_snowball_sources(
                 domain,
                 citation_count,
                 confidence,
-                json.dumps({"citation_count": citation_count}),
+                {"citation_count": citation_count},
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             count += 1
 
@@ -261,9 +261,9 @@ async def discover_telegram_channels(
                 handle,
                 forward_count,
                 confidence,
-                json.dumps(evidence),
+                evidence,
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             count += 1
 
@@ -328,9 +328,9 @@ async def discover_entity_sources(
                 "web",
                 entity["count"],
                 min(1.0, entity["count"] / 20.0),
-                json.dumps(evidence),
+                evidence,
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             count += 1
 

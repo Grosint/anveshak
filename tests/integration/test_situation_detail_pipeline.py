@@ -32,15 +32,15 @@ import httpx
 import pytest
 import structlog.testing
 from anveshak.api.auth.jwt import create_access_token
-from anveshak.api.db.pool import _init_connection, get_db
+from anveshak.api.db.pool import get_db
 from anveshak.api.main import app
-from anveshak.db import DBConnection
+from anveshak.db import DBConnection, create_db_pool
 
 from tests.conftest import POSTGRES_URL, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 OTHER_ORG_ID = "org-situation-detail-other"
 
 FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "src" / "test" / "fixtures"
@@ -100,7 +100,7 @@ async def _add_items(
             f"https://example.com/{item_id[:8]}",
             f"Post {item_id[:8]}",
             published_at,
-            LABELS_JSON,
+            TEST_LABELS,
             content_quality,
         )
         item_ids.append(item_id)
@@ -120,7 +120,7 @@ async def _add_cluster(conn: DBConnection, topic_id: str, label: str) -> str:
         cluster_id,
         topic_id,
         label,
-        LABELS_JSON,
+        TEST_LABELS,
     )
     return cluster_id
 
@@ -138,7 +138,7 @@ async def _add_identifiers(
             item_id,
             entity_type,
             entity_text,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
 
@@ -167,9 +167,9 @@ async def _add_signal(
         cluster_id,
         signal_type,
         description,
-        json.dumps(evidence),
+        evidence,
         created_at,
-        LABELS_JSON,
+        TEST_LABELS,
     )
     return signal_id
 
@@ -339,7 +339,7 @@ async def other_org(db_pool) -> AsyncIterator[str]:
             "updated_at, labels) VALUES ($1, $1, $1, true, NOW(), NOW(), $2::jsonb) "
             "ON CONFLICT (id) DO NOTHING",
             OTHER_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield OTHER_ORG_ID
     async with db_pool.acquire() as conn:
@@ -353,7 +353,7 @@ async def api_pool() -> AsyncIterator[asyncpg.Pool]:
     The routes write as well as read, and a write that is correct on a bare
     pool can store a JSON string instead of an object on the API's.
     """
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3, init=_init_connection)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     yield pool
     await pool.close()
 
@@ -1312,7 +1312,7 @@ class TestPromotionToCase:
         assert entry["action"] == "tracker.create_from_situation"
         assert entry["resource_type"] == "tracker"
         assert entry["user_id"] == f"user-{TEST_ORG_ID}"
-        details = json.loads(entry["details"])
+        details = entry["details"]
         assert isinstance(details, dict), "stored as a JSON object, not a JSON string"
         assert details["situation_id"] == named_situation_id
         assert details["signal_count"] == len(_situation_signals(youth_grievance))

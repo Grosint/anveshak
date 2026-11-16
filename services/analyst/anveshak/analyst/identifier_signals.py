@@ -14,7 +14,6 @@ along with the cluster it points at.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
@@ -219,15 +218,13 @@ async def fire_identifier_signal(
         identifier_value=identifier_value,
         source_count=source_count,
     )
-    evidence = json.dumps(
-        build_identifier_evidence(
-            identifier_cluster_id=identifier_cluster_id,
-            identifier_type=identifier_type,
-            identifier_value=identifier_value,
-            source_count=source_count,
-            sources=sources,
-            content_item_count=content_item_count,
-        )
+    evidence = build_identifier_evidence(
+        identifier_cluster_id=identifier_cluster_id,
+        identifier_type=identifier_type,
+        identifier_value=identifier_value,
+        source_count=source_count,
+        sources=sources,
+        content_item_count=content_item_count,
     )
 
     severity = compute_identifier_severity(source_count)
@@ -241,7 +238,7 @@ async def fire_identifier_signal(
         description,
         evidence,
         now,
-        json.dumps(build_identifier_signal_labels(synthetic=synthetic)),
+        build_identifier_signal_labels(synthetic=synthetic),
     )
 
     analyst_signals_fired_total.labels(severity=severity).inc()

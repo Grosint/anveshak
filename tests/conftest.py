@@ -4,7 +4,7 @@ Provides:
   - db_pool (function-scoped) for integration/e2e tests
   - redis_conn (function-scoped) for integration/e2e tests
   - Factory fixtures: make_topic, make_source, insert_content_item
-  - Constants: POSTGRES_URL, REDIS_URL, LABELS_JSON
+  - Constants: POSTGRES_URL, REDIS_URL, TEST_LABELS
 """
 
 from __future__ import annotations
@@ -47,7 +47,9 @@ POSTGRES_URL = os.environ.get(
     "postgresql://anveshak:change-me-in-production@localhost:5433/anveshak_test",
 )
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012). The pool's codec
+# serialises it and refuses a str.
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -59,14 +61,20 @@ LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}
 async def db_pool():
     """Per-test asyncpg pool for integration tests.
 
+    Built by create_db_pool, the same function every service uses, so tests run
+    on the production JSONB codec. A raw asyncpg pool has no codec, which hid
+    the double-encoding bug in ADR 0012 for as long as the suite used one.
+
     Function-scoped to avoid pytest-asyncio event-loop mismatch.
     Lightweight (min_size=1) so creation overhead is ~5ms per test.
     Existing per-file db_pool fixtures in integration tests take precedence
     over this one (pytest closest-conftest-wins rule).
     """
-    asyncpg = pytest.importorskip("asyncpg")
+    pytest.importorskip("asyncpg")
+    from anveshak.db import create_db_pool
+
     try:
-        pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+        pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     except Exception:
         pytest.skip("PostgreSQL not available — skipping integration tests")
     yield pool
@@ -130,7 +138,7 @@ async def ensure_org(db_pool):
             ON CONFLICT (id) DO NOTHING
             """,
             TEST_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return TEST_ORG_ID
 
@@ -168,7 +176,7 @@ async def make_topic(db_pool, ensure_org):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         created.append(topic_id)
         return topic_id
@@ -279,7 +287,7 @@ async def make_source(db_pool, ensure_org):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         created.append(source_id)
         return source_id
@@ -363,7 +371,7 @@ async def insert_content_item(
             org_id,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             content_quality,
             quality_gate,
             current_ruleset(),

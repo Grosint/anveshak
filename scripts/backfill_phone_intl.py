@@ -14,9 +14,9 @@ import asyncio
 import os
 import uuid
 
-import asyncpg
 import structlog
 from anveshak.analyst.identifiers import extract_identifiers
+from anveshak.db import create_db_pool
 
 log = structlog.get_logger(__name__)
 
@@ -61,7 +61,8 @@ async def main(dry_run: bool = False) -> None:
     dsn = os.environ.get("POSTGRES_URL")
     if not dsn:
         raise SystemExit("POSTGRES_URL env var required")
-    conn = await asyncpg.connect(dsn)
+    pool = await create_db_pool(dsn, min_size=1, max_size=1)
+    conn = await pool.acquire()
 
     try:
         rows = await conn.fetch(SQL_CANDIDATES)
@@ -133,7 +134,8 @@ async def main(dry_run: bool = False) -> None:
         )
 
     finally:
-        await conn.close()
+        await pool.release(conn)
+        await pool.close()
 
 
 if __name__ == "__main__":

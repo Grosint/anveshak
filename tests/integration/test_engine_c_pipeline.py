@@ -12,14 +12,13 @@ Requires: make up (Docker Compose running with anveshak_test DB)
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timezone
 
 import asyncpg
 import pytest
 
-from tests.conftest import LABELS_JSON, insert_content_item
+from tests.conftest import TEST_LABELS, insert_content_item
 
 # ---------------------------------------------------------------------------
 # 1. Extraction → extracted_entities rows
@@ -64,7 +63,7 @@ class TestIdentifierExtractionToDB:
                     m.confidence,
                     "en",
                     now,
-                    LABELS_JSON,
+                    TEST_LABELS,
                 )
 
             # Verify
@@ -123,7 +122,7 @@ class TestIdentifierClusteringToDB:
                     0.95,
                     "en",
                     now,
-                    LABELS_JSON,
+                    TEST_LABELS,
                 )
 
         # Run clustering cycle
@@ -187,7 +186,7 @@ SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """
     VALUES ($1, $2, $3)
 """
 
-SYNTHETIC_LABELS_JSON = json.dumps({**json.loads(LABELS_JSON), "synthetic": True})
+SYNTHETIC_LABELS = {**TEST_LABELS, "synthetic": True}
 
 
 async def _noop_broadcast(payload: dict) -> None:
@@ -195,7 +194,7 @@ async def _noop_broadcast(payload: dict) -> None:
 
 
 async def _insert_breaching_identifier_cluster(
-    db_pool: asyncpg.Pool, topic_id: str, source_ids: list[str], labels_json: str
+    db_pool: asyncpg.Pool, topic_id: str, source_ids: list[str], labels: dict
 ) -> str:
     """Insert an identifier cluster above the Topic's threshold, one item per source."""
     now = datetime.now(timezone.utc)
@@ -212,7 +211,7 @@ async def _insert_breaching_identifier_cluster(
             5,
             now,
             now,
-            labels_json,
+            labels,
         )
         await conn.execute(SQL_SET_IDENTIFIER_SIGNAL_THRESHOLD, topic_id, 2)
 
@@ -233,7 +232,7 @@ async def _insert_breaching_identifier_cluster(
                 75.0,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
                 "org-integration-test",
             )
             await conn.execute(SQL_INSERT_IDENTIFIER_CLUSTER_ITEM, cluster_id, item_id, source_id)
@@ -259,7 +258,7 @@ class TestIdentifierSignalsToDB:
         src1 = await make_source(name="Sig Source A", platform="telegram")
         src2 = await make_source(name="Sig Source B", platform="web")
 
-        await _insert_breaching_identifier_cluster(db_pool, topic_id, [src1, src2], LABELS_JSON)
+        await _insert_breaching_identifier_cluster(db_pool, topic_id, [src1, src2], TEST_LABELS)
 
         # Run signal check
         from anveshak.analyst.identifier_signals import check_identifier_signals
@@ -276,14 +275,14 @@ class TestIdentifierSignalsToDB:
                 topic_id,
             )
             assert signal is not None, "Signal not found in DB"
-            evidence = json.loads(signal["evidence"])
+            evidence = signal["evidence"]
             assert evidence["identifier_type"] == "PHONE_IN"
 
     @pytest.mark.parametrize(
         ("cluster_labels", "expect_synthetic"),
         [
-            (SYNTHETIC_LABELS_JSON, True),
-            (LABELS_JSON, False),
+            (SYNTHETIC_LABELS, True),
+            (TEST_LABELS, False),
         ],
         ids=["synthetic-cluster", "collected-cluster"],
     )
@@ -317,7 +316,7 @@ class TestIdentifierSignalsToDB:
                 topic_id,
             )
         assert raw is not None, "Signal not found in DB"
-        labels = json.loads(raw) if isinstance(raw, str) else raw
+        labels = raw
         assert labels["classification"] == "OPEN"
         if expect_synthetic:
             assert labels.get("synthetic") is True
@@ -346,17 +345,15 @@ class TestTemplateSignalsToDB:
 
         # Insert content items with scam_template label (simulates analyse_content output)
         for i in range(2):  # HIGH severity needs 2+ matches
-            labels = json.dumps(
-                {
-                    "classification": "OPEN",
-                    "domain": "osint",
-                    "owner_org": "anveshak",
-                    "scam_template": "investment_fraud",
-                    "template_confidence": 0.85,
-                    "matched_keywords": ["invest", "guaranteed", "returns"],
-                    "extracted_identifiers": {"PHONE_IN": ["9876543210"]},
-                }
-            )
+            labels = {
+                "classification": "OPEN",
+                "domain": "osint",
+                "owner_org": "anveshak",
+                "scam_template": "investment_fraud",
+                "template_confidence": 0.85,
+                "matched_keywords": ["invest", "guaranteed", "returns"],
+                "extracted_identifiers": {"PHONE_IN": ["9876543210"]},
+            }
             await insert_content_item(
                 db_pool,
                 topic_id,

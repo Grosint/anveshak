@@ -15,7 +15,6 @@ narrative is false, because nothing here measures truth. See ADR 0001.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections import Counter
 from datetime import datetime
@@ -301,7 +300,7 @@ async def check_manufactured_narratives(
                 cluster_id,
                 _SIGNAL_TYPE_MANUFACTURED,
                 description,
-                json.dumps(evidence),
+                evidence,
                 now,
             )
             analyst_signals_fired_total.labels(severity="MEDIUM").inc()

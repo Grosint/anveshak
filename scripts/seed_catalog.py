@@ -18,6 +18,7 @@ from pathlib import Path
 
 import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 
 log = structlog.get_logger(__name__)
 
@@ -26,7 +27,7 @@ POSTGRES_URL = os.environ.get(
     "POSTGRES_URL",
     "postgresql://anveshak:change-me-in-production@localhost:5433/anveshak",
 )
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 SQL_INSERT = """
     INSERT INTO source_catalog (
@@ -94,7 +95,7 @@ async def seed(pool: asyncpg.Pool) -> int:
                 entry.get("activity_frequency", "unknown"),
                 now,
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             if result and "INSERT 0 1" in result:
                 inserted += 1
@@ -109,7 +110,7 @@ async def seed(pool: asyncpg.Pool) -> int:
 
 
 async def main():
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     try:
         count = await seed(pool)
         print(f"Seeded {count} new catalog entries")

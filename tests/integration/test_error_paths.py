@@ -16,13 +16,12 @@ Tests:
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID, insert_content_item
+from tests.conftest import TEST_LABELS, TEST_ORG_ID, insert_content_item
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -64,7 +63,7 @@ async def test_report_with_no_content_marked_failed(db_pool, make_topic):
             now,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Verify: no content for this topic
@@ -168,7 +167,7 @@ async def test_report_replay_does_not_overwrite(db_pool, make_topic):
             now,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Attempt replay: UPDATE with WHERE generated_at IS NULL
@@ -217,7 +216,7 @@ async def test_source_downgrade_inserts_warning_not_modifies_report(
 
     async with db_pool.acquire() as conn:
         # Generate report with source snapshot showing score=80
-        snapshot = json.dumps({source_id: {"credibility_score": 80.0, "name": "Good Source"}})
+        snapshot = {source_id: {"credibility_score": 80.0, "name": "Good Source"}}
         await conn.execute(
             """
             INSERT INTO reports (
@@ -237,7 +236,7 @@ async def test_source_downgrade_inserts_warning_not_modifies_report(
             snapshot,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Downgrade source: 80 → 40
@@ -261,7 +260,7 @@ async def test_source_downgrade_inserts_warning_not_modifies_report(
             source_id,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Verify: warning exists
@@ -281,11 +280,7 @@ async def test_source_downgrade_inserts_warning_not_modifies_report(
         assert report["content_md"] == original_content, "Report content must be immutable"
         assert report["generated_at"] is not None, "generated_at must remain set"
         # Snapshot still shows old score (frozen at gen time)
-        snap = (
-            json.loads(report["source_snapshot"])
-            if isinstance(report["source_snapshot"], str)
-            else report["source_snapshot"]
-        )
+        snap = report["source_snapshot"]
         assert snap[source_id]["credibility_score"] == 80.0, (
             "Snapshot must preserve score at generation time"
         )
@@ -339,7 +334,7 @@ async def test_deepfake_score_zero_vs_null_distinction(db_pool, make_topic, make
                 TEST_ORG_ID,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             await conn.execute(
                 """
@@ -352,7 +347,7 @@ async def test_deepfake_score_zero_vs_null_distinction(db_pool, make_topic, make
                 item_id,
                 media_hash,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             await conn.execute(
                 """
@@ -364,7 +359,7 @@ async def test_deepfake_score_zero_vs_null_distinction(db_pool, make_topic, make
                 media_id,
                 score,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             media_ids[label] = media_id
 

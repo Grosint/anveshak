@@ -15,9 +15,11 @@ pytestmark = [pytest.mark.migration, pytest.mark.asyncio]
 
 @pytest.fixture
 async def db():
-    asyncpg = pytest.importorskip("asyncpg")
+    pytest.importorskip("asyncpg")
+    from anveshak.db import create_db_pool
+
     try:
-        pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=2)
+        pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=2)
     except Exception:
         pytest.skip("PostgreSQL not available")
     yield pool

@@ -9,7 +9,6 @@ fires only when the evidence has changed.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -19,7 +18,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 CALL = (
     "All are invited to join the gathering outside the collectorate. "
@@ -103,10 +102,7 @@ async def _evidence(db_pool, cluster_id: str, signal_type: str) -> list[dict]:
             cluster_id,
             signal_type,
         )
-    return [
-        r["evidence"] if isinstance(r["evidence"], dict) else json.loads(r["evidence"])
-        for r in rows
-    ]
+    return [r["evidence"] for r in rows]
 
 
 async def _noop(_payload) -> None:

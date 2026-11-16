@@ -336,7 +336,6 @@ class TestPublicationTimeSignalLabel:
 
     @pytest.mark.asyncio
     async def test_the_signal_name_is_written_into_labels(self):
-        import json
 
         from anveshak.social.ingest import PUBLICATION_TIME_SIGNAL_LABEL, ingest_raw_item
 
@@ -349,13 +348,12 @@ class TestPublicationTimeSignalLabel:
         await ingest_raw_item(raw, "topic-1", pool, AsyncMock(), "corpus-import-v1")
 
         insert_args = conn.fetchrow.await_args_list[1].args
-        labels = json.loads(next(a for a in insert_args if isinstance(a, str) and "domain" in a))
+        labels = next(a for a in insert_args if isinstance(a, dict) and "domain" in a)
         assert labels[PUBLICATION_TIME_SIGNAL_LABEL] == "jsonld_date_published"
 
     @pytest.mark.asyncio
     async def test_no_signal_writes_no_key(self):
         """An absent signal is an absent key, never an empty string."""
-        import json
 
         from anveshak.social.ingest import PUBLICATION_TIME_SIGNAL_LABEL, ingest_raw_item
 
@@ -366,7 +364,7 @@ class TestPublicationTimeSignalLabel:
         await ingest_raw_item(raw, "topic-1", pool, AsyncMock(), "reddit-v1")
 
         insert_args = conn.fetchrow.await_args_list[1].args
-        labels = json.loads(next(a for a in insert_args if isinstance(a, str) and "domain" in a))
+        labels = next(a for a in insert_args if isinstance(a, dict) and "domain" in a)
         assert PUBLICATION_TIME_SIGNAL_LABEL not in labels
 
     def test_the_label_key_matches_the_scraper(self):
@@ -388,7 +386,6 @@ class TestExtraLabels:
 
     @pytest.mark.asyncio
     async def test_extra_labels_are_merged(self):
-        import json
 
         from anveshak.social.ingest import ingest_raw_item
 
@@ -400,14 +397,13 @@ class TestExtraLabels:
         await ingest_raw_item(raw, "topic-1", pool, AsyncMock(), "corpus-import-v1")
 
         insert_args = conn.fetchrow.await_args_list[1].args
-        labels = json.loads(next(a for a in insert_args if isinstance(a, str) and "domain" in a))
+        labels = next(a for a in insert_args if isinstance(a, dict) and "domain" in a)
         assert labels["discovery"] == "archive_sitemap"
         assert labels["body_source"] == "archive"
 
     @pytest.mark.asyncio
     async def test_reserved_keys_are_ignored(self):
         """Classification is the pipeline's to assert, never the item's."""
-        import json
 
         from anveshak.social.ingest import ingest_raw_item
 
@@ -419,7 +415,7 @@ class TestExtraLabels:
         await ingest_raw_item(raw, "topic-1", pool, AsyncMock(), "corpus-import-v1")
 
         insert_args = conn.fetchrow.await_args_list[1].args
-        labels = json.loads(next(a for a in insert_args if isinstance(a, str) and "domain" in a))
+        labels = next(a for a in insert_args if isinstance(a, dict) and "domain" in a)
         assert labels["classification"] == "OPEN"
         assert labels["owner_org"] == "anveshak"
 
@@ -447,9 +443,7 @@ class TestQualityVerdictAtInsert:
 
     @pytest.mark.asyncio
     async def test_post_with_media_is_exempt(self):
-        raw = _make_raw_item(
-            raw_text="lol look", media_urls=["https://example.com/image.jpg"]
-        )
+        raw = _make_raw_item(raw_text="lol look", media_urls=["https://example.com/image.jpg"])
         args = await self._insert_args(raw)
         assert args[18:20] == ("good", "exempt_media")
 

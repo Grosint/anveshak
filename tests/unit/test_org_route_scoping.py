@@ -195,36 +195,24 @@ class TestOrgFilteredDBFunctions:
 
 class TestDynamicLabels:
     def test_make_labels_default(self):
-        """make_labels() returns valid JSON with classification and domain."""
-        import json
-
+        """make_labels() returns a labels object, not JSON text (ADR 0012)."""
         from services.api.anveshak.api.routes._labels import make_labels
 
-        result = make_labels()
-        parsed = json.loads(result)
-        assert parsed["classification"] == "OPEN"
-        assert parsed["domain"] == "osint"
+        assert make_labels() == {"classification": "OPEN", "domain": "osint"}
 
     def test_make_labels_custom_domain(self):
         """make_labels() accepts custom domain."""
-        import json
-
         from services.api.anveshak.api.routes._labels import make_labels
 
-        result = make_labels(domain="report")
-        parsed = json.loads(result)
-        assert parsed["domain"] == "report"
+        assert make_labels(domain="report")["domain"] == "report"
 
     def test_make_labels_extra_kwargs(self):
         """make_labels() accepts arbitrary extra fields."""
-        import json
-
         from services.api.anveshak.api.routes._labels import make_labels
 
         result = make_labels(topic_id="t-1", source_id="s-1")
-        parsed = json.loads(result)
-        assert parsed["topic_id"] == "t-1"
-        assert parsed["source_id"] == "s-1"
+        assert result["topic_id"] == "t-1"
+        assert result["source_id"] == "s-1"
 
 
 # ===================================================================

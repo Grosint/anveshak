@@ -18,7 +18,7 @@ import asyncpg
 import pytest
 from anveshak.api.db.topics import get_topic_content
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -59,7 +59,7 @@ async def _insert(
             f"https://example.com/{item_id[:8]}",
             captured_at,
             published_at,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return item_id
 

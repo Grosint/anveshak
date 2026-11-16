@@ -13,7 +13,6 @@ Tests:
 
 from __future__ import annotations
 
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -194,7 +193,7 @@ class TestGetContentProvenance:
             {
                 "deepfake_score": 0.12,
                 "deepfake_model": "dire",
-                "yolo_detections": json.dumps([{"label": "person"}]),
+                "yolo_detections": [{"label": "person"}],
                 "clip_labels": None,
                 "synthetic_probability": 0.05,
                 "processed_at": "2026-01-01",
@@ -222,7 +221,7 @@ class TestGetContentProvenance:
         assert result["identifiers"][0]["entity_type"] == "PHONE_IN"
         assert len(result["vision_results"]) == 1
         assert result["vision_results"][0]["deepfake_score"] == 0.12
-        # JSONB double-encoding: yolo_detections parsed from string
+        # The pool's codec decodes jsonb, so the value passes through as is
         assert result["vision_results"][0]["yolo_detections"] == [{"label": "person"}]
 
     @pytest.mark.asyncio

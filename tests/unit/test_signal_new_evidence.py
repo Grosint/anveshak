@@ -7,7 +7,6 @@ has a rule for what counts as new evidence of its kind; these pin them.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -106,14 +105,6 @@ class TestEarlierSignalEvidence:
         assert await earlier_signal_evidence(conn, "c1", "t", NOW) == [
             {"independent_source_count": 3}
         ]
-
-    @pytest.mark.asyncio
-    async def test_evidence_as_text_is_read(self):
-        """A pool without a jsonb codec returns the aggregate as text."""
-        conn = AsyncMock()
-        conn.fetchrow.return_value = {"evidence": json.dumps([{"content_item_ids": ["a"]}])}
-
-        assert await earlier_signal_evidence(conn, "c1", "t", NOW) == [{"content_item_ids": ["a"]}]
 
     @pytest.mark.asyncio
     async def test_reads_only_up_to_the_reference_time(self):

@@ -764,15 +764,8 @@ async def get_location_content(
 
     results = []
     for r in rows:
-        labels = r.get("labels")
-        if isinstance(labels, str):
-            import json as _json
-
-            try:
-                labels = _json.loads(labels)
-            except Exception:
-                labels = {}
-        sentiment = labels.get("sentiment", {}) if isinstance(labels, dict) else {}
+        labels = r.get("labels") or {}
+        sentiment = labels.get("sentiment") or {}
 
         results.append(
             {

@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 import pytest
 
 from scripts.backfill_sponsored_identifiers import backfill
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -48,7 +48,7 @@ async def _seed_item(db_pool, topic_id, source_id, text, entities) -> str:
             text,
             f"sponsored-backfill-{item_id}",
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         for entity_type, entity_text in entities:
             await conn.execute(
@@ -64,7 +64,7 @@ async def _seed_item(db_pool, topic_id, source_id, text, entities) -> str:
                 entity_type,
                 entity_text,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
     return item_id
 
@@ -88,7 +88,7 @@ async def _seed_identifier_cluster(db_pool, topic_id, value, members) -> str:
             len({source for _, source in members}),
             len(members),
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         for item_id, source_id in members:
             await conn.execute(

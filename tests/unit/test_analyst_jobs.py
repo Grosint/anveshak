@@ -6,7 +6,6 @@ All DB and ML functions are mocked.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -154,8 +153,8 @@ class TestAnalyseContentHappyPath:
         assert args[3] is None, f"$3 should be None for English, got {args[3]}"
         # $4 = translation_model (None for English)
         assert args[4] is None, f"$4 should be None for English, got {args[4]}"
-        # $5 = labels_json (valid JSON with sentiment + keywords)
-        labels = json.loads(args[5])
+        # $5 = labels, the object itself; the pool codec serialises it (ADR 0012)
+        labels = args[5]
         assert "sentiment" in labels
         assert "keywords" in labels
         # $6 = now (datetime)
@@ -417,9 +416,9 @@ class TestAnalyseContentSQLParamOrder:
         assert args[3] is None, "$3 must be translated_text (None for English)"
         # args[4] = $4 = translation_model
         assert args[4] is None, "$4 must be translation_model (None for English)"
-        # args[5] = $5 = labels_json
-        assert isinstance(args[5], str), "$5 must be labels JSON string"
-        parsed_labels = json.loads(args[5])
+        # args[5] = $5 = labels, a dict, never pre-serialised JSON (ADR 0012)
+        assert isinstance(args[5], dict), "$5 must be the labels dict"
+        parsed_labels = args[5]
         assert "sentiment" in parsed_labels, "$5 labels must contain sentiment"
         # args[6] = $6 = now
         assert isinstance(args[6], datetime), "$6 must be datetime"
@@ -440,3 +439,4 @@ def test_nlp_write_is_refused_for_a_row_downgraded_mid_job():
     sql = " ".join(SQL_UPDATE_CONTENT_NLP.split())
     assert "AND embedding IS NULL" in sql
     assert "AND content_quality = 'good'" in sql
+

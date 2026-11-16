@@ -23,7 +23,7 @@ import pytest
 from anveshak.analyst.clustering import cluster_id_for_members, run_clustering
 from anveshak.analyst.signal_engine import check_signals
 
-from tests.conftest import LABELS_JSON, insert_content_item
+from tests.conftest import TEST_LABELS, insert_content_item
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -156,7 +156,7 @@ async def test_a_cluster_that_forms_into_an_archived_row_is_live(
     # unlinked so they form it again, as a replay or a repair does.
     cluster_id = cluster_id_for_members(topic_id, sorted(story))
     async with db_pool.acquire() as conn:
-        await conn.execute(SQL_INSERT_ARCHIVED_CLUSTER, cluster_id, topic_id, LABELS_JSON)
+        await conn.execute(SQL_INSERT_ARCHIVED_CLUSTER, cluster_id, topic_id, TEST_LABELS)
 
     await run_clustering(topic_id, db_pool)
 

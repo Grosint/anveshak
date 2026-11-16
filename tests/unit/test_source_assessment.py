@@ -143,11 +143,11 @@ class TestAssessmentDB:
             org_id="org-1",
             time_window_start=now - timedelta(days=30),
             time_window_end=now,
-            stats_json="{}",
+            stats={},
             content_item_count=42,
-            source_snapshot_json="{}",
+            source_snapshot={},
             now=now,
-            labels_json='{"classification":"OPEN","domain":"assessment","owner_org":"anveshak"}',
+            labels={"classification": "OPEN", "domain": "assessment", "owner_org": "anveshak"},
         )
         conn.execute.assert_called_once()
 

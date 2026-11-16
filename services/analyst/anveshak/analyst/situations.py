@@ -34,7 +34,6 @@ score, so an unexpected split can be traced to the identifiers behind it.
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -320,8 +319,6 @@ def assign_situations(
 
 def _situation_labels(topic_id: str, topic_labels: Any) -> Labels:
     """A Situation inherits its Topic's classification, never a lower one."""
-    if isinstance(topic_labels, str):
-        topic_labels = json.loads(topic_labels)
     inherited = {
         key: value
         for key, value in (topic_labels or {}).items()
@@ -409,7 +406,7 @@ async def bind_situations(
                         situation.org_id,
                         situation.topic_id,
                         situation.created_at,
-                        situation.labels.model_dump_json(),
+                        situation.labels.model_dump(mode="json"),
                     )
                     created += 1
                 else:

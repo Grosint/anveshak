@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
+from anveshak.db import create_db_pool
 from anveshak.quality import override_verdict
 from anveshak.quality_db import apply_verdict
 from anveshak.scraper.derive import DerivedContent, derive_content
@@ -247,7 +248,7 @@ async def reextract(
     from arq import create_pool
     from arq.connections import RedisSettings
 
-    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=4)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=4)
     redis = None if dry_run else await create_pool(RedisSettings.from_dsn(redis_url))
     outcomes: Counter[str] = Counter()
     per_source: dict[str, Counter[str]] = defaultdict(Counter)
@@ -354,9 +355,7 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
 
     if outcome == UNFETCHABLE and not run.dry_run:
         async with run.pool.acquire() as conn:
-            await apply_verdict(
-                conn, item_id, override_verdict("unfetchable"), arq_pool=run.redis
-            )
+            await apply_verdict(conn, item_id, override_verdict("unfetchable"), arq_pool=run.redis)
     if outcome != REPLACED or derived is None:
         return outcome
 

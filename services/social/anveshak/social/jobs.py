@@ -7,7 +7,6 @@ poll_social_topic: polls all enabled adapters for a given topic.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 
@@ -256,13 +255,11 @@ async def _fire_adapter_logout_signal(
     signal_id = str(uuid.uuid4())
     now = datetime.now(UTC)
     description = f"{platform.title()} adapter logged out — re-scan QR to resume monitoring"
-    evidence = json.dumps(
-        {
-            "adapter_id": adapter_id,
-            "platform": platform,
-            "reason": reason,
-        }
-    )
+    evidence = {
+        "adapter_id": adapter_id,
+        "platform": platform,
+        "reason": reason,
+    }
     try:
         async with pool.acquire() as conn:
             await conn.execute(
@@ -438,15 +435,15 @@ async def fetch_source_metadata(
         log.info("social.fetch_metadata.empty", platform=platform, handle=handle)
         return None
 
-    # Store in assessment row
-    import json
-
+    # Store in assessment row. Every adapter returns JSON-safe values
+    # (dates already ISO strings), and the jsonb codec serialises the dict once
+    # (ADR 0012).
     pool = ctx.get("db_pool")
     if pool:
         async with pool.acquire() as conn:
             await conn.execute(
                 "UPDATE source_assessments SET platform_metadata = $1, updated_at = NOW() WHERE id = $2",
-                json.dumps(metadata, default=str),
+                metadata,
                 assessment_id,
             )
         log.info(

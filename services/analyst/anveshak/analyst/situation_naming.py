@@ -412,10 +412,7 @@ async def name_situation(
         )
         return None
 
-    labels_raw = row["labels"]
-    labels = Labels.model_validate(
-        json.loads(labels_raw) if isinstance(labels_raw, str) else labels_raw
-    )
+    labels = Labels.model_validate(row["labels"])
     prompt = build_naming_prompt(row["topic_name"] or "", items)
     try:
         raw = await generate(

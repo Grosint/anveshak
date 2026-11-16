@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 
 import pytest
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID, insert_content_item
+from tests.conftest import TEST_LABELS, TEST_ORG_ID, insert_content_item
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -68,7 +67,7 @@ async def test_content_with_empty_clean_text_readable(db_pool, make_topic, make_
             TEST_ORG_ID,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Analyst's SQL_GET_CONTENT query
@@ -121,7 +120,7 @@ async def test_cluster_with_html_label_readable(db_pool, make_topic):
             3,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Reporter's cluster query (from fetch_report_data_bundle)
@@ -170,25 +169,19 @@ async def test_signal_evidence_jsonb_not_double_encoded(db_pool, make_topic):
             topic_id,
             "multi_source_convergence",
             "Test signal — 5 independent sources",
-            json.dumps(evidence),
+            evidence,
             "new",
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         row = await conn.fetchrow("SELECT id, evidence FROM signals WHERE id = $1", signal_id)
 
     assert row is not None
     ev = row["evidence"]
-    # asyncpg returns JSONB as string by default (no set_type_codec).
-    # All consumers must parse defensively: json.loads(ev) if isinstance(ev, str)
-    # This test verifies round-trip integrity — the JSON must be parseable
-    # and contain the original structure.
-    if isinstance(ev, str):
-        ev = json.loads(ev)
-    assert isinstance(ev, dict), (
-        f"evidence should be parseable as dict, got {type(ev).__name__}: {ev!r}"
-    )
+    # The pool's codec decodes jsonb, so an object written comes back a dict.
+    # A str here means the writer stored a JSON string scalar (ADR 0012).
+    assert isinstance(ev, dict), f"evidence should be a dict, got {type(ev).__name__}: {ev!r}"
     assert ev["independent_source_count"] == 5
     assert ev["sources"] == ["src-1", "src-2"]
 
@@ -225,7 +218,7 @@ async def test_report_data_bundle_with_deleted_topic(db_pool, make_topic):
             now,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Verify report exists
@@ -288,7 +281,7 @@ async def test_null_deepfake_score_excluded_from_credibility(db_pool, make_topic
             TEST_ORG_ID,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         media_hash = hashlib.sha256(b"test-media-asset").hexdigest()
         await conn.execute(
@@ -302,7 +295,7 @@ async def test_null_deepfake_score_excluded_from_credibility(db_pool, make_topic
             item_id,
             media_hash,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         await conn.execute(
             """
@@ -313,7 +306,7 @@ async def test_null_deepfake_score_excluded_from_credibility(db_pool, make_topic
             str(uuid.uuid4()),
             media_id,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
         # Credibility query — should return 0 rows (NULL excluded by > 0.8)
@@ -418,7 +411,7 @@ async def test_concurrent_dedup_same_hash_one_row(db_pool, make_topic, make_sour
                 TEST_ORG_ID,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return item_id
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -121,17 +120,23 @@ SQL_GET_DARKWEB_SOURCES = """
 
 SQL_GET_MEDIA_ASSET_BY_HASH = "SELECT id FROM media_assets WHERE content_hash = $1"
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
-_DARKWEB_LABELS_JSON = '{"classification":"RESTRICTED","domain":"darkweb","owner_org":"anveshak"}'
+# jsonb parameters are passed as objects; the pool codec serialises them once
+# (ADR 0012).
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
+_DARKWEB_LABELS: dict[str, str] = {
+    "classification": "RESTRICTED",
+    "domain": "darkweb",
+    "owner_org": "anveshak",
+}
 
 
-def _content_labels(**derived: str) -> str:
-    """Serialise the open-source content labels with any derived metadata merged.
+def _content_labels(**derived: str) -> dict[str, str]:
+    """The open-source content labels with any derived metadata merged.
 
     Classification, domain and owner are fixed for this pipeline. Derived keys
     are per item, so they cannot live in a module constant.
     """
-    return json.dumps({**json.loads(_LABELS_JSON), **derived})
+    return {**_LABELS, **derived}
 
 
 _URL_SEEN_PREFIX = "scraper:seen:"
@@ -258,7 +263,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                _LABELS_JSON,
+                _LABELS,
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -590,7 +595,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                _DARKWEB_LABELS_JSON,
+                _DARKWEB_LABELS,
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,

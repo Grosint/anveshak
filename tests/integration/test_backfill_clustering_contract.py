@@ -338,7 +338,12 @@ class TestSentimentIncludesBackfilled:
         for i in range(2):
             item_id = str(uuid.uuid4())
             content_hash = hashlib.sha256(f"positive-{i}-{uuid.uuid4()}".encode()).hexdigest()
-            labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","sentiment":{"compound":0.5}}'
+            labels = {
+                "classification": "OPEN",
+                "domain": "osint",
+                "owner_org": "anveshak",
+                "sentiment": {"compound": 0.5},
+            }
             async with db_pool.acquire() as conn:
                 await conn.execute(
                     """INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,
@@ -366,7 +371,12 @@ class TestSentimentIncludesBackfilled:
         for i in range(2):
             item_id = str(uuid.uuid4())
             content_hash = hashlib.sha256(f"negative-{i}-{uuid.uuid4()}".encode()).hexdigest()
-            labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","sentiment":{"compound":-0.8}}'
+            labels = {
+                "classification": "OPEN",
+                "domain": "osint",
+                "owner_org": "anveshak",
+                "sentiment": {"compound": -0.8},
+            }
             async with db_pool.acquire() as conn:
                 await conn.execute(
                     """INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,

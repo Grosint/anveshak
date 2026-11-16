@@ -13,14 +13,13 @@ Tests:
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -42,7 +41,7 @@ async def _insert_signal(
     """Insert a signal row and return its ID."""
     signal_id = str(uuid.uuid4())
     now = datetime.now(UTC)
-    ev = json.dumps(evidence or {"independent_source_count": 3, "sources": ["s1", "s2", "s3"]})
+    ev = evidence or {"independent_source_count": 3, "sources": ["s1", "s2", "s3"]}
     await conn.execute(
         """
         INSERT INTO signals (
@@ -57,7 +56,7 @@ async def _insert_signal(
         ev,
         delivered_at,
         now,
-        LABELS_JSON,
+        TEST_LABELS,
     )
     return signal_id
 
@@ -145,7 +144,7 @@ async def test_ws_payload_shape_matches_contract(db_pool, make_topic):
 
     # Build payload using the same logic as signal_delivery.py
     ev_raw = row["evidence"]
-    ev = json.loads(ev_raw) if isinstance(ev_raw, str) else ev_raw
+    ev = ev_raw
     isc = ev.get("independent_source_count", 0) if ev else 0
     severity = "HIGH" if isc >= 3 else "MEDIUM"
 
@@ -325,7 +324,7 @@ async def other_org(db_pool):
             ON CONFLICT (id) DO NOTHING
             """,
             OTHER_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield OTHER_ORG_ID
     async with db_pool.acquire() as conn:

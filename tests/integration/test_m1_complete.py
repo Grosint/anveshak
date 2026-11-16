@@ -17,7 +17,7 @@ from anveshak.analyst.credibility import (
 )
 from anveshak.analyst.settings import AnalystSettings
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 settings = AnalystSettings()
 
@@ -60,7 +60,7 @@ async def _insert_cluster(
             topic_id,
             item_count,
             isc,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
 
@@ -86,7 +86,7 @@ async def _insert_content_item_m1(
             source_id,
             content_hash,
             cluster_id,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
 
@@ -284,7 +284,7 @@ async def test_report_source_warning_no_duplicates(db_pool, make_topic, make_sou
         """,
             report_id,
             topic_id,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
     # Simulate cron firing twice — both should produce exactly one row

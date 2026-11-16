@@ -11,8 +11,8 @@ Requires: make up (PostgreSQL running with seeded or live data)
 
 from __future__ import annotations
 
-import asyncpg
 import pytest
+from anveshak.db import create_db_pool
 
 from tests.conftest import POSTGRES_URL
 
@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.fixture
 async def db_pool():
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     yield pool
     await pool.close()
 

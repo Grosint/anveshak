@@ -21,7 +21,7 @@ from anveshak.api.db.topics import (
     update_topic_status,
 )
 
-from tests.conftest import LABELS_JSON, TEST_ORG_ID
+from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -64,7 +64,7 @@ async def test_insert_and_get_topic(db_pool, ensure_org):
             None,
             None,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             org_id=TEST_ORG_ID,
         )
         result = await get_topic(conn, topic_id)
@@ -105,7 +105,7 @@ async def test_topic_exists_true_and_false(db_pool, ensure_org):
             None,
             None,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             org_id=TEST_ORG_ID,
         )
         assert await topic_exists(conn, topic_id) is True
@@ -132,7 +132,7 @@ async def test_update_topic_status(db_pool, ensure_org):
             None,
             None,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             org_id=TEST_ORG_ID,
         )
         await update_topic_status(conn, topic_id, "paused", now)
@@ -163,7 +163,7 @@ async def test_list_topics_includes_counts(db_pool, ensure_org):
             None,
             None,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             org_id=TEST_ORG_ID,
         )
         result = await list_topics_by_org(conn, TEST_ORG_ID)
@@ -198,7 +198,7 @@ async def test_get_topic_entities_empty(db_pool, ensure_org):
             None,
             None,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             org_id=TEST_ORG_ID,
         )
         result = await get_topic_entities(conn, topic_id)

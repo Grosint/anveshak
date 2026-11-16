@@ -59,7 +59,7 @@ async def vector_topic(db_pool):
             "active",
             datetime.now(UTC),
             datetime.now(UTC),
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     yield topic_id
@@ -99,7 +99,7 @@ async def sources_three(db_pool):
                 70.0,
                 datetime.now(UTC),
                 datetime.now(UTC),
-                '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 "org-integration-test",
             )
         ids[platform] = sid
@@ -143,7 +143,7 @@ async def insert_item(pool, topic_id, source_id, text, embedding, captured_at=No
             embedding_str,
             now,
             now,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     return item_id
@@ -318,7 +318,7 @@ async def test_cross_topic_convergence(db_pool, sources_three):
                 "active",
                 datetime.now(UTC),
                 datetime.now(UTC),
-                '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 "org-integration-test",
             )
         topic_ids.append(tid)

@@ -41,7 +41,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 OTHER_ORG_ID = "org-situation-binding-other"
 
 FRONTEND_FIXTURE = (
@@ -94,7 +94,7 @@ async def _make_cluster(
         topic_id,
         label,
         len(source_ids),
-        LABELS_JSON,
+        TEST_LABELS,
     )
     item_ids = []
     for i, source_id in enumerate(source_ids):
@@ -117,7 +117,7 @@ async def _make_cluster(
             text,
             hashlib.sha256(text.encode()).hexdigest(),
             published_at,
-            LABELS_JSON,
+            TEST_LABELS,
             content_quality,
         )
         item_ids.append(item_id)
@@ -134,7 +134,7 @@ async def _make_cluster(
             item_ids[0],
             entity_type,
             entity_text,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return cluster_id
 
@@ -198,7 +198,7 @@ async def other_org(db_pool) -> AsyncIterator[str]:
             "updated_at, labels) VALUES ($1, $1, $1, true, NOW(), NOW(), $2::jsonb) "
             "ON CONFLICT (id) DO NOTHING",
             OTHER_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield OTHER_ORG_ID
     async with db_pool.acquire() as conn:
@@ -707,7 +707,7 @@ async def _add_identifier(
             item_id,
             entity_type,
             entity_text,
-            LABELS_JSON,
+            TEST_LABELS,
         )
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +10,14 @@ import asyncpg
 import structlog
 
 log = structlog.get_logger(__name__)
+
+# jsonb parameters are passed as objects; the pool codec serialises them once
+# (ADR 0012).
+_REPORT_LABELS: dict[str, str] = {
+    "classification": "OPEN",
+    "domain": "report",
+    "owner_org": "anveshak",
+}
 
 # ---------------------------------------------------------------------------
 # SQL constants
@@ -313,8 +320,8 @@ async def set_report_generated(
             report_id,
             content_md,
             confidence_score,
-            json.dumps(geojson),
-            json.dumps(source_snapshot),
+            geojson,
+            source_snapshot,
             content_item_count,
             now,
         )
@@ -334,7 +341,7 @@ async def insert_source_warning(
     """Insert a credibility downgrade warning for a report source."""
     now = datetime.now(UTC)
     warning_id = str(uuid.uuid4())
-    labels = json.dumps({"classification": "OPEN", "domain": "report", "owner_org": "anveshak"})
+    labels = dict(_REPORT_LABELS)
     async with pool.acquire() as conn:
         await conn.execute(
             SQL_INSERT_SOURCE_WARNING,
@@ -383,7 +390,7 @@ async def create_report_row(
 ) -> None:
     """Insert a new report row with generated_at=NULL (pending generation)."""
     now = datetime.now(UTC)
-    labels = json.dumps({"classification": "OPEN", "domain": "report", "owner_org": "anveshak"})
+    labels = dict(_REPORT_LABELS)
     async with pool.acquire() as conn:
         await conn.execute(
             SQL_INSERT_REPORT,

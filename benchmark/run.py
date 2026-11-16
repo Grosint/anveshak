@@ -17,6 +17,7 @@ from pathlib import Path
 import asyncpg
 import structlog
 import yaml
+from anveshak.db import create_db_pool
 from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
 from arq import create_pool as create_arq_pool
 from arq.connections import RedisSettings
@@ -158,7 +159,7 @@ async def run_benchmark(
     if events_dir:
         corpus_dir = events_dir.parent
 
-    pool = await asyncpg.create_pool(settings.postgres_url)
+    pool = await create_db_pool(settings.postgres_url)
 
     # Phase 1: CLEAN
     print("=" * 60)

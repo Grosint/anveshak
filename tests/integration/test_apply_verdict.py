@@ -15,7 +15,7 @@ from anveshak.jobs import ANALYST_QUEUE, JOB_ANALYSE_CONTENT, analyse_content_jo
 from anveshak.quality import QualityVerdict, current_ruleset
 from anveshak.quality_db import VerdictChange, apply_verdict
 
-from tests.conftest import LABELS_JSON, insert_content_item
+from tests.conftest import TEST_LABELS, insert_content_item
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -40,7 +40,7 @@ async def _analysed_item(db_pool, make_topic, make_source) -> tuple[str, str, st
             "VALUES ($1, $2, 'c', 2, $3::jsonb)",
             cluster_id,
             topic_id,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     item = await insert_content_item(
         db_pool, topic_id, source_id, TEXT, embedding=_embedding(), cluster_id=cluster_id
@@ -64,7 +64,7 @@ async def _analysed_item(db_pool, make_topic, make_source) -> tuple[str, str, st
             "VALUES ($1, $2, 'GPE', 'harbour', $3::jsonb)",
             str(uuid.uuid4()),
             item,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         await conn.execute(
             "INSERT INTO near_duplicates (content_item_a_id, content_item_b_id, similarity_score) "
@@ -217,7 +217,7 @@ async def test_insert_without_a_verdict_fails(db_pool, make_topic, make_source):
                 source_id,
                 org_id,
                 uuid.uuid4().hex,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
 
@@ -249,7 +249,7 @@ async def test_downgrade_recounts_the_cluster_it_leaves(db_pool, make_topic, mak
             "independent_source_count, labels) VALUES ($1, $2, 'c', 2, 2, $3::jsonb)",
             cluster_id,
             topic_id,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     kept = await insert_content_item(
         db_pool,
@@ -296,7 +296,7 @@ async def test_downgrade_keeps_counting_a_near_duplicate_rule(db_pool, make_topi
             "independent_source_count, labels) VALUES ($1, $2, 'c', 3, 3, $3::jsonb)",
             cluster_id,
             topic_id,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     ids = [
         await insert_content_item(

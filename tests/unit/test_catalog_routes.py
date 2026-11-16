@@ -9,8 +9,6 @@ import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
-
 
 # ---------------------------------------------------------------------------
 # Helpers

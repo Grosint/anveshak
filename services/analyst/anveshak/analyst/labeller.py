@@ -72,7 +72,7 @@ topic_info AS (
     WHERE nc.id = $1
 )
 SELECT 'texts' AS section, text AS val1, NULL AS val2, NULL AS val3,
-       item_labels::text AS val4, NULL::bigint AS val5,
+       item_labels AS val4, NULL::bigint AS val5,
        NULL::timestamptz AS val6, NULL::timestamptz AS val7
 FROM sample_texts
 UNION ALL
@@ -183,21 +183,16 @@ def parse_context_rows(rows: list[dict]) -> ClusterContext:
             if text:
                 ctx.texts.append(text)
             # Extract scam_template and identifiers from labels JSONB
-            labels_raw = row.get("val4")
-            if labels_raw:
-                try:
-                    labels = json.loads(labels_raw) if isinstance(labels_raw, str) else labels_raw
-                    if isinstance(labels, dict):
-                        tmpl = labels.get("scam_template")
-                        if tmpl:
-                            template_set.add(tmpl)
-                        idents = labels.get("identifiers")
-                        if isinstance(idents, dict):
-                            for id_type, values in idents.items():
-                                if isinstance(values, list):
-                                    id_counter[id_type] += len(values)
-                except (json.JSONDecodeError, TypeError):
-                    pass
+            labels = row.get("val4")
+            if isinstance(labels, dict):
+                tmpl = labels.get("scam_template")
+                if tmpl:
+                    template_set.add(tmpl)
+                idents = labels.get("identifiers")
+                if isinstance(idents, dict):
+                    for id_type, values in idents.items():
+                        if isinstance(values, list):
+                            id_counter[id_type] += len(values)
 
         elif section == "entity":
             entity_type = row["val1"] or ""

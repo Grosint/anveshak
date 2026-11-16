@@ -6,7 +6,6 @@ All SQL is defined as module-level constants (AGENTS.md patterns + testability).
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Optional
@@ -134,8 +133,7 @@ async def update_media_asset_exif_phash(
     exif_data: Optional[dict],
     phash: Optional[int],
 ) -> None:
-    exif_json = json.dumps(exif_data or {})
-    await conn.execute(SQL_UPDATE_MEDIA_ASSET_EXIF_PHASH, exif_json, phash, media_asset_id)
+    await conn.execute(SQL_UPDATE_MEDIA_ASSET_EXIF_PHASH, exif_data or {}, phash, media_asset_id)
 
 
 async def insert_vision_result(
@@ -156,8 +154,8 @@ async def insert_vision_result(
         SQL_INSERT_VISION_RESULT,
         result_id,
         media_asset_id,
-        json.dumps(yolo_detections),
-        json.dumps(clip_labels),
+        yolo_detections,
+        clip_labels,
         deepfake_score,
         deepfake_model,
         synthetic_probability,
@@ -171,10 +169,15 @@ async def tag_content_item(
     content_item_id: str,
     extra_labels: dict,
 ) -> None:
-    """Merge extra_labels into content_items.labels JSONB (criteria 4.11)."""
+    """Merge extra_labels into content_items.labels JSONB (criteria 4.11).
+
+    Passed as a dict: the jsonb codec serialises it, so `labels || $1` merges
+    two objects. A pre-serialised string would make the merge build an array
+    (ADR 0012).
+    """
     await conn.execute(
         SQL_TAG_CONTENT_ITEM_LABELS,
-        json.dumps(extra_labels),
+        extra_labels,
         datetime.now(UTC),
         content_item_id,
     )

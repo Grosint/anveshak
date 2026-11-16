@@ -47,7 +47,7 @@ class TestEntitiesTimeWindow:
             # Insert recent content item + entity
             recent_id = str(uuid.uuid4())
             recent_hash = hashlib.sha256(f"recent-{uuid.uuid4()}".encode()).hexdigest()
-            labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+            labels = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
             await conn.execute(
                 """INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,
                    language, content_hash, url, captured_at, credibility_score_at_capture,

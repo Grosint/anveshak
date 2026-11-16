@@ -198,11 +198,6 @@ def write_archive_batch(
             for k, v in item.items():
                 if hasattr(v, "isoformat"):
                     row[k] = v.isoformat()
-                elif isinstance(v, str) and k in ("entities", "labels"):
-                    try:
-                        row[k] = json.loads(v)
-                    except (json.JSONDecodeError, TypeError):
-                        row[k] = v
                 else:
                     row[k] = v
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -264,7 +259,7 @@ async def archive_and_delete_expired(pool: asyncpg.Pool) -> dict:
                     path,
                     len(items),
                     file_size,
-                    '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                    {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 )
 
                 # Delete from PostgreSQL (CASCADE handles children)

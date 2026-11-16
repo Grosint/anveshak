@@ -180,7 +180,7 @@ async def insert_source(
     platform: str,
     credibility_score: float,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     *,
     org_id: Optional[str] = None,
 ) -> None:
@@ -195,7 +195,7 @@ async def insert_source(
         True,
         now,
         now,
-        labels_json,
+        labels,
         org_id,
     )
 
@@ -209,7 +209,7 @@ async def log_creation_baseline(
     reason: str,
     changed_by: str,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     org_id: Optional[str],
 ) -> None:
     """Record why a Source was created away from the neutral score (#51).
@@ -233,7 +233,7 @@ async def log_creation_baseline(
         reason,
         changed_by,
         now,
-        labels_json,
+        labels,
         org_id,
     )
 
@@ -294,7 +294,7 @@ async def update_credibility(
     reason: str,
     changed_by: str,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     org_id: str | None = None,
 ) -> None:
     """Atomically update score and write audit log inside caller's transaction."""
@@ -308,7 +308,7 @@ async def update_credibility(
         reason,
         changed_by,
         now,
-        labels_json,
+        labels,
         org_id,
     )
 

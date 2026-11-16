@@ -129,7 +129,8 @@ SQL_GET_TEMPLATES_FOR_TOPIC = """
     ORDER BY st.severity DESC, st.name ASC
 """
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012).
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -298,8 +299,6 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         sentiment = analyse_sentiment(work_text)
         kw_results = extract_keywords(work_text, language="en", max_keywords=10)
 
-        import json
-
         labels_dict = {
             "classification": "OPEN",
             "domain": "osint",
@@ -381,8 +380,6 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                     id_by_type.setdefault(m.identifier_type, []).append(m.normalized_value)
                 labels_dict["extracted_identifiers"] = id_by_type
 
-            labels_json = json.dumps(labels_dict)
-
             async with conn.transaction():
                 update_status = await conn.execute(
                     SQL_UPDATE_CONTENT_NLP,
@@ -390,7 +387,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                     lang,
                     translated_text,
                     translation_model_used,
-                    labels_json,
+                    labels_dict,
                     now,
                     relevance_score,
                     content_item_id,
@@ -410,7 +407,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         ent.confidence,
                         ent.language,
                         now,
-                        _LABELS_JSON,
+                        _LABELS,
                     )
                 # Engine C: insert identifier matches as extracted_entities
                 for id_match in [] if lost_race else identifier_matches:
@@ -423,7 +420,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                         id_match.confidence,
                         lang,
                         now,
-                        _LABELS_JSON,
+                        _LABELS,
                     )
 
         if lost_race:

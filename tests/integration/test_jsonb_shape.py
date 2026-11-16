@@ -29,20 +29,6 @@ from tests.conftest import TEST_ORG_ID, insert_content_item
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-@pytest.fixture
-async def db_pool():
-    """The production pool. Replaced by the root conftest's once it uses create_db_pool."""
-    from anveshak.db import create_db_pool
-
-    from tests.conftest import POSTGRES_URL
-
-    try:
-        pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
-    except Exception:
-        pytest.skip("PostgreSQL not available")
-    yield pool
-    await pool.close()
-
 SQL_TYPEOF = "SELECT jsonb_typeof({col}) FROM {table} WHERE {key} = $1"
 
 SQL_INSERT_IDENTIFIER_CLUSTER = """

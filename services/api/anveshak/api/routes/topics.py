@@ -23,7 +23,7 @@ log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/topics", tags=["topics"])
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 class CreateTopicRequest(BaseModel):
@@ -64,7 +64,7 @@ async def create_topic(
         req.scheduled_report_cron,
         req.scheduled_report_type,
         now,
-        _LABELS_JSON,
+        _LABELS,
         org_id=org_id,
         identifier_signal_threshold=req.identifier_signal_threshold,
         is_watch_space=req.is_watch_space,

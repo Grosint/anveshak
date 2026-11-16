@@ -8,7 +8,6 @@ Requires: make up (PostgreSQL running)
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 
@@ -20,7 +19,7 @@ from anveshak.api.db.reports import (
     list_topic_reports,
 )
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -47,7 +46,7 @@ async def _create_topic(conn, topic_id: str) -> None:
         """,
         topic_id,
         f"Report Test {topic_id[:8]}",
-        LABELS_JSON,
+        TEST_LABELS,
         "org-integration-test",
     )
 
@@ -81,7 +80,7 @@ async def test_insert_and_fetch_report(db_pool):
             now,
             30.0,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
         )
         result = await fetch_report(conn, report_id)
 
@@ -92,11 +91,7 @@ async def test_insert_and_fetch_report(db_pool):
         assert result["report_type"] == "intelligence_brief"
         assert result["credibility_min_filter"] == 30.0
         # source_warnings should be empty JSON array (no warnings yet)
-        warnings = (
-            json.loads(result["source_warnings"])
-            if isinstance(result["source_warnings"], str)
-            else result["source_warnings"]
-        )
+        warnings = result["source_warnings"]
         assert warnings == [], f"Expected empty warnings, got {warnings}"
     finally:
         async with db_pool.acquire() as conn:
@@ -121,11 +116,11 @@ async def test_list_topic_reports_generation_status(db_pool):
         await _create_topic(conn, topic_id)
         # Queued report (no generated_at, no error)
         await insert_report(
-            conn, report_queued, topic_id, "intelligence_brief", now, now, 30.0, now, LABELS_JSON
+            conn, report_queued, topic_id, "intelligence_brief", now, now, 30.0, now, TEST_LABELS
         )
         # Complete report (has generated_at)
         await insert_report(
-            conn, report_complete, topic_id, "intelligence_brief", now, now, 30.0, now, LABELS_JSON
+            conn, report_complete, topic_id, "intelligence_brief", now, now, 30.0, now, TEST_LABELS
         )
         await conn.execute("UPDATE reports SET generated_at=$1 WHERE id=$2", now, report_complete)
 
@@ -172,7 +167,7 @@ async def test_get_report_geojson_null_geojson(db_pool):
     async with db_pool.acquire() as conn:
         await _create_topic(conn, topic_id)
         await insert_report(
-            conn, report_id, topic_id, "intelligence_brief", now, now, 30.0, now, LABELS_JSON
+            conn, report_id, topic_id, "intelligence_brief", now, now, 30.0, now, TEST_LABELS
         )
         result = await get_report_geojson(conn, report_id)
 

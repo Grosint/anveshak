@@ -80,9 +80,13 @@ async def scenario(db_pool, make_topic, make_source, other_org):
                         content_id,
                         datetime.now(UTC),
                         datetime.now(UTC) - timedelta(days=i),
-                        '{"classification":"OPEN","domain":"social","owner_org":"anveshak",'
-                        f'"author_handle":"@{HANDLE}",'
-                        '"engagement":{"likes":10,"views":100}}',
+                        {
+                            "classification": "OPEN",
+                            "domain": "social",
+                            "owner_org": "anveshak",
+                            "author_handle": f"@{HANDLE}",
+                            "engagement": {"likes": 10, "views": 100},
+                        },
                     )
 
         yield {"mine": mine, "theirs": theirs}

@@ -11,7 +11,6 @@ Criteria 4.2: social adapters download media attachments (raw.media_urls).
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from datetime import UTC, datetime
@@ -66,8 +65,6 @@ SQL_INSERT_MEDIA_ASSET = """
 """
 
 SQL_GET_MEDIA_ASSET_BY_HASH = "SELECT id FROM media_assets WHERE content_hash = $1"
-
-_LABELS_TEMPLATE = '{{"classification":"OPEN","domain":"social","owner_org":"anveshak","source_id":"{adapter_id}"}}'
 
 # Key under which the date signal name is written into the content labels.
 # Deliberately identical to PUBLICATION_TIME_SIGNAL_LABEL in the scraper's
@@ -172,8 +169,6 @@ async def ingest_raw_item(
             labels_dict.update(
                 {k: v for k, v in raw.extra_labels.items() if k not in RESERVED_LABEL_KEYS}
             )
-        labels = json.dumps(labels_dict)
-
         result = await conn.fetchrow(
             SQL_INSERT_CONTENT,
             content_item_id,
@@ -188,7 +183,7 @@ async def ingest_raw_item(
             credibility_score,  # snapshot at ingest time (not FK — criteria 1.6)
             now,
             now,
-            labels,
+            labels_dict,  # jsonb object; the pool codec serialises it (ADR 0012)
             raw.forwarded_from_channel_id,  # Telegram Level 2 discovery
             raw.forwarded_from_channel_name,  # Telegram Level 2 discovery
             org_id,  # $16 — org_id for multi-tenancy

@@ -37,6 +37,7 @@ import sys
 from urllib.parse import quote
 
 import asyncpg
+from anveshak.db import create_db_pool
 from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
 from arq import create_pool
 from arq.connections import RedisSettings
@@ -175,7 +176,7 @@ async def run(
     max_items: int,
     signal_timeout_s: int,
 ) -> int:
-    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=2)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=2)
     if pool is None:
         print("Could not open a database pool.", file=sys.stderr)
         return 1

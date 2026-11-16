@@ -14,10 +14,10 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
-import asyncpg
 import pytest
+from anveshak.db import create_db_pool
 
-from tests.conftest import LABELS_JSON, POSTGRES_URL
+from tests.conftest import POSTGRES_URL, TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.fixture
 async def db_pool():
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     yield pool
     await pool.close()
 
@@ -61,7 +61,7 @@ async def pipeline_topic(db_pool):
             "active",
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
     yield topic_id
@@ -100,7 +100,7 @@ async def pipeline_sources(db_pool):
                 handle,
                 platform,
                 75.0,
-                LABELS_JSON,
+                TEST_LABELS,
                 "org-integration-test",
             )
         ids[platform] = sid
@@ -149,7 +149,7 @@ async def _insert_raw_content(
             75.0,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
     return item_id
@@ -299,7 +299,7 @@ async def test_content_dedup_prevents_double_counting(db_pool, pipeline_topic, p
                 75.0,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
                 "org-integration-test",
             )
 

@@ -41,7 +41,7 @@ WEEK_ONE = datetime(2026, 5, 18, 9, 30, tzinfo=UTC)
 WEEK_TWO = WEEK_ONE + timedelta(days=8)
 
 REPLAY_ORG = "org-replay-test"
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"org-replay-test"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "org-replay-test"}
 
 # Ten items in the first week: the promotion gate needs promotion_min_item_count
 # in one cluster, and three sources for the independent source gate.
@@ -73,7 +73,7 @@ async def replay_org(db_pool):
             ON CONFLICT (id) DO NOTHING
             """,
             REPLAY_ORG,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return REPLAY_ORG
 
@@ -92,7 +92,7 @@ async def watch_space(db_pool, replay_org):
             topic_id,
             ["protest", "march"],
             replay_org,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     yield topic_id
 

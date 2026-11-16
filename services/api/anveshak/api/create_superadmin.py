@@ -39,7 +39,7 @@ from typing import Callable
 
 import asyncpg
 import structlog
-from anveshak.db import DBConnection
+from anveshak.db import DBConnection, create_db_pool
 from anveshak.logging import configure_logging
 
 from .db.users import create_user
@@ -142,15 +142,15 @@ async def create_superadmin(conn: DBConnection, username: str, password: str) ->
 
 
 async def _create(username: str, password: str) -> str:
-    conn = await asyncpg.connect(settings.postgres_url.replace("+asyncpg", ""))
+    pool = await create_db_pool(settings.postgres_url, min_size=1, max_size=1)
     try:
-        async with conn.transaction():
+        async with pool.acquire() as conn, conn.transaction():
             return await create_superadmin(conn, username, password)
     except asyncpg.UniqueViolationError as exc:
         # Only reachable if the check missed a row, for example under RLS.
         raise SuperAdminError(f"user {username!r} already exists; nothing was changed") from exc
     finally:
-        await conn.close()
+        await pool.close()
 
 
 async def _run() -> int:

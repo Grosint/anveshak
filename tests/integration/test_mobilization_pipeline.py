@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 
 import pytest
@@ -11,7 +10,7 @@ from tests.conftest import TEST_ORG_ID
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 ENGLISH_CALL = (
     "All are invited to join the gathering outside the collectorate. "
@@ -105,7 +104,7 @@ class TestPipeline:
             raw = await conn.fetchval(
                 "SELECT evidence FROM signals WHERE cluster_id = $1", cluster_id
             )
-        evidence = raw if isinstance(raw, dict) else json.loads(raw)
+        evidence = raw
         assert evidence["matched_phrase"]
         assert evidence["lexicon_version"] >= 1
 
@@ -128,7 +127,7 @@ class TestPipeline:
             raw = await conn.fetchval(
                 "SELECT evidence FROM signals WHERE cluster_id = $1", cluster_id
             )
-        evidence = raw if isinstance(raw, dict) else json.loads(raw)
+        evidence = raw
         assert evidence["matched_phrase"]
         assert evidence["content_item_ids"]
 

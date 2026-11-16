@@ -12,7 +12,6 @@ Routes:
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -77,7 +76,7 @@ async def create_report(
     now = datetime.now(UTC)
     time_end = req.time_window_end or now
     time_start = req.time_window_start or (time_end - timedelta(hours=req.time_window_hours))
-    labels = json.dumps({"classification": "OPEN", "domain": "report", "owner_org": "anveshak"})
+    labels = {"classification": "OPEN", "domain": "report", "owner_org": "anveshak"}
 
     await reports_db.insert_report(
         db,

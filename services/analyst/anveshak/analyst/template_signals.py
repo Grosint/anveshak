@@ -15,7 +15,6 @@ signal references go in evidence JSONB instead, cluster_id set NULL.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
@@ -71,7 +70,7 @@ SQL_LATEST_TEMPLATE_MATCH_ITEM = """
     SELECT
         ci.id                                    AS content_item_id,
         ci.labels->>'template_confidence'        AS confidence,
-        ci.labels::text                          AS item_labels
+        ci.labels                                AS item_labels
     FROM content_items ci
     WHERE ci.topic_id = $1
       AND ci.labels->>'scam_template' = $2
@@ -227,17 +226,15 @@ async def fire_template_signal(
         match_count=match_count,
         max_confidence=confidence,
     )
-    evidence = json.dumps(
-        build_template_evidence(
-            template_name=template_name,
-            template_display=template_display,
-            confidence=confidence,
-            matched_keywords=matched_keywords,
-            extracted_identifiers=extracted_identifiers,
-            legal_sections=legal_sections,
-            content_item_id=content_item_id,
-            match_count=match_count,
-        )
+    evidence = build_template_evidence(
+        template_name=template_name,
+        template_display=template_display,
+        confidence=confidence,
+        matched_keywords=matched_keywords,
+        extracted_identifiers=extracted_identifiers,
+        legal_sections=legal_sections,
+        content_item_id=content_item_id,
+        match_count=match_count,
     )
 
     await conn.execute(
@@ -315,13 +312,9 @@ async def check_template_signals(
             matched_keywords: list[str] = []
             extracted_identifiers: dict = {}
             if latest and latest["item_labels"]:
-                try:
-                    raw = latest["item_labels"]
-                    labels = json.loads(raw) if isinstance(raw, str) else raw
-                    matched_keywords = labels.get("matched_keywords", [])
-                    extracted_identifiers = labels.get("extracted_identifiers", {})
-                except (json.JSONDecodeError, TypeError, AttributeError):
-                    pass
+                labels = latest["item_labels"]
+                matched_keywords = labels.get("matched_keywords", [])
+                extracted_identifiers = labels.get("extracted_identifiers", {})
 
             signal_id = await fire_template_signal(
                 conn,
