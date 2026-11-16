@@ -288,3 +288,27 @@ class TestOverviewLocations:
             rows = await conn.fetch(SQL_INTELLIGENCE_LOCATIONS, topic_id, 20)
 
         assert [r["location_name"] for r in rows] == sorted(names)
+
+
+async def test_an_identifier_signal_is_measured_by_its_sources(db_pool, make_topic):
+    """The topic's signal list ranked identifier signals LOW: no narrative cluster, no isc.
+
+    Its card measures it by the sources carrying the identifier, so the list does too.
+    """
+    from anveshak.api.db.provenance import SQL_INTELLIGENCE_SIGNALS
+
+    topic_id = await make_topic(name="Identifier measurement topic")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO signals (id, topic_id, cluster_id, signal_type, description,
+                                    evidence, status, created_at, updated_at, labels)
+               VALUES ($1, $2, NULL, 'identifier_convergence', 'id', $3, 'new',
+                       NOW(), NOW(), $4)""",
+            str(uuid.uuid4()),
+            topic_id,
+            {"identifier_cluster_id": "ic-1", "source_count": 2},
+            TEST_LABELS,
+        )
+        rows = await conn.fetch(SQL_INTELLIGENCE_SIGNALS, topic_id)
+
+    assert [r["isc"] for r in rows] == [2]

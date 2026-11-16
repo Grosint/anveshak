@@ -75,7 +75,13 @@ SQL_INTELLIGENCE_SIGNALS = """
     SELECT s.id, s.signal_type, s.description, s.status,
            s.created_at AS fired_at,
            nc.label AS cluster_label,
-           nc.independent_source_count AS isc
+           -- An identifier signal has no narrative cluster; it is measured by
+           -- the sources carrying the identifier, as its card states.
+           COALESCE(
+               nc.independent_source_count,
+               CASE WHEN s.signal_type = 'identifier_convergence'
+                    THEN (s.evidence->>'source_count')::int END
+           ) AS isc
     FROM signals s
     LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
     WHERE s.topic_id = $1

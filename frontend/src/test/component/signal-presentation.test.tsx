@@ -128,6 +128,27 @@ describe('Severity reads as a magnitude, not an alarm', () => {
     expect(severityMeasurement(signal).statement).toMatch(/threshold/i)
   })
 
+  it('measures an identifier signal by the sources carrying the identifier', () => {
+    const signal = makeSignal({
+      signal_type: 'identifier_convergence',
+      independent_source_count: null,
+      evidence: { source_count: 2, identifier_signal_threshold: 2 },
+    })
+    const measurement = severityMeasurement(signal)
+    expect(measurement.value).toBe(2)
+    expect(measurement.level).toBe('MEDIUM')
+    expect(measurement.statement).toBe('2 of 2 sources, threshold 2')
+  })
+
+  it('states no threshold for an identifier signal whose evidence lacks one', () => {
+    const signal = makeSignal({
+      signal_type: 'identifier_convergence',
+      independent_source_count: null,
+      evidence: { source_count: 3 },
+    })
+    expect(severityMeasurement(signal).statement).toBe('3 sources carry the identifier')
+  })
+
   it('shows the measurement on the card', () => {
     renderCard({ independent_source_count: 3 })
     expect(screen.getByText(/3 of 3 independent sources/i)).toBeInTheDocument()

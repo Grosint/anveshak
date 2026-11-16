@@ -114,7 +114,28 @@ export interface SeverityMeasurement {
  * An analyst sees why rather than only how loud, and can recompute it from
  * rows in the database.
  */
+/**
+ * An identifier signal has no narrative cluster and no independent source
+ * count. It is measured by the sources carrying the identifier, against the
+ * topic's identifier threshold when the evidence records it.
+ */
+function identifierMeasurement(signal: Signal): SeverityMeasurement {
+  const evidence = (signal.evidence ?? {}) as Record<string, unknown>
+  const count = typeof evidence.source_count === 'number' ? evidence.source_count : 0
+  const recorded = evidence.identifier_signal_threshold
+  const threshold = typeof recorded === 'number' ? recorded : null
+  return {
+    level: inferSeverityFromISC(count),
+    value: count,
+    threshold: threshold ?? 0,
+    statement: threshold === null
+      ? `${count} sources carry the identifier`
+      : `${count} of ${threshold} sources, threshold ${threshold}`,
+  }
+}
+
 export function severityMeasurement(signal: Signal): SeverityMeasurement {
+  if (signal.signal_type === 'identifier_convergence') return identifierMeasurement(signal)
   const isc = signal.independent_source_count ?? 0
   const level = inferSeverityFromISC(isc)
   const threshold = level === 'HIGH' ? 3 : 2

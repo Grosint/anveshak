@@ -106,8 +106,12 @@ def build_identifier_evidence(
     source_count: int,
     sources: list[str],
     content_item_count: int,
+    identifier_signal_threshold: int,
 ) -> dict:
-    """Build evidence JSONB for identifier convergence signal."""
+    """Build evidence JSONB for identifier convergence signal.
+
+    The topic's threshold is recorded so the card can state what was crossed.
+    """
     return {
         "identifier_cluster_id": identifier_cluster_id,
         "identifier_type": identifier_type,
@@ -115,6 +119,7 @@ def build_identifier_evidence(
         "source_count": source_count,
         "sources": sources,
         "content_item_count": content_item_count,
+        "identifier_signal_threshold": identifier_signal_threshold,
     }
 
 
@@ -198,6 +203,7 @@ async def fire_identifier_signal(
     sources: list[str],
     content_item_count: int,
     synthetic: bool,
+    identifier_signal_threshold: int,
     now: datetime,
 ) -> str | None:
     """Insert identifier_convergence signal. Returns signal_id or None if deduplicated.
@@ -225,6 +231,7 @@ async def fire_identifier_signal(
         source_count=source_count,
         sources=sources,
         content_item_count=content_item_count,
+        identifier_signal_threshold=identifier_signal_threshold,
     )
 
     severity = compute_identifier_severity(source_count)
@@ -303,6 +310,7 @@ async def check_identifier_signals(
                 sources=sources,
                 content_item_count=content_item_count,
                 synthetic=row["synthetic"],
+                identifier_signal_threshold=row["identifier_signal_threshold"],
                 now=now,
             )
 

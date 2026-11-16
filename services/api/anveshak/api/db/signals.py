@@ -99,25 +99,6 @@ SQL_GET_SIGNAL_BY_ID = """
     WHERE s.id = $1
 """
 
-# Per-signal enrichment: source breakdown + timeline from cluster items
-SQL_SIGNAL_SOURCES = """
-    SELECT DISTINCT ON (src.id)
-           src.url_or_handle AS source_name,
-           src.platform,
-           src.credibility_score
-    FROM content_items ci
-    JOIN sources src ON src.id = ci.source_id
-    WHERE ci.narrative_cluster_id = $1
-    ORDER BY src.id, src.credibility_score DESC
-"""
-
-SQL_SIGNAL_TIMELINE = """
-    SELECT MIN(ci.captured_at) AS first_seen,
-           MAX(ci.captured_at) AS last_seen
-    FROM content_items ci
-    WHERE ci.narrative_cluster_id = $1
-"""
-
 # Batch enrichment: 2 queries for ALL signals instead of 2 per signal
 SQL_BATCH_SOURCES = """
     SELECT ci.narrative_cluster_id AS cluster_id,
@@ -137,6 +118,29 @@ SQL_BATCH_TIMELINE = """
     FROM content_items ci
     WHERE ci.narrative_cluster_id = ANY($1::text[])
     GROUP BY ci.narrative_cluster_id
+"""
+
+# An identifier_convergence signal has no narrative cluster. Its evidence names
+# the identifier cluster, whose items carry the sources and the timeline.
+SQL_BATCH_IDENTIFIER_SOURCES = """
+    SELECT ici.identifier_cluster_id AS cluster_id,
+           src.url_or_handle AS source_name,
+           src.platform,
+           src.credibility_score
+    FROM identifier_cluster_items ici
+    JOIN sources src ON src.id = ici.source_id
+    WHERE ici.identifier_cluster_id = ANY($1::text[])
+    ORDER BY ici.identifier_cluster_id, src.credibility_score DESC
+"""
+
+SQL_BATCH_IDENTIFIER_TIMELINE = """
+    SELECT ici.identifier_cluster_id AS cluster_id,
+           MIN(ci.captured_at) AS first_seen,
+           MAX(ci.captured_at) AS last_seen
+    FROM identifier_cluster_items ici
+    JOIN content_items ci ON ci.id = ici.content_item_id
+    WHERE ici.identifier_cluster_id = ANY($1::text[])
+    GROUP BY ici.identifier_cluster_id
 """
 
 SQL_ACKNOWLEDGE = """
@@ -257,90 +261,72 @@ SQL_DAILY_COUNTS_BY_ORG = """
 # ---------------------------------------------------------------------------
 
 
-async def _enrich_signal(conn: DBConnection, signal: dict) -> dict:
-    """Add source breakdown and timeline to a signal dict (single-signal fallback)."""
-    cluster_id = signal.get("cluster_id")
-    if not cluster_id:
-        signal["sources"] = []
-        signal["first_seen"] = None
-        signal["last_seen"] = None
-        return signal
-
-    source_rows = await conn.fetch(SQL_SIGNAL_SOURCES, cluster_id)
-    signal["sources"] = [
-        {
-            "source_name": r["source_name"],
-            "platform": r["platform"],
-            "credibility_score": float(r["credibility_score"]),
-        }
-        for r in source_rows
-    ]
-
-    timeline = await conn.fetchrow(SQL_SIGNAL_TIMELINE, cluster_id)
-    if timeline:
-        signal["first_seen"] = (
-            timeline["first_seen"].isoformat() if timeline["first_seen"] else None
-        )
-        signal["last_seen"] = timeline["last_seen"].isoformat() if timeline["last_seen"] else None
-    else:
-        signal["first_seen"] = None
-        signal["last_seen"] = None
-
-    return signal
+def _identifier_cluster_id(signal: dict[str, Any]) -> str | None:
+    if signal.get("signal_type") != "identifier_convergence":
+        return None
+    evidence = signal.get("evidence") or {}
+    value = evidence.get("identifier_cluster_id")
+    return value if isinstance(value, str) else None
 
 
-async def _batch_enrich(conn: DBConnection, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Batch-enrich all signals with 2 queries total (instead of 2 per signal)."""
-    cluster_ids = list({s["cluster_id"] for s in signals if s.get("cluster_id")})
-
-    # Default empty enrichment for all signals
-    for s in signals:
-        s.setdefault("sources", [])
-        s.setdefault("first_seen", None)
-        s.setdefault("last_seen", None)
-
+async def _fetch_enrichment(
+    conn: DBConnection, sources_sql: str, timeline_sql: str, cluster_ids: list[str]
+) -> tuple[dict[str, list[dict]], dict[str, dict]]:
+    """Sources (deduplicated per cluster) and first/last seen, keyed by cluster id."""
     if not cluster_ids:
-        return signals
+        return {}, {}
+    source_rows = await conn.fetch(sources_sql, cluster_ids)
+    timeline_rows = await conn.fetch(timeline_sql, cluster_ids)
 
-    # Batch: 2 queries total
-    source_rows = await conn.fetch(SQL_BATCH_SOURCES, cluster_ids)
-    timeline_rows = await conn.fetch(SQL_BATCH_TIMELINE, cluster_ids)
-
-    # Index sources by cluster_id (dedup per source within cluster)
-    sources_by_cluster: dict[str, list[dict]] = {}
-    seen_sources: dict[str, set[str]] = {}
+    sources: dict[str, list[dict]] = {}
+    seen: dict[str, set[str]] = {}
     for r in source_rows:
         cid = r["cluster_id"]
-        src_key = f"{r['source_name']}:{r['platform']}"
-        if cid not in seen_sources:
-            seen_sources[cid] = set()
-            sources_by_cluster[cid] = []
-        if src_key not in seen_sources[cid]:
-            seen_sources[cid].add(src_key)
-            sources_by_cluster[cid].append(
-                {
-                    "source_name": r["source_name"],
-                    "platform": r["platform"],
-                    "credibility_score": float(r["credibility_score"]),
-                }
-            )
+        key = f"{r['source_name']}:{r['platform']}"
+        if key in seen.setdefault(cid, set()):
+            continue
+        seen[cid].add(key)
+        sources.setdefault(cid, []).append(
+            {
+                "source_name": r["source_name"],
+                "platform": r["platform"],
+                "credibility_score": float(r["credibility_score"]),
+            }
+        )
 
-    # Index timelines by cluster_id
-    timeline_by_cluster: dict[str, dict] = {}
-    for r in timeline_rows:
-        timeline_by_cluster[r["cluster_id"]] = {
+    timelines = {
+        r["cluster_id"]: {
             "first_seen": r["first_seen"].isoformat() if r["first_seen"] else None,
             "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None,
         }
+        for r in timeline_rows
+    }
+    return sources, timelines
 
-    # Apply to signals
+
+async def _batch_enrich(conn: DBConnection, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add sources and first/last seen to every signal, in at most 4 queries.
+
+    A narrative signal is enriched from its narrative cluster's items, an
+    identifier signal from its identifier cluster's items.
+    """
+    narrative_ids = list({s["cluster_id"] for s in signals if s.get("cluster_id")})
+    identifier_ids = list({cid for s in signals if (cid := _identifier_cluster_id(s))})
+
+    narrative = await _fetch_enrichment(conn, SQL_BATCH_SOURCES, SQL_BATCH_TIMELINE, narrative_ids)
+    identifier = await _fetch_enrichment(
+        conn, SQL_BATCH_IDENTIFIER_SOURCES, SQL_BATCH_IDENTIFIER_TIMELINE, identifier_ids
+    )
+
     for s in signals:
-        cid = s.get("cluster_id")
-        if cid:
-            s["sources"] = sources_by_cluster.get(cid, [])
-            tl = timeline_by_cluster.get(cid, {})
-            s["first_seen"] = tl.get("first_seen")
-            s["last_seen"] = tl.get("last_seen")
+        if s.get("cluster_id"):
+            (sources, timelines), cid = narrative, s["cluster_id"]
+        else:
+            (sources, timelines), cid = identifier, _identifier_cluster_id(s)
+        timeline = timelines.get(cid, {}) if cid else {}
+        s["sources"] = sources.get(cid, []) if cid else []
+        s["first_seen"] = timeline.get("first_seen")
+        s["last_seen"] = timeline.get("last_seen")
 
     return signals
 

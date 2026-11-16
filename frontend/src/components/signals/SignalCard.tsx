@@ -158,7 +158,9 @@ export function SignalCard({ signal, onAcknowledge, onDismiss, isActioning }: Si
         <div className="px-4 pb-2">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[11px] text-text-muted font-medium">
-              {signal.independent_source_count ?? sources.length} platforms:
+              {signal.signal_type === 'identifier_convergence'
+                ? `${sources.length} sources:`
+                : `${signal.independent_source_count ?? sources.length} platforms:`}
             </span>
             {sources.map((src, i) => (
               <SourceChip key={i} source={src} />

@@ -151,3 +151,79 @@ async def test_list_signals_empty_when_no_matching_status(db_conn):
     result, total = await list_signals_by_org(db_conn, "nonexistent_status", ORG_ID)
     assert result == []
     assert total == 0
+
+
+async def test_identifier_signal_lists_the_sources_of_its_identifier_cluster(db_conn):
+    """An identifier signal has no narrative cluster; its evidence names the identifier cluster.
+
+    The card showed "0 of 2 independent sources" and no source chips because
+    enrichment only followed narrative_cluster_id. ADR 0012 made
+    evidence->>'identifier_cluster_id' readable, so enrichment follows it.
+    """
+    topic_id, cluster_id, signal_id = (str(uuid.uuid4()) for _ in range(3))
+    await _setup_signal(db_conn, topic_id, cluster_id, str(uuid.uuid4()))
+
+    identifier_cluster_id = str(uuid.uuid4())
+    await db_conn.execute(
+        """INSERT INTO identifier_clusters
+               (id, topic_id, identifier_type, identifier_value, source_count,
+                content_item_count, first_seen_at, last_seen_at)
+           VALUES ($1, $2, 'TELEGRAM_HANDLE', 'gupta_rekha', 2, 2, NOW(), NOW())""",
+        identifier_cluster_id,
+        topic_id,
+    )
+    captured = [datetime(2026, 11, 15, 8, tzinfo=UTC), datetime(2026, 11, 16, 9, tzinfo=UTC)]
+    for name, when in zip(("India Express", "NDTV"), captured):
+        source_id, item_id = str(uuid.uuid4()), str(uuid.uuid4())
+        await db_conn.execute(
+            """INSERT INTO sources (id, name, url_or_handle, platform, credibility_score,
+                                    org_id, created_at, updated_at, labels)
+               VALUES ($1, $2, $3, 'rss', 45, $4, NOW(), NOW(), $5)""",
+            source_id,
+            name,
+            f"https://{source_id[:8]}.example.com/feed",
+            ORG_ID,
+            TEST_LABELS,
+        )
+        await db_conn.execute(
+            """INSERT INTO content_items
+                   (id, topic_id, source_id, raw_text, clean_text, content_hash, url,
+                    captured_at, credibility_score_at_capture, org_id, labels,
+                    content_quality, quality_gate, quality_ruleset)
+               VALUES ($1, $2, $3, 't', 't', $4, $5, $6, 45, $7, $8,
+                       'good', 'passed', 'test:fixture')""",
+            item_id,
+            topic_id,
+            source_id,
+            item_id,
+            f"https://example.com/{item_id}",
+            when,
+            ORG_ID,
+            TEST_LABELS,
+        )
+        await db_conn.execute(
+            """INSERT INTO identifier_cluster_items
+                   (identifier_cluster_id, content_item_id, source_id)
+               VALUES ($1, $2, $3)""",
+            identifier_cluster_id,
+            item_id,
+            source_id,
+        )
+    await db_conn.execute(
+        """INSERT INTO signals (id, topic_id, cluster_id, signal_type, description, evidence,
+                                status, created_at, updated_at, labels)
+           VALUES ($1, $2, NULL, 'identifier_convergence', 'Identifier signal', $3,
+                   'new', NOW(), NOW(), $4)""",
+        signal_id,
+        topic_id,
+        {"identifier_cluster_id": identifier_cluster_id, "source_count": 2},
+        TEST_LABELS,
+    )
+
+    result, _ = await list_signals_by_org(db_conn, "new", ORG_ID, limit=500)
+
+    sig = next(s for s in result if s["id"] == signal_id)
+    assert sorted(s["platform"] for s in sig["sources"]) == ["rss", "rss"]
+    assert len(sig["sources"]) == 2
+    assert sig["first_seen"] == captured[0].isoformat()
+    assert sig["last_seen"] == captured[1].isoformat()

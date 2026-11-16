@@ -126,6 +126,7 @@ class TestBuildIdentifierEvidence:
             source_count=3,
             sources=["telegram:easy_money", "telegram:account_service"],
             content_item_count=5,
+            identifier_signal_threshold=2,
         )
         assert evidence["identifier_cluster_id"] == "ic-1"
         assert evidence["identifier_type"] == "PHONE_IN"
@@ -133,6 +134,8 @@ class TestBuildIdentifierEvidence:
         assert evidence["source_count"] == 3
         assert evidence["sources"] == ["telegram:easy_money", "telegram:account_service"]
         assert evidence["content_item_count"] == 5
+        # The card states the threshold crossed; the evidence records it.
+        assert evidence["identifier_signal_threshold"] == 2
 
     def test_returns_dict(self):
         from anveshak.analyst.identifier_signals import build_identifier_evidence
@@ -144,10 +147,11 @@ class TestBuildIdentifierEvidence:
             source_count=2,
             sources=["rss:feed1"],
             content_item_count=3,
+            identifier_signal_threshold=2,
         )
         assert isinstance(evidence, dict)
 
-    def test_exactly_six_keys(self):
+    def test_exactly_seven_keys(self):
         from anveshak.analyst.identifier_signals import build_identifier_evidence
 
         evidence = build_identifier_evidence(
@@ -157,8 +161,9 @@ class TestBuildIdentifierEvidence:
             source_count=4,
             sources=["s1", "s2", "s3", "s4"],
             content_item_count=8,
+            identifier_signal_threshold=2,
         )
-        assert len(evidence) == 6
+        assert len(evidence) == 7
 
     def test_json_serializable(self):
         from anveshak.analyst.identifier_signals import build_identifier_evidence
@@ -170,6 +175,7 @@ class TestBuildIdentifierEvidence:
             source_count=2,
             sources=["s1"],
             content_item_count=2,
+            identifier_signal_threshold=2,
         )
         serialized = json.dumps(evidence)
         assert isinstance(serialized, str)
@@ -337,6 +343,7 @@ class TestFireIdentifierSignal:
             sources=["s1", "s2", "s3"],
             content_item_count=5,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
         assert result is None
@@ -361,6 +368,7 @@ class TestFireIdentifierSignal:
             sources=["s1", "s2", "s3"],
             content_item_count=5,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
         assert result is not None
@@ -387,6 +395,7 @@ class TestFireIdentifierSignal:
             sources=["telegram:ch1", "telegram:ch2"],
             content_item_count=14,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
 
@@ -420,6 +429,7 @@ class TestFireIdentifierSignal:
             sources=["s1"],
             content_item_count=3,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
 
@@ -451,6 +461,7 @@ class TestFireIdentifierSignal:
             sources=["s1"],
             content_item_count=3,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
 
@@ -476,6 +487,7 @@ class TestFireIdentifierSignal:
             sources=["s1", "s2", "s3", "s4", "s5"],
             content_item_count=10,
             synthetic=False,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
 
@@ -502,6 +514,7 @@ class TestFireIdentifierSignal:
             sources=["s1"],
             content_item_count=3,
             synthetic=synthetic,
+            identifier_signal_threshold=2,
             now=datetime.now(timezone.utc),
         )
 
