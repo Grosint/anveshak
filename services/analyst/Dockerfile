@@ -17,8 +17,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /usr/local/bin/uv
+# The uv cache lives in a BuildKit cache mount on every install below, so
+# wheels survive between builds. UV_LINK_MODE=copy because the mount is a
+# different filesystem from site-packages and uv cannot hardlink across it.
 ENV UV_SYSTEM_PYTHON=1 \
-    UV_NO_CACHE=1 \
+    UV_LINK_MODE=copy \
     PYTHONDONTWRITEBYTECODE=1
 
 # Hold every install below to the versions uv.lock pins. Without this each
@@ -27,34 +30,50 @@ ENV UV_SYSTEM_PYTHON=1 \
 # UV_CONSTRAINT applies to every `uv pip install`, including any added later,
 # and PIP_CONSTRAINT to anything that still goes through pip.
 # See tests/unit/test_dockerfile_dependency_lock.py.
+#
+# Layer order: dependencies first, source last. Only the manifests are copied
+# here, so a code edit leaves every layer down to the source COPY cached and
+# the build reinstalls nothing but the two local packages.
+# See tests/unit/test_dockerfile_layer_order.py.
 COPY pyproject.toml uv.lock /workspace/
+COPY sdk/pyproject.toml /workspace/sdk/
+COPY services/analyst/pyproject.toml /workspace/services/analyst/
+# requirements.txt is this service's locked third-party closure, the SDK's
+# included. --prune torch leaves torch out together with what only torch needs:
+# the PyPI torch wheel ships CUDA, so the lock carries nvidia-*, cuda-* and
+# triton under a Linux marker, and installing them is roughly 10 GB that
+# cannot execute on a CPU host. See hardware.md.
 RUN uv export --project /workspace --frozen --no-dev --all-packages --all-extras \
-        --no-emit-workspace --no-hashes --output-file /workspace/constraints.txt
+        --no-emit-workspace --no-hashes --output-file /workspace/constraints.txt \
+    && uv export --project /workspace --frozen --no-dev --package anveshak-analyst \
+        --prune torch --no-emit-workspace --no-hashes \
+        --output-file /workspace/requirements.txt
 ENV UV_CONSTRAINT=/workspace/constraints.txt \
     PIP_CONSTRAINT=/workspace/constraints.txt
-COPY sdk/ /workspace/sdk/
-RUN uv pip install --system /workspace/sdk/
 
-WORKDIR /workspace/services/analyst
-COPY services/analyst/pyproject.toml .
-COPY services/analyst/anveshak/ anveshak/
-# Install torch CPU-only FIRST so uv doesn't pull CUDA wheels, matching
-# services/vision/Dockerfile. The default PyPI torch wheel now ships CUDA on
-# aarch64 too, so it drags in nvidia-cuda-runtime, nvidia-cudnn, nvidia-curand,
-# triton and friends: roughly 10 GB that cannot execute on a CPU host, and
-# enough on its own to fill the Docker VM disk mid-build. See hardware.md.
-# --no-deps keeps torch's own dependencies off the CPU index, which does not
-# carry every version the lock pins; the next install takes them from PyPI.
-RUN uv pip install --system --no-deps \
+# Install torch CPU-only FIRST, from the CPU index, matching
+# services/vision/Dockerfile. --no-deps keeps torch's own dependencies off the
+# CPU index, which does not carry every version the lock pins. Naming torch in
+# the next install makes uv resolve its dependencies from the CPU wheel already
+# installed, so sympy and mpmath come from PyPI and nothing CUDA does.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --no-deps \
         torch \
         --index-url https://download.pytorch.org/whl/cpu \
-    && uv pip install --system .
+    && uv pip install --system -r /workspace/requirements.txt torch
 
 # spaCy NLP models — installed at build time into site-packages.
 # Model names are configurable via env vars at runtime (settings.py),
 # but defaults are baked in here. See hardware.md for upgrade path.
 ARG SPACY_EN_MODEL=en_core_web_md
 RUN python -m spacy download ${SPACY_EN_MODEL}
+
+# Source last. Every dependency is already installed, so --no-deps.
+COPY sdk/ /workspace/sdk/
+WORKDIR /workspace/services/analyst
+COPY services/analyst/anveshak/ anveshak/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --no-deps /workspace/sdk/ .
 
 # ===== Stage 2: runtime — no gcc/g++, no build artifacts =====
 FROM python:3.12-slim AS runtime
