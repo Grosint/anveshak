@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator
@@ -877,18 +879,45 @@ class TestMembershipIsRecomputedEachPass:
         assert rebound["archived_at"] == first
 
 
-@pytest.fixture
-def bind_logs(monkeypatch) -> Iterator[list[EventDict]]:
-    """Events the binding pass logs, whatever configured logging before.
+class _ModuleEvents(Sequence[EventDict]):
+    """The captured events one module logged, read live as the test runs.
 
-    configure_logging() caches each logger on first use, so once any earlier
-    test has logged through the module logger, capture_logs() alone no longer
-    sees it. A fresh logger bound inside the capture does.
+    capture_logs() records every logger in the process: an API request in the
+    same test logs auth events too. The module's logger is rebound with a tag,
+    and only tagged events are kept.
     """
+
+    def __init__(self, logs: list[EventDict], module: str) -> None:
+        self._logs, self._module = logs, module
+
+    def _events(self) -> list[EventDict]:
+        return [
+            {k: v for k, v in e.items() if k != "_module"}
+            for e in self._logs
+            if e.get("_module") == self._module
+        ]
+
+    def __getitem__(self, index):  # type: ignore[override]
+        return self._events()[index]
+
+    def __len__(self) -> int:
+        return len(self._events())
+
+
+@contextmanager
+def _module_logs(monkeypatch, module) -> Iterator[_ModuleEvents]:
+    with structlog.testing.capture_logs() as logs:
+        tagged = structlog.get_logger(module.__name__).bind(_module=module.__name__)
+        monkeypatch.setattr(module, "log", tagged)
+        yield _ModuleEvents(logs, module.__name__)
+
+
+@pytest.fixture
+def bind_logs(monkeypatch) -> Iterator[_ModuleEvents]:
+    """Events the binding pass logs, and only those."""
     from anveshak.analyst import situations
 
-    with structlog.testing.capture_logs() as logs:
-        monkeypatch.setattr(situations, "log", structlog.get_logger(situations.__name__))
+    with _module_logs(monkeypatch, situations) as logs:
         yield logs
 
 
@@ -974,14 +1003,11 @@ def model(monkeypatch) -> FakeModel:
 
 
 @pytest.fixture
-def naming_logs(monkeypatch) -> Iterator[list[EventDict]]:
-    """Events the naming job logs. See bind_logs for why the logger is rebound."""
+def naming_logs(monkeypatch) -> Iterator[_ModuleEvents]:
+    """Events the naming job logs, and only those."""
     from anveshak.analyst import situation_naming
 
-    with structlog.testing.capture_logs() as logs:
-        monkeypatch.setattr(
-            situation_naming, "log", structlog.get_logger(situation_naming.__name__)
-        )
+    with _module_logs(monkeypatch, situation_naming) as logs:
         yield logs
 
 
