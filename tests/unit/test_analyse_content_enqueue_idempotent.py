@@ -98,6 +98,8 @@ def _row(already_analysed: bool) -> dict:
         "topic_keywords": ["topic"],
         "topic_relevance_threshold": None,
         "platform": "rss",
+        "content_quality": "good",
+        "quality_gate": "passed",
         "already_analysed": already_analysed,
     }
 
@@ -171,7 +173,6 @@ async def test_losing_a_race_inserts_no_duplicate_entities() -> None:
 
     pool, conn = _pool(_row(already_analysed=False), update_status="UPDATE 0")
     with (
-        patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
         patch(f"{_MOD}.detect_language", return_value="en"),
         patch(f"{_MOD}.needs_translation", return_value=False),
         patch(f"{_MOD}.is_model_loaded", return_value=True),

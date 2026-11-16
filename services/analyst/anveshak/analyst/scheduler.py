@@ -75,6 +75,9 @@ SQL_ARCHIVE_OLD_CLUSTERS = """
 SQL_ORPHANED_CONTENT = """
     SELECT id FROM content_items
     WHERE embedding IS NULL
+      -- analyse_content refuses a low_quality row, so it stays unembedded and
+      -- would be re-enqueued every sweep for an hour (ADR 0011).
+      AND content_quality <> 'low_quality'
       AND created_at > NOW() - INTERVAL '1 hour'
       AND (orphan_enqueued_at IS NULL
            OR orphan_enqueued_at < NOW() - INTERVAL '10 minutes')

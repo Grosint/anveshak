@@ -65,6 +65,8 @@ class TestEngineCSettingsGuardExtraction:
             "topic_keywords": ["test"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "content_quality": "good",
+            "quality_gate": "passed",
             "already_analysed": False,
         }
 
@@ -82,7 +84,6 @@ class TestEngineCSettingsGuardExtraction:
         pool.acquire = MagicMock(return_value=acq)
 
         with (
-            patch(f"{_JOBS}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_JOBS}.detect_language", return_value="en"),
             patch(f"{_JOBS}.needs_translation", return_value=False),
             patch(f"{_JOBS}.is_model_loaded", return_value=True),

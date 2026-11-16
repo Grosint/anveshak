@@ -264,6 +264,8 @@ class TestAnalyseContentWithTranslation:
             "topic_keywords": ["PLA", "military", "exercises"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "content_quality": "good",
+            "quality_gate": "passed",
             "already_analysed": False,
         }
 
@@ -330,6 +332,8 @@ class TestAnalyseContentWithTranslation:
             "topic_keywords": ["PLA", "drills", "Taiwan"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "content_quality": "good",
+            "quality_gate": "passed",
             "already_analysed": False,
         }
 

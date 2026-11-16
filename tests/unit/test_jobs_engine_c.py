@@ -81,6 +81,8 @@ def _make_db_row(
         "topic_keywords": topic_keywords or ["fraud", "scam", "investment"],
         "topic_relevance_threshold": topic_relevance_threshold,
         "platform": platform,
+        "content_quality": "good",
+        "quality_gate": "passed",
         "already_analysed": False,
     }
 
@@ -138,7 +140,9 @@ def _base_patches(
         fake_keywords = [_FakeKeyword("guaranteed", 0.01), _FakeKeyword("returns", 0.02)]
 
     return [
-        patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
+        # Slot 0 once held the analyst's own quality gate. The row now carries
+        # its stored verdict (ADR 0011); the slot is kept so indices below hold.
+        patch(f"{_MOD}.analyst_content_skipped_quality_total"),
         patch(f"{_MOD}.detect_language", return_value="en"),
         patch(f"{_MOD}.needs_translation", return_value=False),
         patch(f"{_MOD}.is_model_loaded", return_value=True),

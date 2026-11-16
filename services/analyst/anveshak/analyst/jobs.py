@@ -32,7 +32,6 @@ from arq.connections import RedisSettings
 from .backfill import backfill_topic as _backfill_topic
 from .clustering import run_clustering as _run_clustering
 from .concern import score_against_taxonomy
-from .content_quality import is_quality_content
 from .credibility import (
     run_contradiction_update,
     run_credibility_update,
@@ -83,6 +82,7 @@ SQL_GET_CONTENT = """
            t.name AS topic_name, t.keywords AS topic_keywords,
            t.topic_relevance_threshold,
            s.platform,
+           ci.content_quality, ci.quality_gate,
            ci.embedding IS NOT NULL AS already_analysed
     FROM content_items ci
     JOIN topics t ON ci.topic_id = t.id
@@ -102,6 +102,9 @@ SQL_UPDATE_CONTENT_NLP = """
         entity_minhash         = $9
     WHERE id = $8
       AND embedding IS NULL
+      -- A verdict downgraded by apply_verdict while this job ran wins: the
+      -- write is refused and the entities are not inserted (ADR 0011).
+      AND content_quality = 'good'
 """
 
 SQL_INSERT_ENTITY = """
@@ -215,17 +218,19 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
 
     clean_text: str = row["clean_text"]
 
-    # --- Quality gate: skip embedding for boilerplate/nav text ---
-    quality_passed, quality_gate = is_quality_content(clean_text)
-    if not quality_passed:
+    # The verdict was decided at insert by anveshak.quality.classify, and the
+    # analyst trusts it rather than judging the text a second time (ADR 0011).
+    # Nothing is derived from a low_quality item, so every reader of
+    # embeddings, entities and clusters is clean without a filter of its own.
+    if row["content_quality"] == "low_quality":
         log.info(
             "analyst.content_skipped_quality",
             content_item_id=content_item_id,
             text_len=len(clean_text),
-            gate=quality_gate,
+            gate=row["quality_gate"],
         )
         analyst_nlp_jobs_total.labels(status="skipped").inc()
-        analyst_content_skipped_quality_total.labels(gate=quality_gate).inc()
+        analyst_content_skipped_quality_total.labels(gate=row["quality_gate"]).inc()
         return
 
     try:
@@ -391,8 +396,9 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                     content_item_id,
                     minhash,
                 )
-                # Another job wrote this item between the read and here.
-                # Its entities are already in, so these would duplicate them.
+                # Another job wrote this item between the read and here, so
+                # its entities are already in and these would duplicate them;
+                # or the item was downgraded to low_quality meanwhile.
                 lost_race = update_status == "UPDATE 0"
                 for ent in [] if lost_race else entities:
                     await conn.execute(

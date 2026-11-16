@@ -48,6 +48,8 @@ def _make_db_row(
     topic_keywords: list[str] | None = None,
     topic_relevance_threshold: float | None = None,
     platform: str = "web",
+    content_quality: str = "good",
+    quality_gate: str = "passed",
 ) -> dict:
     return {
         "id": content_item_id,
@@ -57,6 +59,8 @@ def _make_db_row(
         "topic_keywords": topic_keywords or ["defence", "missile"],
         "topic_relevance_threshold": topic_relevance_threshold,
         "platform": platform,
+        "content_quality": content_quality,
+        "quality_gate": quality_gate,
         "already_analysed": False,
     }
 
@@ -109,7 +113,6 @@ class TestAnalyseContentHappyPath:
         fake_embedding = [0.1] * 384
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_MOD}.detect_language", return_value="en"),
             patch(f"{_MOD}.needs_translation", return_value=False),
             patch(f"{_MOD}.is_model_loaded", return_value=True),
@@ -176,33 +179,37 @@ class TestAnalyseContentNotFound:
 
         with (
             patch(f"{_MOD}.analyst_nlp_jobs_total") as mock_counter,
-            patch(f"{_MOD}.is_quality_content") as mock_quality,
+            patch(f"{_MOD}.analyst_content_skipped_quality_total") as mock_skipped,
         ):
             from anveshak.analyst.jobs import analyse_content
 
             await analyse_content(ctx, "nonexistent-id")
 
         # Quality gate should never be reached
-        mock_quality.assert_not_called()
+        mock_skipped.labels.assert_not_called()
         # Failed counter should be incremented
         mock_counter.labels.assert_called_with(status="failed")
 
 
 @pytest.mark.unit
 class TestAnalyseContentQualityGate:
-    """Low-quality content -- skip entire NLP pipeline."""
+    """A row stored as low_quality -- skip the entire NLP pipeline (ADR 0011).
+
+    The text here would pass every quality rule. The stored verdict, not the
+    text, is what the analyst acts on.
+    """
 
     @pytest.mark.asyncio
     async def test_analyse_content_quality_gate_skips(self):
-        row = _make_db_row(clean_text="nav menu links")
+        row = _make_db_row(content_quality="low_quality", quality_gate="paywall")
         pool = _make_pool(fetchrow_rv=row)
         ctx = _build_ctx(pool)
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(False, "too_short")),
             patch(f"{_MOD}.detect_language") as mock_lang,
             patch(f"{_MOD}.encode_text") as mock_embed,
             patch(f"{_MOD}.analyst_nlp_jobs_total") as mock_counter,
+            patch(f"{_MOD}.analyst_content_skipped_quality_total") as mock_skipped,
         ):
             from anveshak.analyst.jobs import analyse_content
 
@@ -211,8 +218,9 @@ class TestAnalyseContentQualityGate:
         # Pipeline functions should never be called
         mock_lang.assert_not_called()
         mock_embed.assert_not_called()
-        # Skipped counter incremented
+        # Skipped counter incremented, under the gate stored with the verdict
         mock_counter.labels.assert_called_with(status="skipped")
+        mock_skipped.labels.assert_called_once_with(gate="paywall")
 
 
 @pytest.mark.unit
@@ -227,7 +235,6 @@ class TestAnalyseContentTranslationFallback:
         ctx = _build_ctx(pool)
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_MOD}.detect_language", return_value="hi"),
             patch(f"{_MOD}.needs_translation", return_value=True),
             patch(f"{_MOD}.translate_to_english", return_value=None),  # translation fails
@@ -272,7 +279,6 @@ class TestAnalyseContentTranslationSuccess:
         ctx = _build_ctx(pool)
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_MOD}.detect_language", return_value="fr"),
             patch(f"{_MOD}.needs_translation", return_value=True),
             patch(f"{_MOD}.translate_to_english", return_value=translated),
@@ -325,7 +331,6 @@ class TestAnalyseContentNERUnavailable:
         ctx = _build_ctx(pool)
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_MOD}.detect_language", return_value="en"),
             patch(f"{_MOD}.needs_translation", return_value=False),
             patch(f"{_MOD}.is_model_loaded", return_value=False),  # NER unavailable
@@ -371,7 +376,6 @@ class TestAnalyseContentSQLParamOrder:
         sentinel_minhash = [999, 888, 777]
 
         with (
-            patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_MOD}.detect_language", return_value="en"),
             patch(f"{_MOD}.needs_translation", return_value=False),
             patch(f"{_MOD}.is_model_loaded", return_value=True),
