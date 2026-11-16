@@ -1,5 +1,18 @@
 # Script-blind quality gate, and the reporter's hardcoded embed timeout
 
+> **Historical record, superseded by [ADR 0011](adr/0011-one-quality-verdict-decided-at-insert.md) on 2026-11-16.**
+> The code this plan names no longer exists under those names; the paths and line numbers below describe the code as it was.
+> The word-counting fix it records survives unchanged in `sdk/anveshak/text.py`.
+>
+> | Named here | Now |
+> |---|---|
+> | `is_quality_content()` in `services/analyst/anveshak/analyst/content_quality.py` | `anveshak.quality.classify()` in `sdk/anveshak/quality.py`, decided at insert; the analyst reads the stored verdict |
+> | `score_content_quality()` in `services/scraper/anveshak/scraper/clean.py` | `anveshak.quality.classify()` with origin `scraped_page`, called from `services/scraper/anveshak/scraper/derive.py` |
+> | `content_min_words` in the analyst and scraper `settings.py` | `content_min_words` in `sdk/anveshak/quality_settings.py`, one copy |
+> | `tests/unit/test_content_quality.py` | `tests/unit/test_quality_classifier.py` |
+> | `is_quality_content` mocks in `tests/unit/` | rows carrying `content_quality` and `quality_gate` |
+> | `scripts/backfill_quality_and_titles.py` | `scripts/reclassify_quality.py` for verdicts, `scripts/reextract_content.py` for text and titles |
+
 Two defects found while running the Cockroach Janta Party Replay (issue #47 driver, `scripts/replay_corpus.py`).
 Both are small in code and large in effect: together they cost the Replay its Hindi coverage and both of its reports.
 

@@ -20,7 +20,8 @@ Each entry has:
 
 ## Content Quality Gate — Ratio Threshold
 
-**Parameter:** `_MIN_QUALITY_RATIO` in `services/scraper/anveshak/scraper/clean.py`
+**Parameter:** `content_min_clean_ratio` (`CONTENT_MIN_CLEAN_RATIO`) in `sdk/anveshak/quality_settings.py`, rule 7 of `anveshak.quality.classify`.
+Until ADR 0011 (2026-11-16) it was the constant `_MIN_QUALITY_RATIO` in `services/scraper/anveshak/scraper/clean.py`.
 **Change:** 0.15 → **0.08**
 **Date:** 2026-05-26
 
@@ -42,7 +43,9 @@ Each entry has:
 
 ## Content Quality Gate — Ratio Bypass for Long Text
 
-**Parameter:** `_RATIO_BYPASS_MIN_CHARS` in `services/scraper/anveshak/scraper/clean.py`
+**Parameter:** `content_ratio_waiver_min_chars` (`CONTENT_RATIO_WAIVER_MIN_CHARS`) in `sdk/anveshak/quality_settings.py`, rule 7 of `anveshak.quality.classify`.
+Until ADR 0011 (2026-11-16) it was the constant `_RATIO_BYPASS_MIN_CHARS` in `services/scraper/anveshak/scraper/clean.py`, and it returned early, waiving every later check.
+It now waives the ratio rule only; see the unique-word window entry below.
 **Change:** (new parameter) → **500**
 **Date:** 2026-05-26
 
@@ -57,6 +60,27 @@ Each entry has:
 - Without this bypass, sites like Al Jazeera (ratio 0.06 due to massive JS bundles) would lose real articles even at the 0.08 threshold
 
 **Revert risk:** Removing this bypass would re-reject articles from sites with extreme HTML-to-content ratios, even those with substantial clean text.
+
+---
+
+## Content Quality Gate - Unique-Word Ratio Window
+
+**Parameter:** `content_unique_ratio_window_words` (`CONTENT_UNIQUE_RATIO_WINDOW_WORDS`) in `sdk/anveshak/quality_settings.py`, rule 5 of `anveshak.quality.classify`
+**Change:** whole text → **mean over 100-word windows**
+**Date:** 2026-11-16
+
+**Evidence:**
+- ADR 0011 merged the analyst's classifier into one that decides visibility at insert, and step 3 of its plan calibrated it on the 514 live rows before wiring anything.
+- A whole-text unique-word ratio below 0.4 rejected 37 of them, at 0.23 to 0.40, and every one was a real long article: mostly Hindi BBC pieces of 1,000 to 3,300 words, plus long Indian Express, NDTV and The Hindu articles.
+- The old analyst gate had already refused to embed all 37, so they never reached clustering.
+- Over 100-word windows the same 514 rows measured 0.49 or more, a 20-item menu repeated down a page 0.20, and an 8-item menu 0.08.
+
+**Rationale:**
+- Over a whole text the ratio falls as the text grows, because function words recur, so it rejects any article that is long enough.
+- A fixed window makes the ratio comparable across lengths; a text no longer than one window is measured whole, as before.
+- 100 words leaves a margin both ways at the unchanged 0.4 threshold: real text at 0.49 and up, repeated menus at 0.20 and down.
+
+**Revert risk:** Back to a whole-text ratio, every long article is stored as `low_quality` at insert and hidden from analysts, not only left unembedded.
 
 ---
 
@@ -382,5 +406,5 @@ A real detector labels Latin-script Hinglish `hi` routinely, so the production l
 |-----------|---------|-----------|-------------------|
 | `BACKFILL_SIMILARITY_THRESHOLD` | 0.85 | 0.75 | Zero cross-topic matches found for 5 topics at 0.85 |
 | `NEAR_DUPLICATE_SIMILARITY_THRESHOLD` | 0.95 | — | Working well, no change needed |
-| `_NAV_ICON_HIT_RATIO` | 0.40 | — | Working well, occasional false positives on Al Jazeera |
-| `_PAYWALL_THRESHOLD` | 3 indicators | — | Working well |
+| `NAV_ICON_HIT_RATIO` in `sdk/anveshak/quality.py` (was `_NAV_ICON_HIT_RATIO` in scraper `clean.py`) | 0.40 | — | Working well, occasional false positives on Al Jazeera |
+| `PAYWALL_THRESHOLD` in `sdk/anveshak/quality.py` (was `_PAYWALL_THRESHOLD` in scraper `clean.py`) | 3 indicators | — | Working well |
