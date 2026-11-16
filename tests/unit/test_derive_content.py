@@ -42,8 +42,8 @@ def test_menu_label_title_falls_back_to_the_body() -> None:
 def test_language_and_quality_are_set() -> None:
     derived = derive_content(BODY)
     assert derived.language == "en"
-    assert derived.content_quality
-    assert derived.quality_gate
+    assert derived.verdict.quality == "good"
+    assert derived.verdict.gate == "passed"
 
 
 def test_verdict_is_the_scraped_page_verdict_of_the_cleaned_text() -> None:
@@ -52,12 +52,8 @@ def test_verdict_is_the_scraped_page_verdict_of_the_cleaned_text() -> None:
     page = ("![](https://example.com/" + "p" * 200 + ".png)\n") * 50 + BODY
     derived = derive_content(page)
     expected = classify(page, derived.clean_text, origin=ContentOrigin.SCRAPED_PAGE)
-    assert (derived.content_quality, derived.quality_gate, derived.quality_ruleset) == (
-        expected.quality,
-        expected.gate,
-        expected.ruleset,
-    )
-    assert derived.quality_gate == "ratio"
+    assert derived.verdict == expected
+    assert derived.verdict.gate == "ratio"
 
 
 def test_nav_only_page_is_low_quality() -> None:
@@ -67,7 +63,7 @@ def test_nav_only_page_is_low_quality() -> None:
         "menu close hamburger search user account cart\n"
         "share facebook twitter whatsapp telegram\n"
     )
-    assert derive_content(raw).content_quality == "low_quality"
+    assert derive_content(raw).verdict.quality == "low_quality"
 
 
 def test_nav_prefix_is_stripped_before_the_verdict() -> None:

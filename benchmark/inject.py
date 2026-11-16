@@ -18,13 +18,9 @@ from typing import Any
 import asyncpg
 import structlog
 import yaml
-from anveshak.quality import ContentOrigin, classify
+from anveshak.quality import classify, origin_for
 
 from .settings import settings
-
-# Platforms whose items are fetched pages with a raw text distinct from the
-# clean text, as the scraper treats them.
-SCRAPED_PLATFORMS = frozenset({"rss", "web", "darkweb"})
 
 log = structlog.get_logger(__name__)
 
@@ -236,11 +232,7 @@ async def inject_event(
             title = clean_text[:120].split("\n")[0] if clean_text else ""
             # Curated fixtures are still classified, so a fixture the pipeline
             # would hide is hidden here too rather than benchmarked as visible.
-            origin = (
-                ContentOrigin.SCRAPED_PAGE
-                if src["platform"] in SCRAPED_PLATFORMS
-                else ContentOrigin.SOCIAL_POST
-            )
+            origin = origin_for(src["platform"], has_media=False)
             verdict = classify(fixture["raw_text"], clean_text, origin=origin)
 
             result = await conn.fetchrow(

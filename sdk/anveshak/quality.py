@@ -54,7 +54,18 @@ Gate = Literal[
     "passed",
     "exempt_tipline",
     "exempt_media",
+    "unfetchable",
+    "duplicate",
 ]
+
+# Gates a script sets from what it knows and the text cannot show: a page
+# that no longer yields an article, or text identical to another row's.
+OverrideGate = Literal["unfetchable", "duplicate"]
+
+# The ruleset of an override. It has no version and no colon, so it is never
+# mistaken for a rules ruleset, and scripts/reclassify_quality.py leaves such
+# rows alone: running the rules again would resurface a known duplicate.
+OVERRIDE_RULESET = "override"
 
 
 class ContentOrigin(StrEnum):
@@ -73,6 +84,32 @@ class QualityVerdict:
     quality: Quality
     gate: Gate
     ruleset: str
+
+
+# Platforms whose items are fetched pages, with a raw text distinct from the
+# clean text the cleaner leaves.
+_SCRAPED_PLATFORMS = frozenset({"rss", "web", "darkweb"})
+
+
+def origin_for(platform: str | None, *, has_media: bool) -> ContentOrigin:
+    """The origin a row's writer used, from its source platform.
+
+    For classifying rows already stored, where only the platform and whether
+    a media asset is attached survive. An unknown platform is judged as a
+    post: the text rules apply, and the scraped-page ratio does not.
+    """
+    if platform == "tipline":
+        return ContentOrigin.TIPLINE
+    if platform == "manual":
+        return ContentOrigin.MEDIA
+    if platform in _SCRAPED_PLATFORMS:
+        return ContentOrigin.SCRAPED_PAGE
+    return ContentOrigin.MEDIA if has_media else ContentOrigin.SOCIAL_POST
+
+
+def override_verdict(gate: OverrideGate) -> QualityVerdict:
+    """A low_quality verdict decided outside the rules, kept by reclassify."""
+    return QualityVerdict(quality="low_quality", gate=gate, ruleset=OVERRIDE_RULESET)
 
 
 # ---------------------------------------------------------------------------

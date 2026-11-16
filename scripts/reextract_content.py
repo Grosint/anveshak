@@ -22,14 +22,20 @@ What one item gets:
   from its URL.
 - Everything derived from the old text is cleared so analysis derives it again:
   embedding, translation, relevance, entity MinHash, stance, hostility, its
-  extracted entities and its near-duplicate pairs. analyse_content is enqueued
-  directly, because the orphan sweep only looks at items created in the last hour.
+  extracted entities and its near-duplicate pairs. apply_verdict enqueues
+  analyse_content for a good item, because the orphan sweep only looks at
+  items created in the last hour.
+- The new verdict is stored through anveshak.quality_db.apply_verdict, the one
+  way a stored verdict changes (ADR 0011), after the text is committed.
 - An item whose URL no longer yields an article keeps its row and is marked
-  low_quality, which takes the clutter version out of clustering. The one
-  exception is an RSS item still holding its feed summary: the poll would have
-  kept that summary, so it is left as it is.
+  low_quality with gate unfetchable, which takes the clutter version out of
+  clustering and clears what was derived from it. The one exception is an RSS
+  item still holding its feed summary: the poll would have kept that summary,
+  so it is left as it is.
 - An item whose new text matches another row's is that row's duplicate. It is
-  marked low_quality rather than deleted, since trackers and alerts may cite it.
+  marked low_quality with gate duplicate rather than deleted, since trackers
+  and alerts may cite it. Both are override verdicts, which
+  scripts/reclassify_quality.py leaves alone.
 - An item that fails for any other reason is counted as an error and left as
   it is, and the run goes on.
 - credibility_score is not touched, so no credibility_audit_log rows are due.
@@ -51,6 +57,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import asyncpg
+from anveshak.quality import override_verdict
+from anveshak.quality_db import apply_verdict
 from anveshak.scraper.derive import DerivedContent, derive_content
 
 PLATFORMS = ("web", "rss")
@@ -96,8 +104,7 @@ SQL_UPDATE_TEXT = """
         content_hash = $4,
         clean_hash = $5,
         title = $6,
-        content_quality = $7,
-        language = $8,
+        language = $7,
         embedding = NULL,
         narrative_cluster_id = NULL,
         translated_text = NULL,
@@ -106,14 +113,6 @@ SQL_UPDATE_TEXT = """
         entity_minhash = NULL,
         stance = NULL,
         hostility = NULL,
-        updated_at = NOW()
-    WHERE id = $1
-"""
-
-SQL_MARK_LOW_QUALITY = """
-    UPDATE content_items
-    SET content_quality = 'low_quality',
-        narrative_cluster_id = NULL,
         updated_at = NOW()
     WHERE id = $1
 """
@@ -191,8 +190,14 @@ async def _fetch_body(
     return body, article.title
 
 
-async def _write_replacement(pool: asyncpg.Pool, item_id: str, derived: DerivedContent) -> str:
-    """Rewrite one row and clear what was derived from its old text."""
+async def _write_replacement(
+    pool: asyncpg.Pool, item_id: str, derived: DerivedContent, redis: Any
+) -> str:
+    """Rewrite one row, clear what was derived from its old text, store its verdict.
+
+    The verdict goes through apply_verdict after the text commits, so an
+    analysis it enqueues reads the new text.
+    """
     try:
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(SQL_DELETE_ENTITIES, item_id)
@@ -205,13 +210,14 @@ async def _write_replacement(pool: asyncpg.Pool, item_id: str, derived: DerivedC
                 derived.content_hash,
                 derived.clean_hash,
                 derived.title,
-                derived.content_quality,
                 derived.language,
             )
     except asyncpg.UniqueViolationError:
         async with pool.acquire() as conn:
-            await conn.execute(SQL_MARK_LOW_QUALITY, item_id)
+            await apply_verdict(conn, item_id, override_verdict("duplicate"), arq_pool=redis)
         return DUPLICATE
+    async with pool.acquire() as conn:
+        await apply_verdict(conn, item_id, derived.verdict, arq_pool=redis)
     return REPLACED
 
 
@@ -330,8 +336,6 @@ class _Run:
 
 async def _process_row(row: asyncpg.Record, run: _Run) -> str:
     """Re-extract one item and write the outcome. Returns the outcome name."""
-    from anveshak.jobs import enqueue_analyse_content
-
     item_id = row["id"]
     feed_item = run.feeds.get(row["url_or_handle"], {}).get(row["url"])
     if feed_item is not None:
@@ -350,7 +354,9 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
 
     if outcome == UNFETCHABLE and not run.dry_run:
         async with run.pool.acquire() as conn:
-            await conn.execute(SQL_MARK_LOW_QUALITY, item_id)
+            await apply_verdict(
+                conn, item_id, override_verdict("unfetchable"), arq_pool=run.redis
+            )
     if outcome != REPLACED or derived is None:
         return outcome
 
@@ -359,9 +365,7 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
             taken = await conn.fetchval(SQL_HASH_TAKEN, derived.content_hash, item_id)
         outcome = DUPLICATE if taken else REPLACED
     else:
-        outcome = await _write_replacement(run.pool, item_id, derived)
-        if outcome == REPLACED and run.redis is not None:
-            await enqueue_analyse_content(run.redis, item_id)
+        outcome = await _write_replacement(run.pool, item_id, derived, run.redis)
 
     if outcome == REPLACED and len(run.samples) < SUMMARY_SAMPLE_SIZE:
         run.samples.append(

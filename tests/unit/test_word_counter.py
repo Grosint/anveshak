@@ -1,17 +1,15 @@
 """The shared word counter must cover every language the platform claims.
 
-The gate at services/analyst/anveshak/analyst/content_quality.py measures
-content volume in words. A script missing from sdk/anveshak/text.py therefore
-counts zero words and every item in that language is dropped with no error.
-This repository has shipped that bug once already, with Devanagari missing from
-the analyst's pattern, and the scraper's copy of the gate reintroduced it for
-eight more scripts before this file existed: a missing script there is worse,
-because the scraper's verdict is persisted as content_quality and the
-clustering SQL honours it forever.
+The classifier in sdk/anveshak/quality.py measures content volume in words. A
+script missing from sdk/anveshak/text.py therefore counts zero words, and every
+item in that language is stored as low_quality at insert with no error. This
+repository has shipped that bug twice already, before the two quality gates
+became one (ADR 0011): once with Devanagari missing from the analyst's pattern,
+and again for eight more scripts in the scraper's copy.
 
 So the contract is pinned here rather than left to a comment: one real sentence
 per language in AnalystSettings.stance_supported_languages, each of which must
-count at least content_min_words words.
+count at least QualitySettings.content_min_words words.
 """
 
 from __future__ import annotations
@@ -67,11 +65,12 @@ class TestEverySupportedLanguageIsCounted:
 
     @pytest.mark.parametrize("code", sorted(SENTENCE_PER_LANGUAGE))
     def test_sentence_counts_above_the_gate_floor(self, code: str):
-        from anveshak.analyst.settings import settings
+        from anveshak.quality_settings import QualitySettings
 
+        floor = QualitySettings.model_construct().content_min_words
         counted = count_words(SENTENCE_PER_LANGUAGE[code])
-        assert counted >= settings.content_min_words, (
-            f"{code} counts {counted} words against a floor of {settings.content_min_words}. "
+        assert counted >= floor, (
+            f"{code} counts {counted} words against a floor of {floor}. "
             "Either its script is missing from sdk/anveshak/text.py, in which case every "
             f"{code} item is silently dropped, or the floor is too high for this script."
         )
@@ -147,23 +146,9 @@ class TestCounterContract:
         )
 
 
-class TestScraperAndAnalystFloorsAgree:
-    """One env var, two settings classes, two different consequences.
-
-    The analyst's floor skips embedding and a re-run undoes it. The scraper's
-    writes content_quality='low_quality', which the clustering SQL honours
-    permanently. They are bound to the same CONTENT_MIN_WORDS, so the defaults
-    must match or an operator setting the env var moves one and not the other.
-    """
-
-    def test_defaults_are_equal(self):
-        from anveshak.analyst.settings import AnalystSettings
-        from anveshak.scraper.settings import ScraperSettings
-
-        assert AnalystSettings().content_min_words == ScraperSettings().content_min_words
-
+class TestTheWordFloor:
     def test_floor_is_at_least_one(self):
-        """At 0 the ratio gates divide by zero, so the floor must stay positive."""
-        from anveshak.analyst.settings import settings
+        """At 0 the length rule stops rejecting anything with one word."""
+        from anveshak.quality_settings import QualitySettings
 
-        assert settings.content_min_words >= 1
+        assert QualitySettings.model_construct().content_min_words >= 1

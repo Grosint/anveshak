@@ -27,30 +27,9 @@ from tests.conftest import LABELS_JSON, TEST_ORG_ID, insert_content_item
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-# ---------------------------------------------------------------------------
-# E1: Empty clean_text → quality gate skips
-# ---------------------------------------------------------------------------
-
-
-async def test_empty_clean_text_skipped_by_quality_gate(db_pool, make_topic, make_source):
-    """Analyst quality gate must reject empty clean_text without crashing.
-
-    Scraper writes empty string when extraction fails (paywall, binary).
-    """
-    from anveshak.analyst.content_quality import is_quality_content
-
-    # Empty text
-    passed, gate = is_quality_content("")
-    assert not passed, "Empty string should fail quality gate"
-    assert gate is not None, "Gate reason should be set"
-
-    # Whitespace-only
-    passed2, gate2 = is_quality_content("   \n\t  ")
-    assert not passed2, "Whitespace-only should fail quality gate"
-
-    # Very short text (below min word count)
-    passed3, gate3 = is_quality_content("hi")
-    assert not passed3, "Single word should fail quality gate"
+# E1, empty clean_text, is decided at insert since ADR 0011: the classifier
+# rejects it as too_short (tests/unit/test_quality_classifier.py) and the
+# analyst skips a stored low_quality row (test_analyst_trusts_verdict.py).
 
 
 # ---------------------------------------------------------------------------

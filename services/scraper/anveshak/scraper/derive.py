@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from anveshak.quality import ContentOrigin, classify
+from anveshak.quality import ContentOrigin, QualityVerdict, classify
 
 from .clean import (
     clean_extracted_text,
@@ -31,9 +31,7 @@ class DerivedContent:
     content_hash: str
     clean_hash: str
     title: str | None
-    content_quality: str
-    quality_gate: str
-    quality_ruleset: str
+    verdict: QualityVerdict
     language: str | None
 
 
@@ -45,15 +43,12 @@ def derive_content(raw_text: str, declared_title: str | None = None) -> DerivedC
     is as often a menu label as a headline.
     """
     effective_clean = clean_extracted_text(raw_text) or raw_text
-    verdict = classify(raw_text, effective_clean, origin=ContentOrigin.SCRAPED_PAGE)
     return DerivedContent(
         raw_text=raw_text,
         clean_text=effective_clean,
         content_hash=compute_content_hash(raw_text),
         clean_hash=compute_clean_hash(effective_clean),
         title=usable_title(declared_title) or extract_title(effective_clean),
-        content_quality=verdict.quality,
-        quality_gate=verdict.gate,
-        quality_ruleset=verdict.ruleset,
+        verdict=classify(raw_text, effective_clean, origin=ContentOrigin.SCRAPED_PAGE),
         language=detect_language(effective_clean),
     )

@@ -259,9 +259,9 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 now,
                 now,
                 _LABELS_JSON,
-                derived.content_quality,
-                derived.quality_gate,
-                derived.quality_ruleset,
+                derived.verdict.quality,
+                derived.verdict.gate,
+                derived.verdict.ruleset,
                 derived.clean_hash,
                 derived.title,
                 topic["org_id"],
@@ -273,7 +273,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
             content_item_id = result["id"]
             counter["inserted"] += 1
             content_quality_verdicts_total.labels(
-                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.verdict.gate
             ).inc()
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="web").inc()
             try:
@@ -487,9 +487,9 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                                 _content_labels(
                                     **publication_time_signal_labels(item.published_at_signal)
                                 ),
-                                derived.content_quality,
-                                derived.quality_gate,
-                                derived.quality_ruleset,
+                                derived.verdict.quality,
+                                derived.verdict.gate,
+                                derived.verdict.ruleset,
                                 derived.clean_hash,
                                 derived.title,
                                 topic["org_id"],
@@ -500,7 +500,7 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                             rss_item_id = result["id"]
                             counter["inserted"] += 1
                             content_quality_verdicts_total.labels(
-                                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+                                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.verdict.gate
                             ).inc()
                             scraper_items_fetched_total.labels(
                                 topic_id=topic_id, source_platform="rss"
@@ -591,9 +591,9 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 now,
                 now,
                 _DARKWEB_LABELS_JSON,
-                derived.content_quality,
-                derived.quality_gate,
-                derived.quality_ruleset,
+                derived.verdict.quality,
+                derived.verdict.gate,
+                derived.verdict.ruleset,
                 derived.clean_hash,
                 derived.title,
                 topic["org_id"],
@@ -604,7 +604,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
             content_item_id = result["id"]
             counter["inserted"] += 1
             content_quality_verdicts_total.labels(
-                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.quality_gate
+                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.verdict.gate
             ).inc()
             scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="darkweb").inc()
             try:

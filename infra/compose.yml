@@ -64,8 +64,21 @@ x-clock-env: &clock-env
   VIRTUAL_CLOCK_ENABLED: ${VIRTUAL_CLOCK_ENABLED:-false}
   VIRTUAL_CLOCK_ALLOWED_ENVIRONMENTS: ${VIRTUAL_CLOCK_ALLOWED_ENVIRONMENTS:-["development","test","local","replay"]}
 
+# Thresholds of the one content quality classifier (ADR 0011). Forwarded to
+# every container that inserts a content item and so classifies it: scraper,
+# social, api and vision. The analyst trusts the stored verdict and reads none
+# of them. A change here changes the ruleset hash, and
+# scripts/reclassify_quality.py then reclassifies the rows decided before it.
+x-quality-env: &quality-env
+  CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
+  CONTENT_MIN_UNIQUE_WORD_RATIO: ${CONTENT_MIN_UNIQUE_WORD_RATIO:-0.4}
+  CONTENT_UNIQUE_RATIO_WINDOW_WORDS: ${CONTENT_UNIQUE_RATIO_WINDOW_WORDS:-100}
+  CONTENT_MAX_PUNCTUATION_RATIO: ${CONTENT_MAX_PUNCTUATION_RATIO:-0.3}
+  CONTENT_RATIO_WAIVER_MIN_CHARS: ${CONTENT_RATIO_WAIVER_MIN_CHARS:-500}
+  CONTENT_MIN_CLEAN_RATIO: ${CONTENT_MIN_CLEAN_RATIO:-0.08}
+
 x-vision-env: &vision-env
-  <<: *common-env
+  <<: [*common-env, *quality-env]
   VISION_DEVICE: ${VISION_DEVICE:-cpu}
   MODEL_DIR: /app/models
   MEDIA_STORAGE_ROOT: /app/media
@@ -104,9 +117,6 @@ x-analyst-worker-env: &analyst-worker-env
   CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.55}
   CLUSTERING_MIN_CLUSTER_SIZE: ${CLUSTERING_MIN_CLUSTER_SIZE:-2}
   TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
-  CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
-  CONTENT_MIN_UNIQUE_WORD_RATIO: ${CONTENT_MIN_UNIQUE_WORD_RATIO:-0.4}
-  CONTENT_MAX_PUNCTUATION_RATIO: ${CONTENT_MAX_PUNCTUATION_RATIO:-0.3}
   CLUSTER_ASSIGN_THRESHOLD: ${CLUSTER_ASSIGN_THRESHOLD:-0.60}
   ENTITY_BLEND_WEIGHT: ${ENTITY_BLEND_WEIGHT:-0.3}
   IDENTIFIER_EXTRACTION_ENABLED: ${IDENTIFIER_EXTRACTION_ENABLED:-true}
@@ -313,7 +323,7 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     environment:
-      <<: [*common-env, *llm-disclosure-env]
+      <<: [*common-env, *llm-disclosure-env, *quality-env]
       TIMELINE_DAILY_BUCKET_MAX_DAYS: ${TIMELINE_DAILY_BUCKET_MAX_DAYS:-90}
       TIMELINE_CONSTRAINED_PLATFORMS: ${TIMELINE_CONSTRAINED_PLATFORMS:-["twitter","instagram"]}
       # Read to show which shared identifiers bound a Situation (#63).
@@ -375,7 +385,7 @@ services:
     restart: unless-stopped
     mem_limit: 768m
     environment:
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       SCRAPER_PORT: 8001
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
@@ -394,7 +404,6 @@ services:
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
       MEDIA_DOWNLOAD_ENABLED: "true"
-      CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
     volumes:
       - vision_media:/app/media
     ports:
@@ -424,7 +433,7 @@ services:
     environment:
       # Prometheus server in the ARQ worker process (#70)
       METRICS_PORT: 8001
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
@@ -452,7 +461,6 @@ services:
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
       MEDIA_DOWNLOAD_ENABLED: "true"
-      CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
       HOME: /tmp
     volumes:
       - vision_media:/app/media
@@ -478,7 +486,7 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     environment:
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       SOCIAL_PORT: 8002
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
@@ -542,7 +550,7 @@ services:
     environment:
       # Prometheus server in the ARQ worker process (#70)
       METRICS_PORT: 8002
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
@@ -685,9 +693,6 @@ services:
       CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.55}
       CLUSTERING_MIN_CLUSTER_SIZE: ${CLUSTERING_MIN_CLUSTER_SIZE:-2}
       TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
-      CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
-      CONTENT_MIN_UNIQUE_WORD_RATIO: ${CONTENT_MIN_UNIQUE_WORD_RATIO:-0.4}
-      CONTENT_MAX_PUNCTUATION_RATIO: ${CONTENT_MAX_PUNCTUATION_RATIO:-0.3}
       RELEVANCE_CALIBRATION_INTERVAL_S: ${RELEVANCE_CALIBRATION_INTERVAL_S:-21600}
       RELEVANCE_CALIBRATION_TARGET_PCT: ${RELEVANCE_CALIBRATION_TARGET_PCT:-0.40}
       RELEVANCE_CALIBRATION_FLOOR: ${RELEVANCE_CALIBRATION_FLOOR:-0.08}

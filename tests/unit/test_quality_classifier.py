@@ -14,12 +14,15 @@ from pathlib import Path
 
 import pytest
 from anveshak.quality import (
+    OVERRIDE_RULESET,
     ContentOrigin,
     QualityVerdict,
     classify,
     current_ruleset,
     is_nav_icon_garbage,
     is_paywall_page,
+    origin_for,
+    override_verdict,
 )
 from anveshak.quality_settings import QualitySettings
 from anveshak.text import count_words
@@ -545,3 +548,45 @@ class TestSettings:
         assert 0.0 < DEFAULTS.content_min_unique_word_ratio <= 1.0
         assert 0.0 < DEFAULTS.content_max_punctuation_ratio < 1.0
         assert DEFAULTS.content_unique_ratio_window_words >= DEFAULTS.content_min_words
+
+
+class TestOriginFor:
+    """The origin a stored row's writer would have used, from its source platform."""
+
+    @pytest.mark.parametrize("platform", ["rss", "web", "darkweb"])
+    def test_fetched_pages_are_scraped(self, platform: str):
+        assert origin_for(platform, has_media=False) is ContentOrigin.SCRAPED_PAGE
+
+    @pytest.mark.parametrize(
+        "platform", ["telegram", "youtube", "x", "twitter", "bluesky", "reddit", "whatsapp"]
+    )
+    def test_social_platforms_are_posts_unless_media_is_attached(self, platform: str):
+        assert origin_for(platform, has_media=False) is ContentOrigin.SOCIAL_POST
+        assert origin_for(platform, has_media=True) is ContentOrigin.MEDIA
+
+    def test_tipline_is_exempt_with_or_without_media(self):
+        assert origin_for("tipline", has_media=True) is ContentOrigin.TIPLINE
+
+    def test_manual_upload_is_media(self):
+        assert origin_for("manual", has_media=False) is ContentOrigin.MEDIA
+
+    def test_unknown_platform_is_judged_as_a_post(self):
+        """The text rules apply, the scraped-page ratio does not."""
+        assert origin_for("mastodon", has_media=False) is ContentOrigin.SOCIAL_POST
+
+
+class TestOverrideVerdict:
+    """A verdict decided by a script that knows what the text cannot show."""
+
+    @pytest.mark.parametrize("gate", ["unfetchable", "duplicate"])
+    def test_override_is_low_quality_under_its_own_ruleset(self, gate: str):
+        verdict = override_verdict(gate)  # type: ignore[arg-type]
+        assert (verdict.quality, verdict.gate, verdict.ruleset) == (
+            "low_quality",
+            gate,
+            OVERRIDE_RULESET,
+        )
+
+    def test_override_ruleset_is_never_a_rules_ruleset(self):
+        assert OVERRIDE_RULESET != current_ruleset(DEFAULTS)
+        assert ":" not in OVERRIDE_RULESET

@@ -26,7 +26,7 @@
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
       "id": 100,
-      "title": "Scraper Gates (1\u20134)",
+      "title": "Verdicts at Insert (every writer)",
       "type": "row"
     },
     {
@@ -38,7 +38,7 @@
       "options": {"reduceOptions": {"calcs": ["sum"]}, "colorMode": "background", "graphMode": "area"},
       "title": "Gate 1 \u2014 Too Short",
       "type": "stat",
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\",gate=\"too_short\"}[$timerange])", "legendFormat": "Too Short", "refId": "A"}]
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=\"too_short\"}[$timerange]))", "legendFormat": "Too Short", "refId": "A"}]
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
@@ -49,7 +49,7 @@
       "options": {"reduceOptions": {"calcs": ["sum"]}, "colorMode": "background", "graphMode": "area"},
       "title": "Gate 2 \u2014 Paywall",
       "type": "stat",
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\",gate=\"paywall\"}[$timerange])", "legendFormat": "Paywall", "refId": "A"}]
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=\"paywall\"}[$timerange]))", "legendFormat": "Paywall", "refId": "A"}]
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
@@ -60,7 +60,7 @@
       "options": {"reduceOptions": {"calcs": ["sum"]}, "colorMode": "background", "graphMode": "area"},
       "title": "Gate 3 \u2014 Nav Icon",
       "type": "stat",
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\",gate=\"nav_icon\"}[$timerange])", "legendFormat": "Nav Icon", "refId": "A"}]
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=\"nav_icon\"}[$timerange]))", "legendFormat": "Nav Icon", "refId": "A"}]
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
@@ -71,7 +71,7 @@
       "options": {"reduceOptions": {"calcs": ["sum"]}, "colorMode": "background", "graphMode": "area"},
       "title": "Gate 4 \u2014 Ratio",
       "type": "stat",
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\",gate=\"ratio\"}[$timerange])", "legendFormat": "Ratio", "refId": "A"}]
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=\"ratio\"}[$timerange]))", "legendFormat": "Ratio", "refId": "A"}]
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
@@ -83,15 +83,15 @@
       "title": "Good vs Low Quality",
       "type": "piechart",
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"good\"}[$timerange])", "legendFormat": "Good", "refId": "A"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\"}[$timerange])", "legendFormat": "Low Quality", "refId": "B"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=~\"passed|exempt_tipline|exempt_media\"}[$timerange]))", "legendFormat": "Good", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate!~\"passed|exempt_tipline|exempt_media\"}[$timerange]))", "legendFormat": "Low Quality", "refId": "B"}
       ]
     },
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 6},
       "id": 200,
-      "title": "Analyst Gates (5\u20137)",
+      "title": "Analyst Skips (stored verdict)",
       "type": "row"
     },
     {

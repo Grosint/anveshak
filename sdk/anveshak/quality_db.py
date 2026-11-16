@@ -23,9 +23,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+import structlog
+
 from .db import DBConnection
 from .jobs import enqueue_analyse_content
 from .quality import QualityVerdict
+
+log = structlog.get_logger(__name__)
 
 SQL_LOCK_ITEM = """
     SELECT content_quality, embedding IS NOT NULL AS analysed
@@ -85,7 +89,7 @@ async def apply_verdict(
     item_id: str,
     verdict: QualityVerdict,
     *,
-    arq_pool: Any,
+    arq_pool: Any | None,
 ) -> AppliedVerdict:
     """Store a new verdict on an existing row, with what the change implies.
 
@@ -93,6 +97,9 @@ async def apply_verdict(
     analyse_content is enqueued after the write commits, so the job reads the
     new verdict; inside a caller's transaction it may run before the caller
     commits, so call this outside one where the upgrade path matters.
+
+    arq_pool None is for a dry run or a script without Redis: the verdict is
+    still written, and an item that would have been enqueued is logged.
     """
     async with conn.transaction():
         row = await conn.fetchrow(SQL_LOCK_ITEM, item_id)
@@ -116,5 +123,8 @@ async def apply_verdict(
 
     enqueued = False
     if verdict.quality == "good" and not analysed:
-        enqueued = await enqueue_analyse_content(arq_pool, item_id)
+        if arq_pool is None:
+            log.warning("quality.analysis_not_enqueued", item_id=item_id, reason="no arq pool")
+        else:
+            enqueued = await enqueue_analyse_content(arq_pool, item_id)
     return AppliedVerdict(change=change, enqueued=enqueued)
