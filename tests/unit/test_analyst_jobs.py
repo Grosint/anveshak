@@ -420,6 +420,10 @@ class TestAnalyseContentSQLParamOrder:
         assert isinstance(args[5], dict), "$5 must be the labels dict"
         parsed_labels = args[5]
         assert "sentiment" in parsed_labels, "$5 labels must contain sentiment"
+        # The classification belongs to the writer that knew the source; the
+        # NLP update merges into it and must not overwrite it.
+        for key in ("classification", "domain", "owner_org"):
+            assert key not in parsed_labels, f"NLP labels must not overwrite {key}"
         # args[6] = $6 = now
         assert isinstance(args[6], datetime), "$6 must be datetime"
         # args[7] = $7 = relevance_score
@@ -440,3 +444,16 @@ def test_nlp_write_is_refused_for_a_row_downgraded_mid_job():
     assert "AND embedding IS NULL" in sql
     assert "AND content_quality = 'good'" in sql
 
+
+@pytest.mark.unit
+def test_nlp_write_merges_into_the_labels_the_writer_stored():
+    """The NLP update adds its keys; it never replaces what the writer stored.
+
+    A social item's engagement and author, a scraped page's derived labels, and
+    a dark-web item's RESTRICTED classification all live in labels before
+    analysis. Replacing the value dropped them and declassified dark-web items.
+    """
+    from anveshak.analyst.jobs import SQL_UPDATE_CONTENT_NLP
+
+    sql = " ".join(SQL_UPDATE_CONTENT_NLP.split())
+    assert "labels = labels || $5::jsonb" in sql

@@ -96,7 +96,9 @@ SQL_UPDATE_CONTENT_NLP = """
         language               = $2,
         translated_text        = $3,
         translation_model      = $4,
-        labels                 = $5::jsonb,
+        -- Merge: engagement, author and the classification the writer
+        -- stored stay; the analyst adds its keys on top.
+        labels                 = labels || $5::jsonb,
         updated_at             = $6,
         topic_relevance_score  = $7,
         entity_minhash         = $9
@@ -299,10 +301,10 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         sentiment = analyse_sentiment(work_text)
         kw_results = extract_keywords(work_text, language="en", max_keywords=10)
 
+        # Merged into the stored labels by SQL_UPDATE_CONTENT_NLP. The
+        # classification, domain and owner_org belong to the writer, which
+        # knew the source; a dark-web item stays RESTRICTED.
         labels_dict = {
-            "classification": "OPEN",
-            "domain": "osint",
-            "owner_org": "anveshak",
             "sentiment": {
                 "compound": sentiment.compound,
                 "positive": sentiment.positive,
