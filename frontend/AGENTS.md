@@ -34,14 +34,12 @@ A function returning `r.data` (an unwrapped dict) needs a mock returning `dict`,
 A JOIN adding columns means expanding fake_row dicts, and a signature change means grepping all test mocks.
 See: `.agents/skills/learned/references/mock-shape-unwrap-mismatch.md`
 
-## JSONB double-encoding
+## JSONB values arrive as objects
 
-JSONB columns arrive double-encoded as strings through multiple serialization layers:
-asyncpg, then dict, then JSON response, then frontend parse.
-Never call `JSON.parse` directly, since it returns `any` and defeats type checking.
-Use `parseJsonObject` from `src/lib/json.ts`, which unwraps the extra encoding layer
-and returns `Record<string, unknown>` for null, malformed JSON, and non-objects alike.
-Read individual fields out of it with `asText` or `asNumber` from `src/lib/scalar.ts`.
+The API returns every JSONB column as a JSON object or array, and the TypeScript type says so (`Record<string, unknown>`).
+Read fields straight off it with `asText` or `asNumber` from `src/lib/scalar.ts`.
+`parseJsonObject` from `src/lib/json.ts` is for text that is JSON once, such as a JWT payload or a localStorage entry.
+A string where an object belongs is a backend bug: fix the writer (ADR 0012).
 See: `.agents/skills/learned/references/double-encoded-jsonb-frontend.md`
 
 ## Route param names must match exactly

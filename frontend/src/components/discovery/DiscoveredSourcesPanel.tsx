@@ -5,7 +5,6 @@ import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Spinner } from '../ui/Spinner'
 import { EmptyState } from '../ui/EmptyState'
-import { parseJsonObject } from '../../lib/json'
 import { asNumber, asText } from '../../lib/scalar'
 
 const methodLabels: Record<DiscoveryMethod, string> = {
@@ -33,7 +32,7 @@ function DiscoveredCard({
   onDismiss: (id: string) => void
   isActioning: boolean
 }) {
-  const evidence = parseJsonObject(item.evidence)
+  const evidence = item.evidence ?? {}
   const reasoning = asText(evidence.reasoning)
   const channelName = asText(evidence.channel_name)
   const forwardCount = asNumber(evidence.forward_count)

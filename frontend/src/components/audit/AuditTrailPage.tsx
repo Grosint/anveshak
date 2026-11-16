@@ -6,7 +6,6 @@ import { topicsApi } from '../../api/topics'
 import { useAuth } from '../../contexts/auth'
 import { Pagination } from '../ui/Pagination'
 import { apiErrorDetail, apiErrorStatus } from '../../lib/apiError'
-import { parseJsonObject } from '../../lib/json'
 import { asText } from '../../lib/scalar'
 
 // ── Constants ──────────────────────────────────────────────────────────
@@ -61,7 +60,7 @@ function exportCsv(entries: AuditTrailEntry[]) {
     e.action,
     e.resource_type,
     e.resource_id,
-    JSON.stringify(parseJsonObject(e.details)),
+    JSON.stringify(e.details ?? {}),
     e.ip_address || '',
   ])
 
@@ -376,7 +375,7 @@ export default function AuditTrailPage({ embedded = false }: Props) {
                     {entry.resource_id}
                   </td>
                   <td className="py-3 px-3">
-                    <DetailsButton details={parseJsonObject(entry.details)} action={entry.action} onClick={() => setSelectedEntry(entry)} />
+                    <DetailsButton details={entry.details ?? {}} action={entry.action} onClick={() => setSelectedEntry(entry)} />
                   </td>
                   <td className="py-3 px-3 text-text-muted font-mono text-[11px] text-right">
                     {entry.ip_address || '—'}
@@ -446,7 +445,7 @@ function DetailsButton({ details, action, onClick }: { details: Record<string, u
 
 
 function DetailsModal({ entry, onClose }: { entry: AuditTrailEntry; onClose: () => void }) {
-  const details = useMemo(() => parseJsonObject(entry.details), [entry.details])
+  const details = entry.details ?? {}
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
