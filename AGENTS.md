@@ -37,6 +37,7 @@ Code comments and tests cite them by number, so never renumber them; append inst
 11. **X/Twitter spend guard.** XAdapter charges the monthly read counter against `X_MONTHLY_READ_CAP` before every API call, by the number of items the call requests rather than one per call, because X bills per item retrieved. Never exceed the budget silently.
 12. **Drishti bridge one-directional.** Anveshak emits entities TO Drishti via `source.envelopes.v1` and NEVER reads from Drishti. No circular dependency.
 13. **One quality verdict, decided at insert.** Every writer of `content_items` calls `anveshak.quality.classify` and writes `content_quality`, `quality_gate` and `quality_ruleset`; the columns are NOT NULL with no default. A stored verdict changes only through `anveshak.quality_db.apply_verdict`, never a bare UPDATE. The analyst trusts the stored verdict and derives nothing from a `low_quality` item; no service keeps a classifier of its own. See [ADR 0011](docs/adr/0011-one-quality-verdict-decided-at-insert.md).
+14. **JSONB parameters are objects.** Bind a jsonb value as the dict or list itself, or `model_dump(mode="json")`; the codec in `create_db_pool` serialises it once and refuses a `str`. Readers take the decoded value as it is. Every pool comes from `anveshak.db.create_db_pool`, and every `labels` and `evidence` column carries `CHECK (jsonb_typeof(col) = 'object')`. See [ADR 0012](docs/adr/0012-jsonb-objects-only.md).
 
 ## Python coding style
 

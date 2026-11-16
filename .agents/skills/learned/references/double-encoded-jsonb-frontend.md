@@ -1,55 +1,27 @@
 ---
 name: double-encoded-jsonb-frontend
-description: JSONB columns can arrive as double-encoded strings in the frontend; always parse defensively
+description: A JSONB value that reaches a reader as a string was serialised twice by its writer; fix the writer, never unwrap at the reader
 type: pitfall
 ---
 
-# Double-Encoded JSONB in Frontend
+# Double-encoded JSONB
 
 ## Problem
-Backend stores `json.dumps(dict)` into a JSONB column. asyncpg returns it as a Python dict,
-but FastAPI serialises it again → frontend receives `'"{\"key\": \"value\"}"'` (string of string).
-
-This causes:
-- `Object.entries(details)` iterates over individual characters: `{0: "{", 1: "\"", ...}`
-- Audit trail modal showing `4: d`, `5: _`, `6: s` instead of key-value pairs
-- `.get()` on a string throws `'str object' has no attribute 'get'` (Jinja2 PDF crash)
-
-## Solution
-Parse defensively — check if result is still a string after first parse:
-
-```typescript
-function parseDetails(raw: unknown): Record<string, unknown> {
-  if (!raw) return {}
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw)
-      if (typeof parsed === 'string') {
-        try { return JSON.parse(parsed) } catch { return {} }
-      }
-      return typeof parsed === 'object' && parsed !== null ? parsed : {}
-    } catch { return {} }
-  }
-  return {}
-}
-```
-
-Python equivalent (used in reporter PDF):
-```python
-def _parse_labels(labels):
-    if isinstance(labels, dict): return labels
-    if isinstance(labels, str):
-        parsed = json.loads(labels)
-        return json.loads(parsed) if isinstance(parsed, str) else parsed
-    return {}
-```
+Every service pool registers a codec that serialises a jsonb parameter.
+A writer that also calls `json.dumps` or `model_dump_json()` serialises it twice, and Postgres stores a JSON string scalar, `'"{...}"'`.
+Postgres accepts it, so nothing fails, but `labels->>'key'` returns NULL.
+Every query keyed on a field of the value silently matches nothing.
 
 ## Where it bit us
-- `audit_trail.details` — modal showed individual chars
-- `reports.labels` — PDF generation crashed with Jinja2 UndefinedError
-- `reports.source_snapshot` — same pattern
+- 2026-11-16: the identifier signal dedup on `evidence->>'identifier_cluster_id'` never matched, so one handle fired 53 duplicate signals in a day.
+  The same bug emptied the sentiment, keyword and actor panels and blinded template, manufactured-narrative and situation logic.
+- Earlier: the audit modal showed single characters, and report PDFs crashed in Jinja2.
+  Both were patched with reader-side unwraps, which hid the writer bug instead of fixing it.
+- Tests missed it because the fixtures opened raw pools with no codec, where `json.dumps` is correct.
 
 ## Rule
-Every JSONB field consumed in frontend or Jinja2 templates MUST go through a
-double-decode-safe parser. Never assume the ORM/driver returns a dict.
+Bind the object: a dict, a list, or `model_dump(mode="json")`.
+The codec in `sdk/anveshak/db.py` refuses a `str`, and every `labels` and `evidence` column has `CHECK (jsonb_typeof(col) = 'object')`.
+Readers take the decoded value as it is.
+Open every pool through `create_db_pool` so tests run on the production codec.
+See ADR 0012.
