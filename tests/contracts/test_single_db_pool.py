@@ -18,9 +18,24 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-_ROOT = Path(__file__).resolve().parents[2]
+
+def _repo_root() -> Path:
+    path = Path(__file__).resolve()
+    while not (path / "AGENTS.md").exists() or not (path / "sdk").is_dir():
+        if path.parent == path:
+            raise RuntimeError("repository root not found")
+        path = path.parent
+    return path
+
+
+_ROOT = _repo_root()
 _SCANNED = ("services", "sdk", "scripts", "benchmark", "tests")
-_RAW_POOL = re.compile(r"\basyncpg\s*\.\s*(create_pool|connect)\s*\(")
+# `asyncpg.create_pool(...)`, and `from asyncpg import create_pool`, which
+# would otherwise slip past the call pattern.
+_RAW_POOL = re.compile(
+    r"\basyncpg\s*\.\s*(create_pool|connect)\s*\("
+    r"|\bfrom\s+asyncpg(\.pool)?\s+import\s+[^#\n]*\b(create_pool|connect)\b"
+)
 
 # Path relative to the repo root -> reason. Keep this short.
 ALLOWED: dict[str, str] = {

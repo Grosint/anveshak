@@ -55,11 +55,16 @@ COLLAPSE_FN = "pg_temp.anveshak_jsonb_collapse"
 # not parse as JSON is returned as it is: for a labels or evidence column the
 # CHECK added afterwards then fails the migration loudly, which is the right
 # outcome for a value nobody can interpret.
+#
+# Only text that a serialiser produced is unwrapped: an object, an array or a
+# further string layer. A genuine text value that happens to parse as a
+# number, boolean or null ("5", "true") is left as the string it was stored as.
 SQL_CREATE_UNWRAP = f"""
 CREATE OR REPLACE FUNCTION {UNWRAP_FN}(value jsonb) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE AS $$
 BEGIN
-    WHILE jsonb_typeof(value) = 'string' LOOP
+    WHILE jsonb_typeof(value) = 'string'
+          AND left(ltrim(value #>> '{{}}'), 1) IN ('{{', '[', '"') LOOP
         BEGIN
             value := (value #>> '{{}}')::jsonb;
         EXCEPTION WHEN invalid_text_representation THEN
@@ -152,6 +157,11 @@ BEGIN
         ORDER BY c.table_name, c.column_name
     LOOP
         EXECUTE format(
+            'ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I',
+            col.table_name,
+            col.table_name || '_' || col.column_name || '_is_object'
+        );
+        EXECUTE format(
             'ALTER TABLE %I ADD CONSTRAINT %I CHECK (jsonb_typeof(%I) = ''object'')',
             col.table_name,
             col.table_name || '_' || col.column_name || '_is_object',
@@ -162,19 +172,28 @@ END
 $$
 """
 
+# Drops exactly the constraints the upgrade added, named from the same column
+# list, so a later migration's own *_is_object constraint is left alone.
 SQL_DROP_OBJECT_CHECKS = """
 DO $$
 DECLARE
-    con record;
+    col record;
 BEGIN
-    FOR con IN
-        SELECT conrelid::regclass::text AS table_name, conname
-        FROM pg_constraint
-        WHERE contype = 'c'
-          AND connamespace = 'public'::regnamespace
-          AND conname LIKE '%\\_is\\_object'
+    FOR col IN
+        SELECT c.table_name, c.column_name
+        FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+        WHERE c.table_schema = 'public'
+          AND t.table_type = 'BASE TABLE'
+          AND c.data_type = 'jsonb'
+          AND c.column_name IN ('labels', 'evidence')
     LOOP
-        EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', con.table_name, con.conname);
+        EXECUTE format(
+            'ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I',
+            col.table_name,
+            col.table_name || '_' || col.column_name || '_is_object'
+        );
     END LOOP;
 END
 $$
@@ -206,7 +225,11 @@ BEGIN
             CONTINUE;
         END IF;
 
-        UPDATE signals SET status = 'dismissed', updated_at = NOW()
+        -- delivered_at is set so the WebSocket loop never pushes a dismissed
+        -- duplicate that had not gone out yet.
+        UPDATE signals
+        SET status = 'dismissed', updated_at = NOW(),
+            delivered_at = COALESCE(delivered_at, NOW())
         WHERE id = sig.id AND status = 'new';
         IF FOUND THEN
             INSERT INTO audit_trail

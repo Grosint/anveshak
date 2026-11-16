@@ -1,4 +1,4 @@
-"""Dynamic labels helper — replaces hardcoded label constants."""
+"""Dynamic labels helper - replaces hardcoded label constants."""
 
 from __future__ import annotations
 

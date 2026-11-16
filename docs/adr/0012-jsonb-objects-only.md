@@ -67,5 +67,11 @@ Every query keyed on a field of `labels` or `evidence` starts matching rows it s
 Panels that were empty populate, and template, manufactured-narrative and situation logic sees evidence it never saw.
 Signal volume can change as a result, and the first cycles after deployment are worth watching.
 
-A script run against an older database before migration 003 still finds string rows; the readers no longer unwrap them.
-The migration therefore has to run before any service at the new version starts, which `make up` already guarantees.
+Deploy in this order: stop the application services, run migration 003, then start the new images.
+Old code still double-encodes, so its inserts fail the new CHECK the moment the migration commits.
+New code no longer unwraps strings, so it must not read rows the migration has not repaired.
+A code rollback therefore needs `alembic downgrade 002` first, and the old code then writes string scalars again.
+
+The CHECK covers `labels` and `evidence` only, the two columns every table shares and every query keys on.
+Other object-valued columns (`audit_trail.details`, `source_assessments.stats`, `reports.source_snapshot` and the like) rely on the codec, which refuses a str on every pool.
+A writer that bypasses the pool can still store a string there; extend the CHECK if one ever does.

@@ -98,6 +98,11 @@ class TestUnwrap:
     async def test_string_that_is_not_json_is_left_for_the_constraint(self, repair_conn):
         assert await _unwrap(repair_conn, '"not json"') == "not json"
 
+    async def test_text_that_parses_as_a_scalar_stays_text(self, repair_conn):
+        """Only serialiser output is unwrapped; "5" stored as text stays the string "5"."""
+        assert await _unwrap(repair_conn, '"5"') == "5"
+        assert await _unwrap(repair_conn, '"true"') == "true"
+
 
 class TestCollapse:
     async def test_merge_array_becomes_one_object(self, repair_conn):
