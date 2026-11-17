@@ -18,19 +18,29 @@ from datasketch import MinHash
 def compute_entity_minhash(
     entity_texts: list[str],
     num_perm: int = 128,
-) -> list[int]:
+) -> list[int] | None:
     """Compute MinHash signature from entity texts.
+
+    An item with no entity has no fingerprint, and None is returned rather
+    than the signature of the empty set. Every empty set has the same
+    signature, so two items with no entities would score Jaccard 1.0 and be
+    pulled together by the entity side of the clustering blend.
 
     Args:
         entity_texts: list of entity strings from NER
         num_perm: number of permutations (higher = more accurate, default 128)
 
     Returns:
-        List of num_perm integers (the MinHash signature)
+        List of num_perm integers (the MinHash signature), or None when no
+        entity text is left after stripping.
     """
+    normalised = [t.lower().strip() for t in entity_texts]
+    normalised = [t for t in normalised if t]
+    if not normalised:
+        return None
     m = MinHash(num_perm=num_perm)
-    for text in entity_texts:
-        m.update(text.lower().strip().encode("utf-8"))
+    for text in normalised:
+        m.update(text.encode("utf-8"))
     return m.hashvalues.tolist()
 
 
