@@ -7,6 +7,7 @@ route guard is the in-process control; egress policy is the one outside it.
 
 from __future__ import annotations
 
+from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -26,12 +27,64 @@ class _Route:
         self.request = _Request(url)
         self.aborted = False
         self.continued = False
+        self.fallbacks = 0
 
     async def abort(self) -> None:
         self.aborted = True
 
     async def continue_(self) -> None:
         self.continued = True
+
+    async def fallback(self) -> None:
+        self.fallbacks += 1
+
+
+_CLOSED = "Target page, context or browser has been closed"
+
+
+class _ClosedOnContinue(_Route):
+    async def continue_(self) -> None:
+        raise RuntimeError(_CLOSED)
+
+
+class _ClosedOnAbort(_Route):
+    async def abort(self) -> None:
+        raise RuntimeError(_CLOSED)
+
+
+class _Context:
+    """A browser context double. A plain AsyncMock would answer every marker
+    attribute truthily and so look guarded before anything was installed."""
+
+    def __init__(self, **side_effects: Any) -> None:
+        self.route = AsyncMock(side_effect=side_effects.get("route"))
+        self.add_init_script = AsyncMock(side_effect=side_effects.get("add_init_script"))
+        self.route_web_socket = AsyncMock(side_effect=side_effects.get("route_web_socket"))
+
+
+_Hook = Callable[..., Awaitable[Any]]
+
+
+@pytest.fixture
+async def page_hook() -> _Hook:
+    """The on_page_context_created hook the guard installs on a crawler."""
+    from anveshak.scraper.fetch import install_browser_address_guard
+
+    hooks: dict[str, _Hook] = {}
+
+    class _Strategy:
+        def set_hook(self, name: str, fn: _Hook) -> None:
+            hooks[name] = fn
+
+    class _Crawler:
+        crawler_strategy = _Strategy()
+
+    assert await install_browser_address_guard(_Crawler(), _approve) is True
+    return hooks["on_page_context_created"]
+
+
+def _events(logged: Any) -> list[str]:
+    return [call.args[0] for call in logged.call_args_list]
 
 
 async def _approve(url: str):
@@ -86,28 +139,63 @@ class TestRouteGuard:
 
 
 class TestGuardInstallation:
-    async def test_the_hook_is_set_on_the_crawler_strategy(self):
-        from anveshak.scraper.fetch import install_browser_address_guard
+    async def test_the_hook_routes_the_context(self, page_hook: _Hook) -> None:
+        context = _Context()
+        await page_hook(page=AsyncMock(), context=context)
 
-        hooks: dict = {}
-
-        class _Strategy:
-            def set_hook(self, name, fn):
-                hooks[name] = fn
-
-        class _Crawler:
-            crawler_strategy = _Strategy()
-
-        installed = await install_browser_address_guard(_Crawler(), _approve)
-
-        assert installed is True
-        assert "on_page_context_created" in hooks
-
-        context = AsyncMock()
-        await hooks["on_page_context_created"](page=AsyncMock(), context=context)
         context.route.assert_awaited_once()
+        context.add_init_script.assert_awaited_once()
+        context.route_web_socket.assert_awaited_once()
 
-    async def test_a_crawler_with_no_hook_api_says_so(self):
+    async def test_a_reused_context_is_guarded_once_not_once_per_page(
+        self, page_hook: _Hook
+    ) -> None:
+        """Crawl4AI reuses one context per config and fires the hook per page.
+
+        Registering again on every page stacks one more route handler, init
+        script and websocket route on the same context for each fetch.
+        """
+        context = _Context()
+        for _ in range(3):
+            await page_hook(page=AsyncMock(), context=context)
+
+        context.route.assert_awaited_once()
+        context.add_init_script.assert_awaited_once()
+        context.route_web_socket.assert_awaited_once()
+
+    async def test_a_context_whose_route_failed_is_tried_again_on_the_next_page(
+        self, page_hook: _Hook
+    ) -> None:
+        """Nothing else is installed on a context the route did not reach, and
+        the next page installs all of it once."""
+        context = _Context(route=[RuntimeError("closed"), None])
+        await page_hook(page=AsyncMock(), context=context)
+        context.add_init_script.assert_not_awaited()
+        context.route_web_socket.assert_not_awaited()
+
+        await page_hook(page=AsyncMock(), context=context)
+
+        assert context.route.await_count == 2
+        context.add_init_script.assert_awaited_once()
+        context.route_web_socket.assert_awaited_once()
+
+    async def test_a_part_that_failed_is_tried_again_without_restacking_the_rest(
+        self, page_hook: _Hook
+    ) -> None:
+        """A context left with service workers or websockets unguarded on its
+        first page is not left that way for the rest of its life."""
+        context = _Context(
+            add_init_script=[RuntimeError("closed"), None],
+            route_web_socket=[RuntimeError("closed"), None],
+        )
+        for _ in range(3):
+            await page_hook(page=AsyncMock(), context=context)
+
+        context.route.assert_awaited_once()
+        assert context.add_init_script.await_count == 2
+        assert context.route_web_socket.await_count == 2
+
+    async def test_a_crawler_with_no_hook_api_says_so(self) -> None:
         from anveshak.scraper.fetch import install_browser_address_guard
 
         class _Crawler:
@@ -115,7 +203,7 @@ class TestGuardInstallation:
 
         assert await install_browser_address_guard(_Crawler(), _approve) is False
 
-    async def test_the_guard_can_be_turned_off_and_reports_it(self):
+    async def test_the_guard_can_be_turned_off_and_reports_it(self) -> None:
         from anveshak.scraper import fetch as fetch_module
 
         class _Crawler:
@@ -132,25 +220,69 @@ class TestGuardInstallation:
 class TestRouteGuardSurvivesAClosingPage:
     """A page can close between the decision and the call that acts on it."""
 
-    async def test_a_failed_abort_is_logged_not_raised(self):
+    async def test_a_failed_continue_hands_the_route_back_to_playwright(self) -> None:
+        """Playwright settles a route only when the call resolving it succeeds.
+
+        One that raised and was swallowed leaves BrowserContext._on_route
+        waiting on a future nothing will resolve, and the worker logs
+        "Task was destroyed but it is pending!" when it is collected.
+        fallback() settles it, and the request was approved already.
+        """
+        from anveshak.scraper import fetch as fetch_module
+
+        route = _ClosedOnContinue("https://example.com/a")
+        with patch.object(fetch_module.log, "debug") as logged:
+            await fetch_module.browser_route_guard(_approve)(route)
+
+        assert route.fallbacks == 1
+        assert "scraper.browser_route_continue_failed" in _events(logged)
+
+    async def test_a_failed_continue_of_an_inert_scheme_is_handed_back_too(self) -> None:
         from anveshak.scraper.fetch import browser_route_guard
 
-        class _Closed(_Route):
-            async def abort(self) -> None:
-                raise RuntimeError("Target page, context or browser has been closed")
+        route = _ClosedOnContinue("data:image/png;base64,iVBORw0KGgo=")
+        await browser_route_guard(_refuse)(route)
 
-        await browser_route_guard(_refuse)(_Closed("http://ollama:11434/"))
+        assert route.fallbacks == 1
 
-    async def test_a_failed_continue_is_logged_not_raised(self):
+    async def test_a_failed_abort_never_falls_back_to_sending_the_request(self) -> None:
+        """fallback() ends in Playwright's default continue, which would send a
+        request the guard refused. A leaked task is the lesser failure, and the
+        log says the asyncio error that follows is expected."""
+        from anveshak.scraper import fetch as fetch_module
+
+        route = _ClosedOnAbort("http://ollama:11434/")
+        with patch.object(fetch_module.log, "info") as logged:
+            await fetch_module.browser_route_guard(_refuse)(route)
+
+        assert route.fallbacks == 0
+        assert route.continued is False
+        assert "scraper.browser_route_abort_failed" in _events(logged)
+
+    async def test_a_failed_abort_of_an_unparseable_url_never_falls_back(self) -> None:
         from anveshak.scraper.fetch import browser_route_guard
 
-        class _Closed(_Route):
-            async def continue_(self) -> None:
-                raise RuntimeError("Target page, context or browser has been closed")
+        route = _ClosedOnAbort("http://[::1/")
+        await browser_route_guard(_approve)(route)
 
-        await browser_route_guard(_approve)(_Closed("https://example.com/a"))
+        assert route.fallbacks == 0
+        assert route.continued is False
 
-    async def test_an_unparseable_url_is_aborted(self):
+    async def test_a_failed_fallback_is_logged_not_raised(self) -> None:
+        from anveshak.scraper import fetch as fetch_module
+
+        class _AlreadyHandled(_ClosedOnContinue):
+            async def fallback(self) -> None:
+                raise RuntimeError("Route is already handled!")
+
+        with patch.object(fetch_module.log, "debug") as logged:
+            await fetch_module.browser_route_guard(_approve)(
+                _AlreadyHandled("https://example.com/a")
+            )
+
+        assert "scraper.browser_route_fallback_failed" in _events(logged)
+
+    async def test_an_unparseable_url_is_aborted(self) -> None:
         from anveshak.scraper.fetch import browser_route_guard
 
         route = _Route("http://[::1/")

@@ -122,6 +122,54 @@ _BROWSER_VERDICT_MAX_ENTRIES = 1024
 # there is no address to judge and refusing them only breaks inline images.
 _INERT_SCHEMES = ("data:", "blob:", "about:", "chrome:", "chrome-extension:")
 
+# Set on a browser context as each part of the address guard attaches to it.
+# One mark per part, each set only once that part is in place, so a part that
+# failed is attempted again on the context's next page, and a page whose hook
+# runs while another page is still installing installs what is missing itself
+# rather than navigating before it is in place.
+_ROUTE_MARK = "_anveshak_address_guard_route"
+_SERVICE_WORKER_MARK = "_anveshak_address_guard_service_workers"
+_WEBSOCKET_MARK = "_anveshak_address_guard_websockets"
+
+
+async def _continue_route(route: Any, url: str) -> None:
+    """Let an approved request through, settling the route even if that fails.
+
+    Playwright settles a route only when the call that resolves it succeeds.
+    One that raised and was swallowed leaves BrowserContext._on_route waiting on
+    a future nothing resolves, reported as "Task was destroyed but it is
+    pending!" once collected. fallback() settles it by handing the route to the
+    context's next matching handler, and after that to Playwright's default
+    continue. Both act on a request already approved here.
+    """
+    try:
+        await route.continue_()
+    except Exception as exc:  # page, context or browser closed mid-flight
+        log.debug("scraper.browser_route_continue_failed", url=url, error=str(exc))
+        try:
+            await route.fallback()
+        except Exception as fallback_exc:
+            log.debug("scraper.browser_route_fallback_failed", url=url, error=str(fallback_exc))
+
+
+async def _abort_route(route: Any, url: str) -> None:
+    """Refuse a request. A failed refusal is never handed back to Playwright.
+
+    fallback() would end in Playwright's default continue, which sends the very
+    request refused here. The route is left unsettled instead, and a leaked
+    task is the lesser harm. Logged at INFO because the asyncio error it causes
+    is otherwise hard to trace back to a refused request.
+    """
+    try:
+        await route.abort()
+    except Exception as exc:  # page, context or browser closed mid-flight
+        log.info(
+            "scraper.browser_route_abort_failed",
+            url=url,
+            error=str(exc),
+            consequence="route left unsettled, a pending-task error from asyncio is expected",
+        )
+
 
 def browser_route_guard(guard: Guard) -> Callable[..., Awaitable[None]]:
     """Return a Playwright route handler that refuses non-external addresses.
@@ -141,14 +189,14 @@ def browser_route_guard(guard: Guard) -> Callable[..., Awaitable[None]]:
         target = request if request is not None else getattr(route, "request", None)
         url = getattr(target, "url", "") or ""
         if url.startswith(_INERT_SCHEMES):
-            await route.continue_()
+            await _continue_route(route, url)
             return
 
         try:
             parsed = urlparse(url)
         except ValueError:
             log.warning("scraper.browser_request_blocked", url=url[:128], reason="unparseable url")
-            await route.abort()
+            await _abort_route(route, url[:128])
             return
         key = f"{parsed.scheme}://{parsed.netloc}"
         allowed = verdicts.get(key)
@@ -160,16 +208,10 @@ def browser_route_guard(guard: Guard) -> Callable[..., Awaitable[None]]:
 
         if not allowed:
             log.warning("scraper.browser_request_blocked", url=url)
-            try:
-                await route.abort()
-            except Exception as exc:  # page closed mid-flight
-                log.debug("scraper.browser_route_abort_failed", url=url, error=str(exc))
+            await _abort_route(route, url)
             return
 
-        try:
-            await route.continue_()
-        except Exception as exc:  # page closed mid-flight
-            log.debug("scraper.browser_route_continue_failed", url=url, error=str(exc))
+        await _continue_route(route, url)
 
     return handle
 
@@ -235,22 +277,34 @@ async def install_browser_address_guard(crawler: Any, guard: Guard) -> bool:
         if target is None:
             log.warning("scraper.browser_address_guard_not_attached", reason="no page or context")
             return page
-        try:
-            await target.route("**/*", handler)
-        except Exception as exc:
-            log.warning("scraper.browser_address_guard_not_attached", error=str(exc))
-            return page
+        # Crawl4AI reuses a context per config and fires this hook for every
+        # page, so unmarked each fetch stacks one more route handler, init
+        # script and websocket route on the same context. Crawl4AI marks the
+        # context for its own hooks the same way. The marks are compared with
+        # "is True" because a mock context answers any attribute truthily.
+        if getattr(target, _ROUTE_MARK, False) is not True:
+            try:
+                await target.route("**/*", handler)
+            except Exception as exc:
+                log.warning("scraper.browser_address_guard_not_attached", error=str(exc))
+                return page
+            setattr(target, _ROUTE_MARK, True)
 
         # A request a service worker makes bypasses route interception entirely,
         # so the page is stopped from registering one. Nothing we collect needs
         # offline caching, and an unrouted request is an unjudged address.
-        try:
-            await target.add_init_script(_BLOCK_SERVICE_WORKERS_JS)
-        except Exception as exc:
-            log.warning("scraper.browser_service_workers_not_blocked", error=str(exc))
+        if getattr(target, _SERVICE_WORKER_MARK, False) is not True:
+            try:
+                await target.add_init_script(_BLOCK_SERVICE_WORKERS_JS)
+            except Exception as exc:
+                log.warning("scraper.browser_service_workers_not_blocked", error=str(exc))
+            else:
+                setattr(target, _SERVICE_WORKER_MARK, True)
 
         # Route interception does not cover WebSockets either. Where the
         # Playwright build can intercept them, the same guard decides.
+        if getattr(target, _WEBSOCKET_MARK, False) is True:
+            return page
         route_web_socket = getattr(target, "route_web_socket", None)
         if route_web_socket is None:
             log.info(
@@ -262,6 +316,8 @@ async def install_browser_address_guard(crawler: Any, guard: Guard) -> bool:
             await route_web_socket("**/*", _browser_websocket_guard(guard))
         except Exception as exc:
             log.warning("scraper.browser_websockets_unguarded", error=str(exc))
+        else:
+            setattr(target, _WEBSOCKET_MARK, True)
         return page
 
     try:
