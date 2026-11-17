@@ -58,7 +58,7 @@ from .metrics import (
 )
 from .publication_time import publication_time_signal_labels
 from .rate_limiter import DomainRateLimiter
-from .rss import RssItem, iter_rss_items
+from .rss import RssItem, StoredEntry, StoredLookup, iter_rss_items
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -103,11 +103,35 @@ SQL_INSERT_CONTENT = """
 
 # A feed-summary fallback is skipped when this topic already holds an item for
 # the same URL: that item is the full article from an earlier poll, and the
-# summary would be a second, shorter copy of the same story.
+# summary would be a second, shorter copy of the same story. md5(url) first, so
+# idx_content_items_topic_url serves it; the full URL is then compared.
 SQL_URL_ALREADY_STORED = """
     SELECT EXISTS (
-        SELECT 1 FROM content_items WHERE topic_id = $1 AND url = $2
+        SELECT 1 FROM content_items
+        WHERE topic_id = $1 AND md5(url) = md5($2) AND url = $2
     )
+"""
+
+# What a feed already gave a topic, for the feed's entry URLs, one query per
+# feed. A poll skips the page fetch for an entry stored with a full body ($4 is
+# rss_full_text_min_chars) when its feed gives no time after last_stored_at.
+# created_at is our own clock, so this works for rows stored before the skip.
+#
+# Scoped to the source as well as the topic: another feed listing this URL
+# with a long body of its own must not stop this feed's page being read. A row
+# the quality gate rated low_quality is no full body, so a stored consent or
+# interstitial page does not block the article. URLs are matched through
+# md5(url), the column idx_content_items_topic_url indexes, then compared in
+# full.
+SQL_STORED_RSS_ENTRIES = """
+    SELECT url, MAX(created_at) AS last_stored_at,
+           BOOL_OR(length(raw_text) >= $4 AND content_quality <> 'low_quality')
+               AS has_full_body
+    FROM content_items
+    WHERE topic_id = $1 AND source_id = $2
+      AND md5(url) = ANY(ARRAY(SELECT md5(u) FROM unnest($3::text[]) AS u))
+      AND url = ANY($3::text[])
+    GROUP BY url
 """
 
 SQL_INSERT_MEDIA_ASSET = """
@@ -522,6 +546,28 @@ async def _store_rss_item(
     return True
 
 
+def _stored_rss_lookup(db_pool: asyncpg.Pool, topic_id: str, source_id: str) -> StoredLookup:
+    """Build the lookup iter_rss_items calls once per feed, scoped to topic and feed."""
+
+    async def _lookup(urls: list[str]) -> dict[str, StoredEntry]:
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                SQL_STORED_RSS_ENTRIES,
+                topic_id,
+                source_id,
+                urls,
+                settings.rss_full_text_min_chars,
+            )
+        return {
+            row["url"]: StoredEntry(
+                last_stored_at=row["last_stored_at"], has_full_body=row["has_full_body"]
+            )
+            for row in rows
+        }
+
+    return _lookup
+
+
 async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
     """Poll all active RSS sources and ingest new entries for a topic.
 
@@ -548,10 +594,20 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
     # One limiter for the whole cycle, so two feeds from the same publisher
     # share its allowance rather than each getting one.
     domain_limiter = DomainRateLimiter()
+    skip_unchanged = settings.rss_skip_unchanged_entries
+    if not skip_unchanged:
+        log.info(
+            "rss.skip_unchanged.disabled",
+            topic_id=topic_id,
+            reason="RSS_SKIP_UNCHANGED_ENTRIES is false, so every entry is read",
+        )
 
     async def _process_feed(source: asyncpg.Record) -> None:
         async with semaphore:
             feed_url: str = source["url_or_handle"]
+            stored_lookup: Optional[StoredLookup] = (
+                _stored_rss_lookup(db_pool, topic_id, source["id"]) if skip_unchanged else None
+            )
             try:
                 # Each item is stored as soon as it is read, before the next
                 # entry is resolved. Resolving one can take a browser fetch, so
@@ -559,7 +615,7 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                 # aclosing shuts the stream as soon as the loop is left, by an
                 # error or a cancel, rather than whenever it is collected.
                 async with contextlib.aclosing(
-                    iter_rss_items(feed_url, limiter=domain_limiter)
+                    iter_rss_items(feed_url, limiter=domain_limiter, stored_lookup=stored_lookup)
                 ) as stream:
                     async for item in stream:
                         try:

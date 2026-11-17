@@ -52,7 +52,9 @@ def _rss_item(raw_text: str, url: str, title: str = "Test", published_at=None):
 def _yields(items: list) -> Callable[..., AsyncIterator]:
     """Stand in for iter_rss_items: each call streams items, one at a time."""
 
-    async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+    async def _stream(
+        feed_url: str, *, limiter: object = None, stored_lookup: object = None
+    ) -> AsyncIterator:
         for item in items:
             yield item
 
@@ -354,7 +356,9 @@ class TestItemsStoredAsRead:
 
         reached_third = asyncio.Event()
 
-        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+        async def _stream(
+            feed_url: str, *, limiter: object = None, stored_lookup: object = None
+        ) -> AsyncIterator:
             yield _rss_item("first article body", "https://a.com/1")
             yield _rss_item("second article body", "https://a.com/2")
             reached_third.set()
@@ -386,7 +390,9 @@ class TestItemsStoredAsRead:
         inner_conn = self._inserting_conn()
         stored_when_asked: list[list[str]] = []
 
-        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+        async def _stream(
+            feed_url: str, *, limiter: object = None, stored_lookup: object = None
+        ) -> AsyncIterator:
             for n in (1, 2):
                 stored_when_asked.append(self._inserted_urls(inner_conn))
                 yield _rss_item(f"article body {n}", f"https://a.com/{n}")
@@ -404,7 +410,9 @@ class TestItemsStoredAsRead:
         """The stream raising after item 2 keeps items 1-2 and logs rss.feed_failed."""
         from anveshak.scraper.jobs import poll_rss_sources
 
-        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+        async def _stream(
+            feed_url: str, *, limiter: object = None, stored_lookup: object = None
+        ) -> AsyncIterator:
             yield _rss_item("first article body", "https://a.com/1")
             yield _rss_item("second article body", "https://a.com/2")
             raise RuntimeError("browser crashed")
@@ -479,3 +487,107 @@ class TestItemsStoredAsRead:
         assert args[14] is not None and args[15] is not None and args[16] is not None
         assert args[19] == "org-1"
         assert args[20] == published  # published_at
+
+
+# ---------------------------------------------------------------------------
+# Stored, unchanged entries are skipped: the job hands the stream its lookup
+# ---------------------------------------------------------------------------
+
+
+class TestStoredLookup:
+    @staticmethod
+    def _capturing_stream(captured: dict, urls: list[str]) -> Callable[..., AsyncIterator]:
+        """Stand in for iter_rss_items: run the lookup it is handed, yield nothing."""
+
+        async def _stream(
+            feed_url: str, *, limiter: object = None, stored_lookup: Callable | None = None
+        ) -> AsyncIterator:
+            captured["lookup"] = stored_lookup
+            if stored_lookup is not None:
+                captured["result"] = await stored_lookup(urls)
+            return
+            yield  # an async generator that yields nothing
+
+        return _stream
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_lookup_runs_the_stored_entries_query_for_the_topic(
+        self, mock_iter: MagicMock
+    ) -> None:
+        from anveshak.scraper.jobs import SQL_STORED_RSS_ENTRIES, poll_rss_sources
+        from anveshak.scraper.rss import StoredEntry
+        from anveshak.scraper.settings import settings
+
+        stored_at = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+        urls = ["https://a.com/1", "https://a.com/2"]
+        captured: dict = {}
+        mock_iter.side_effect = self._capturing_stream(captured, urls)
+        inner_conn = AsyncMock()
+        inner_conn.fetch.return_value = [
+            {"url": "https://a.com/1", "last_stored_at": stored_at, "has_full_body": True}
+        ]
+
+        with patch.object(settings, "rss_skip_unchanged_entries", True):
+            await poll_rss_sources(_job_ctx(inner_conn), "topic-1")
+
+        # Scoped to the feed being read: another feed's row for the same URL
+        # must not stop this feed's entry from being read.
+        inner_conn.fetch.assert_awaited_once_with(
+            SQL_STORED_RSS_ENTRIES, "topic-1", "s1", urls, settings.rss_full_text_min_chars
+        )
+        assert captured["result"] == {
+            "https://a.com/1": StoredEntry(last_stored_at=stored_at, has_full_body=True)
+        }
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_setting_off_passes_no_lookup_and_says_so(self, mock_iter: MagicMock) -> None:
+        from anveshak.scraper.jobs import poll_rss_sources
+        from anveshak.scraper.settings import settings
+
+        captured: dict = {}
+        mock_iter.side_effect = self._capturing_stream(captured, [])
+        inner_conn = AsyncMock()
+
+        with (
+            patch.object(settings, "rss_skip_unchanged_entries", False),
+            patch("anveshak.scraper.jobs.log") as log,
+        ):
+            await poll_rss_sources(_job_ctx(inner_conn), "topic-1")
+
+        assert captured["lookup"] is None
+        inner_conn.fetch.assert_not_called()
+        disabled = [
+            c for c in log.info.call_args_list if c.args[0] == "rss.skip_unchanged.disabled"
+        ]
+        assert len(disabled) == 1
+        assert disabled[0].kwargs["reason"]
+
+
+def test_stored_entries_sql_binds_four_params() -> None:
+    """$1 topic, $2 source, $3 URLs, $4 the full-body threshold, as the one caller binds."""
+    import re
+
+    from anveshak.scraper.jobs import SQL_STORED_RSS_ENTRIES
+
+    assert sorted(set(re.findall(r"\$(\d+)", SQL_STORED_RSS_ENTRIES))) == ["1", "2", "3", "4"]
+    assert "topic_id = $1" in SQL_STORED_RSS_ENTRIES
+    assert "source_id = $2" in SQL_STORED_RSS_ENTRIES
+
+
+def test_full_body_threshold_is_the_one_body_from_article_uses() -> None:
+    """A row counts as a full body exactly when body_from_article would accept it.
+
+    has_full_body is computed in SQL from rss_full_text_min_chars. If the
+    fetched-body check ever used a different bar, a summary-only row could pass
+    as a full body and its article would never be fetched.
+    """
+    from anveshak.scraper.rss import FetchedArticle, body_from_article
+    from anveshak.scraper.settings import settings
+
+    at_bar = "x" * settings.rss_full_text_min_chars
+    below = "x" * (settings.rss_full_text_min_chars - 1)
+
+    assert body_from_article(FetchedArticle(text=at_bar, html=None), "https://a.com") == at_bar
+    assert body_from_article(FetchedArticle(text=below, html=None), "https://a.com") is None

@@ -44,6 +44,10 @@ class ScraperSettings(BaseSettings):
     # RSS feed settings
     rss_max_items_per_fetch: int = 20  # cap items per feed per poll cycle
     rss_full_text_min_chars: int = 200  # fetch full article if summary shorter than this
+    # Skip the page fetch for an entry this topic already holds with a full body,
+    # when the feed gives no time after it was stored. Off reads every entry, as
+    # before. See docs/adr/0013.
+    rss_skip_unchanged_entries: bool = True
 
     # Archive Backfill — historic discovery and body fetch (issue #44)
     # Page cap on a feed walk. The backstop, not the stop condition: a walk ends

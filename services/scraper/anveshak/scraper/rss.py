@@ -31,7 +31,7 @@ Publication Time per entry:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Protocol
@@ -103,6 +103,26 @@ class RssItem:
     # is already stored for the same URL, rather than storing a second, shorter
     # copy of the same story.
     body_is_feed_fallback: bool = False
+    # The latest time the feed gives for the entry, the later of published and
+    # updated. Only the change stamp a poll compares with what it stored, never
+    # the Publication Time. None when the feed gives no date.
+    feed_changed_at: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class StoredEntry:
+    """What the topic already holds for one feed entry's URL."""
+
+    # The newest created_at among the rows stored under the URL.
+    last_stored_at: datetime
+    # True when one of those rows holds a body of at least
+    # rss_full_text_min_chars, so a fetch would not be for the body.
+    has_full_body: bool
+
+
+# Looks up what a topic already holds for a feed's entry URLs, in one call per
+# feed. URLs with nothing stored are absent from the mapping.
+StoredLookup = Callable[[list[str]], Awaitable[Mapping[str, StoredEntry]]]
 
 
 # ---------------------------------------------------------------------------
@@ -169,14 +189,43 @@ def _entry_published_at(
         ("published_parsed", SIGNAL_FEED_PUBLISHED),
         ("updated_parsed", SIGNAL_FEED_UPDATED),
     ):
-        parsed = entry.get(key)
-        if not parsed:
-            continue
-        try:
-            return datetime(*parsed[:6], tzinfo=timezone.utc), signal
-        except (TypeError, ValueError):
-            continue
+        stated = _entry_time(entry, key)
+        if stated is not None:
+            return stated, signal
     return None, None
+
+
+def _entry_changed_at(entry: Mapping[str, Any]) -> Optional[datetime]:
+    """Return the latest time the feed gives for the entry, or None.
+
+    The later of ``published`` and ``updated``, since an outlet that bumps
+    either on an edit is saying the entry changed. A poll compares it with the
+    time it stored the entry; it is never the Publication Time.
+    """
+    stated = [
+        t
+        for t in (_entry_time(entry, "published_parsed"), _entry_time(entry, "updated_parsed"))
+        if t is not None
+    ]
+    return max(stated, default=None)
+
+
+def _entry_time(entry: Mapping[str, Any], key: str) -> Optional[datetime]:
+    """Return the feedparser struct under key as a UTC datetime, or None.
+
+    Membership first: feedparser answers a get of an absent ``updated_parsed``
+    with ``published_parsed`` and a DeprecationWarning. That fallback is not
+    a time the feed stated for the key, and would be read twice.
+    """
+    if key not in entry:
+        return None
+    parsed = entry[key]
+    if not parsed:
+        return None
+    try:
+        return datetime(*parsed[:6], tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_feed_items(
@@ -210,6 +259,7 @@ def parse_feed_items(
                 raw_text=_entry_body(entry, url),
                 published_at=published_at,
                 published_at_signal=signal,
+                feed_changed_at=_entry_changed_at(entry),
             )
         )
 
@@ -351,6 +401,46 @@ async def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[R
     ]
 
 
+def _entry_needs_fetch(item: RssItem) -> tuple[bool, bool]:
+    """Return whether the entry needs its body, and its date, from the page.
+
+    The one place this is decided, so _resolve_item and entry_needs_reading
+    cannot disagree about which entries cost a fetch.
+    """
+    needs_body = len(item.raw_text) < settings.rss_full_text_min_chars
+    needs_date = item.published_at is None
+    return needs_body, needs_date
+
+
+def entry_needs_reading(item: RssItem, stored: Optional[StoredEntry]) -> bool:
+    """Return False only for an entry a poll can skip without losing anything.
+
+    Skipped means not resolved and not yielded, so no browser is opened for it.
+    That holds only when every one of these is true:
+
+    1. Resolving it would fetch the page. An entry the feed carries in full
+       costs nothing, and an edit to its feed body changes its content_hash.
+    2. It is not a possible live page, whose posts only the page lists.
+    3. The topic holds a row for its URL with a full body. A row stored from
+       the feed summary alone is read again for the full body.
+    4. The feed gives no time after that row was stored. An outlet that bumps
+       the entry's date on an edit gets it read again, and a changed text is
+       stored as a new item (rule 3).
+
+    An outlet that edits an article without touching the feed's date is not
+    read again. See ADR 0013.
+    """
+    if stored is None:
+        return True
+    if not any(_entry_needs_fetch(item)):
+        return True
+    if looks_like_live_page(item.url):
+        return True
+    if not stored.has_full_body:
+        return True
+    return item.feed_changed_at is not None and item.feed_changed_at > stored.last_stored_at
+
+
 async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     """Complete one entry: fetch its body and its date only where needed.
 
@@ -364,8 +454,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     published_at, signal = item.published_at, item.published_at_signal
     fallback = False
 
-    needs_body = len(body) < settings.rss_full_text_min_chars
-    needs_date = published_at is None
+    needs_body, needs_date = _entry_needs_fetch(item)
     # A live page is fetched even when the feed gave a body and a date, since
     # only the page says which posts it holds. Stored from the feed alone it
     # would be one item under the page URL, the bundle the split prevents.
@@ -418,6 +507,7 @@ async def iter_rss_items(
     feed_url: str,
     *,
     limiter: Optional[_RateLimiter] = None,
+    stored_lookup: Optional[StoredLookup] = None,
 ) -> AsyncGenerator[RssItem, None]:
     """Fetch and parse an RSS or Atom feed, yielding each item once resolved.
 
@@ -432,6 +522,11 @@ async def iter_rss_items(
     limiter is the per-domain gap shared across the feeds of one poll cycle. A
     caller polling several feeds passes one, so two feeds from the same
     publisher do not each get their own allowance.
+
+    stored_lookup says what the caller already holds for the feed's entry URLs.
+    It is called once per feed, and an entry entry_needs_reading rejects is
+    skipped before any fetch. Without one, every entry is resolved. A lookup
+    that fails is logged and every entry is resolved, as without one.
 
     Never raises on a feed-level failure: the stream ends with nothing yielded.
     """
@@ -451,12 +546,18 @@ async def iter_rss_items(
         return
 
     effective_limiter = limiter if limiter is not None else DomainRateLimiter()
+    stored = await _stored_entries(stored_lookup, items, feed_url)
 
     # Counted as they are yielded. A stream cancelled part way logs neither
     # summary, since the job's own timeout is what reports that.
     total = 0
     undated = 0
+    skipped = 0
     for item in items:
+        if not entry_needs_reading(item, stored.get(item.url)):
+            skipped += 1
+            log.debug("rss.entry_unchanged_skipped", feed_url=feed_url, url=item.url)
+            continue
         for resolved in await _resolve_item(item, effective_limiter):
             total += 1
             if resolved.published_at is None:
@@ -466,7 +567,32 @@ async def iter_rss_items(
     if undated:
         log.info("rss.items_undated", feed_url=feed_url, count=undated, total=total)
 
-    log.debug("rss.items_fetched", feed_url=feed_url, count=total)
+    # Info when entries were skipped, so a feed that yields little is seen to
+    # have been read rather than to have stalled.
+    summary = log.info if skipped else log.debug
+    summary("rss.items_fetched", feed_url=feed_url, count=total, skipped_unchanged=skipped)
+
+
+async def _stored_entries(
+    stored_lookup: Optional[StoredLookup], items: list[RssItem], feed_url: str
+) -> Mapping[str, StoredEntry]:
+    """Return what the caller holds for the feed's entries, or nothing.
+
+    Fail-open: the skip only saves time, so a failed lookup costs the time and
+    never the entries.
+    """
+    if stored_lookup is None:
+        return {}
+    try:
+        return await stored_lookup([item.url for item in items])
+    except Exception as exc:
+        log.warning(
+            "rss.stored_lookup_failed",
+            feed_url=feed_url,
+            error=str(exc),
+            reason="every entry is read, as if nothing were stored",
+        )
+        return {}
 
 
 async def fetch_rss_items(

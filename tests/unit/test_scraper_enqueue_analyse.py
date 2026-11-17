@@ -34,7 +34,9 @@ pytestmark = pytest.mark.unit
 def _yields(items: list) -> Callable[..., AsyncIterator]:
     """Stand in for iter_rss_items: each call streams items, one at a time."""
 
-    async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+    async def _stream(
+        feed_url: str, *, limiter: object = None, stored_lookup: object = None
+    ) -> AsyncIterator:
         for item in items:
             yield item
 
