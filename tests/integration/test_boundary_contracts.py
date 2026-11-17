@@ -351,6 +351,14 @@ async def test_orphan_sweep_query_finds_unprocessed_content(db_pool, make_topic,
     )
 
     async with db_pool.acquire() as conn:
+        # The sweep takes the 100 oldest by captured_at across the whole DB.
+        # Captured long ago, the item is first in that order however many other
+        # recent orphans the test database holds, so the test asserts the query
+        # rather than the database being otherwise empty.
+        await conn.execute(
+            "UPDATE content_items SET captured_at = '2000-01-01T00:00:00Z' WHERE id = $1",
+            item_id,
+        )
         # Full orphan sweep query from scheduler.py — including orphan_enqueued_at
         rows = await conn.fetch(
             """
