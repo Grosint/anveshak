@@ -25,6 +25,7 @@ GPU upgrade: facebook/nllb-200-1.3B or facebook/nllb-200-3.3B — see hardware.m
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import structlog
@@ -130,32 +131,92 @@ _ABBREVIATION_END = re.compile(
 _HAS_WORD = re.compile(r"[^\W_]")
 
 
-def split_sentences(text: str) -> list[list[str]]:
-    """Split text into paragraphs, and each paragraph into sentences.
+def has_words(text: str) -> bool:
+    """True when text holds a letter or a digit, in any script."""
+    return _HAS_WORD.search(text) is not None
+
+
+@dataclass(frozen=True)
+class Sentence:
+    """One sentence and where it sits in the text it was split from.
+
+    text is source[start:end]. Offsets are exact so a caller can resume
+    translation at end without splitting the same text again.
+    """
+
+    text: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    """An English translation and how much of the source it covers.
+
+    consumed_chars is the offset in the source just after the last source
+    char translated: the end of a whole sentence, or of the word-boundary cut
+    of the sentence that overran the budget. Translation of the rest resumes
+    at that offset.
+    """
+
+    text: str
+    consumed_chars: int
+
+
+def _piece_spans(line: str) -> list[tuple[int, int]]:
+    """The pieces of a line between sentence terminators, as (start, end)."""
+    spans: list[tuple[int, int]] = []
+    position = 0
+    for match in _SENTENCE_END.finditer(line):
+        spans.append((position, match.start()))
+        position = match.end()
+    spans.append((position, len(line)))
+    return spans
+
+
+def split_sentence_spans(text: str) -> list[list[Sentence]]:
+    """Split text into paragraphs, and each paragraph into sentences with offsets.
 
     A paragraph is a non-blank line. Blank lines, surrounding whitespace and
     sentences with no letter or digit are dropped. A piece ending in an
-    abbreviation is joined to the next one. A paragraph with no terminator is
-    a single sentence.
+    abbreviation is joined to the next one, keeping the source whitespace
+    between them. A paragraph with no terminator is a single sentence.
     """
-    paragraphs: list[list[str]] = []
-    for line in text.splitlines():
-        sentences: list[str] = []
-        pending = ""
-        for piece in _SENTENCE_END.split(line):
-            piece = piece.strip()
-            if not piece:
+    paragraphs: list[list[Sentence]] = []
+    line_start = 0
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+        sentences: list[Sentence] = []
+        pending: tuple[int, int] | None = None
+        for piece_start, piece_end in _piece_spans(line):
+            piece = line[piece_start:piece_end]
+            stripped = piece.strip()
+            if not stripped:
                 continue
-            pending = f"{pending} {piece}" if pending else piece
-            if not _ABBREVIATION_END.search(pending):
-                sentences.append(pending)
-                pending = ""
+            lead = len(piece) - len(piece.lstrip())
+            begin = piece_start + lead
+            finish = begin + len(stripped)
+            pending = (pending[0], finish) if pending else (begin, finish)
+            if not _ABBREVIATION_END.search(line[pending[0] : pending[1]]):
+                sentences.append(_sentence(text, line_start, pending))
+                pending = None
         if pending:
-            sentences.append(pending)
-        sentences = [s for s in sentences if _HAS_WORD.search(s)]
+            sentences.append(_sentence(text, line_start, pending))
+        sentences = [s for s in sentences if _HAS_WORD.search(s.text)]
         if sentences:
             paragraphs.append(sentences)
+        line_start += len(raw_line)
     return paragraphs
+
+
+def _sentence(text: str, line_start: int, span: tuple[int, int]) -> Sentence:
+    start, end = line_start + span[0], line_start + span[1]
+    return Sentence(text=text[start:end], start=start, end=end)
+
+
+def split_sentences(text: str) -> list[list[str]]:
+    """Split text into paragraphs of sentences. See split_sentence_spans."""
+    return [[s.text for s in sentences] for sentences in split_sentence_spans(text)]
 
 
 def _cut_to(sentence: str, budget: int) -> str:
@@ -171,35 +232,48 @@ def _cut_to(sentence: str, budget: int) -> str:
     return cut if _HAS_WORD.search(cut) else ""
 
 
-def _within_char_budget(paragraphs: list[list[str]], max_chars: int) -> tuple[list[list[str]], int]:
-    """Keep sentences, in order, while their total length fits max_chars.
+def _within_char_budget(
+    paragraphs: list[list[Sentence]], max_chars: int
+) -> tuple[list[list[Sentence]], int, int]:
+    """Keep whole sentences, in order, while their total length fits max_chars.
 
-    The sentence that would overrun the budget is cut to the budget left, at
-    a word boundary, and everything after it is dropped. Cutting rather than
-    dropping the overrunning sentence matters for a social post with a short
-    first line and then one long unpunctuated run: dropping it would leave
-    only the first line.
+    Translation stops at the last whole sentence that fits, and the caller
+    translates the rest as the next chunk from the returned offset, so the
+    sentence that would overrun is translated whole in that chunk rather than
+    cut in two. Only a first sentence longer than the whole budget is cut, at
+    a word boundary, or at the character in a script without spaces.
 
-    Returns the kept paragraphs and the number of source chars dropped.
+    Returns the kept paragraphs, the number of source chars not translated by
+    this call, and the source offset just after the last kept char. A cut that
+    keeps nothing still consumes the chars it skipped, so a caller resuming at
+    the offset always makes progress.
     """
-    kept: list[list[str]] = []
+    kept: list[list[Sentence]] = []
     used = 0
-    total = sum(len(s) for sentences in paragraphs for s in sentences)
+    consumed = 0
+    total = sum(len(s.text) for sentences in paragraphs for s in sentences)
     for sentences in paragraphs:
-        kept_here: list[str] = []
+        kept_here: list[Sentence] = []
         for sentence in sentences:
-            if used + len(sentence) > max_chars:
-                cut = _cut_to(sentence, max_chars - used)
-                if cut:
-                    kept_here.append(cut)
-                    used += len(cut)
+            if used + len(sentence.text) > max_chars:
+                if not kept and not kept_here:
+                    cut = _cut_to(sentence.text, max_chars)
+                    if cut:
+                        kept_here.append(
+                            Sentence(text=cut, start=sentence.start, end=sentence.start + len(cut))
+                        )
+                        used = len(cut)
+                        consumed = sentence.start + len(cut)
+                    else:
+                        consumed = sentence.start + max_chars
                 if kept_here:
                     kept.append(kept_here)
-                return kept, total - used
+                return kept, total - used, consumed
             kept_here.append(sentence)
-            used += len(sentence)
+            used += len(sentence.text)
+            consumed = sentence.end
         kept.append(kept_here)
-    return kept, 0
+    return kept, 0, consumed
 
 
 def _token_windows(sentence: str, tokenizer: Any, max_tokens: int) -> list[str]:
@@ -231,7 +305,9 @@ def _token_windows(sentence: str, tokenizer: Any, max_tokens: int) -> list[str]:
     return windows
 
 
-def translate_to_english(text: str, src_lang: str) -> str | None:
+def translate_to_english(
+    text: str, src_lang: str, *, max_chars: int | None = None
+) -> TranslationResult | None:
     """Translate text from src_lang to English, one sentence at a time.
 
     NLLB-200 is trained on single sentences. Given a multi-sentence passage
@@ -246,15 +322,20 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
     the translations are rejoined paragraph by paragraph. See
     .agents/skills/learned/references/nllb-multi-sentence-passage-hallucinates.md.
 
-    Returns the translated string, or None if translation fails.
+    At most max_chars source chars are translated, translation_max_chars
+    when None. The result says how far into text the translation reached, so
+    a caller can translate the rest a chunk at a time from that offset.
+
+    Returns the translation, or None if translation fails.
     Caller should fall back to clean_text on None.
 
     Args:
-        text:     Source text (any supported language).
-        src_lang: ISO 639-1 code from langdetect (e.g. "zh", "hi").
+        text:      Source text (any supported language).
+        src_lang:  ISO 639-1 code from langdetect (e.g. "zh", "hi").
+        max_chars: Source chars to translate, from the start of text.
 
     Returns:
-        English translation string, or None on failure.
+        TranslationResult, or None on failure.
     """
     nllb_src = _NLLB_SRC_CODES.get(src_lang)
     if nllb_src is None:
@@ -267,21 +348,21 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
 
     # A character budget bounds the CPU cost per item. It does NOT bound the
     # tokens in any one segment; the token windows below do that.
-    paragraphs, dropped_chars = _within_char_budget(
-        split_sentences(text), settings.translation_max_chars
-    )
+    budget = settings.translation_max_chars if max_chars is None else max_chars
+    paragraphs, dropped_chars, consumed = _within_char_budget(split_sentence_spans(text), budget)
     if not paragraphs:
         log.info("translation.empty_text", lang=src_lang)
         return None
     if dropped_chars:
-        # The English text, and every entity NER finds in it, covers only the
-        # start of this item. Say so, or a missing entity has no explanation.
+        # This call covers only the start of text. The caller translates the
+        # rest from consumed_chars, or says why it does not.
         log.info(
             "translation.text_truncated",
             lang=src_lang,
-            kept_chars=sum(len(s) for sentences in paragraphs for s in sentences),
+            kept_chars=sum(len(s.text) for sentences in paragraphs for s in sentences),
             dropped_chars=dropped_chars,
-            max_chars=settings.translation_max_chars,
+            consumed_chars=consumed,
+            max_chars=budget,
         )
 
     try:
@@ -302,14 +383,22 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
             return None
         tokenizer.src_lang = nllb_src
 
-        # Segments in reading order, each tagged with its paragraph index.
-        segments: list[tuple[int, str]] = []
+        # Segments in reading order, each tagged with its paragraph index and
+        # the source offset its sentence ends at. Only a sentence's last
+        # window carries that offset; an earlier window has none, because a
+        # window is decoded tokens and maps to no exact source char.
+        segments: list[tuple[int, str, int | None]] = []
         windowed = 0
         for index, sentences in enumerate(paragraphs):
             for sentence in sentences:
-                windows = _token_windows(sentence, tokenizer, settings.translation_max_input_tokens)
+                windows = _token_windows(
+                    sentence.text, tokenizer, settings.translation_max_input_tokens
+                )
                 windowed += len(windows) > 1
-                segments.extend((index, window) for window in windows)
+                segments.extend(
+                    (index, window, sentence.end if i == len(windows) - 1 else None)
+                    for i, window in enumerate(windows)
+                )
         if windowed:
             # Each window boundary is a cut inside a sentence, which the model
             # translates with less context than a whole sentence.
@@ -330,6 +419,18 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
                 max_segments=settings.translation_max_segments,
             )
             segments = segments[: settings.translation_max_segments]
+            # End on a whole sentence where one fits, so the rest resumes at a
+            # sentence. One sentence with more windows than the cap keeps the
+            # windows that fit, and the rest of that sentence is not translated.
+            last_whole = max(
+                (i for i, segment in enumerate(segments) if segment[2] is not None),
+                default=None,
+            )
+            if last_whole is not None:
+                segments = segments[: last_whole + 1]
+                consumed = segments[-1][2] or consumed
+            else:
+                consumed = paragraphs[0][0].end
             paragraphs = paragraphs[: segments[-1][0] + 1]
 
         # A batch runs until its slowest segment is done, and every shorter
@@ -359,18 +460,19 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
             results[position] = result
 
         translated_paragraphs: list[list[str]] = [[] for _ in paragraphs]
-        for (index, _), result in zip(segments, results, strict=True):
+        for (index, _, _), result in zip(segments, results, strict=True):
             translated_paragraphs[index].append(result["translation_text"].strip())
         translated = "\n".join(" ".join(p) for p in translated_paragraphs)
         log.info(
             "translation.success",
             src_lang=src_lang,
-            src_chars=sum(len(s) for _, s in segments),
+            src_chars=sum(len(s) for _, s, _ in segments),
+            consumed_chars=consumed,
             segments=len(segments),
             tgt_chars=len(translated),
             model=settings.translation_model,
         )
-        return translated
+        return TranslationResult(text=translated, consumed_chars=consumed)
 
     except Exception as exc:
         log.error(

@@ -158,7 +158,7 @@ class TestAnalyseContentUsesDBTemplates:
             ),
             patch(f"{_JOBS}.extract_keywords", return_value=[]),
             patch(f"{_JOBS}.compute_entity_minhash", return_value=None),
-            patch(f"{_JOBS}.extract_identifiers", return_value=[]),
+            patch(f"{_JOBS}.extract_identifiers_from", return_value=[]),
             patch(f"{_JOBS}.match_templates", return_value=None),
             patch(
                 f"{_JOBS}.load_templates_for_topic", new_callable=AsyncMock, return_value=[]

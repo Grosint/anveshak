@@ -152,7 +152,7 @@ def _base_patches(
         patch(f"{_MOD}.analyse_sentiment", return_value=_FakeSentiment(0.5, 0.6, 0.1, 0.3)),
         patch(f"{_MOD}.extract_keywords", return_value=fake_keywords),
         patch(f"{_MOD}.compute_entity_minhash", return_value=[123, 456]),
-        patch(f"{_MOD}.extract_identifiers", return_value=fake_identifiers),
+        patch(f"{_MOD}.extract_identifiers_from", return_value=fake_identifiers),
         patch(f"{_MOD}.match_templates", return_value=fake_template_match),
         patch(f"{_MOD}.analyst_nlp_jobs_total"),
         patch(f"{_MOD}.analyst_nlp_duration_seconds"),
@@ -200,11 +200,11 @@ class TestAnalyseContentCallsExtractIdentifiers:
 
             await analyse_content(ctx, "ci-1")
 
-        # extract_identifiers must be called with work_text and platform
+        # The source text and the translation, which is None for English.
         mock_extract.assert_called_once()
         call_args = mock_extract.call_args
-        assert call_args.args[0] == row["clean_text"], (
-            "extract_identifiers should receive work_text"
+        assert call_args.args[0] == [row["clean_text"], None], (
+            "extract_identifiers_from should receive the source text and the translation"
         )
         assert call_args.args[1] == "telegram", (
             "extract_identifiers should receive platform from source"

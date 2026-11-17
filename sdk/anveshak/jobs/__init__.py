@@ -18,6 +18,7 @@ JOB_POLL_SOCIAL_TOPIC = "poll_social_topic"
 
 # M1/M2 — Analyst
 JOB_ANALYSE_CONTENT = "analyse_content"
+JOB_TRANSLATE_CHUNK = "translate_chunk"
 JOB_GENERATE_CLUSTER_LABEL = "generate_cluster_label"
 
 # M4 — Vision
@@ -67,6 +68,32 @@ async def enqueue_analyse_content(pool: Any, content_item_id: object) -> bool:
         JOB_ANALYSE_CONTENT,
         content_item_id,
         _job_id=analyse_content_job_id(content_item_id),
+        _queue_name=ANALYST_QUEUE,
+    )
+    return job is not None
+
+
+def translate_chunk_job_id(content_item_id: object, offset: int) -> str:
+    """ARQ job id for translating one item from one source offset.
+
+    Deterministic, so the scheduler's sweep re-enqueueing a lost chunk is
+    refused while the chunk is still queued or running.
+    """
+    return f"{JOB_TRANSLATE_CHUNK}:{content_item_id}:{offset}"
+
+
+async def enqueue_translate_chunk(pool: Any, content_item_id: object, offset: int) -> bool:
+    """Enqueue translate_chunk for one item from one offset, at most once.
+
+    Runs on the content-analysis queue, beside analyse_content, so chunks of
+    a long item interleave with new items rather than waiting behind control
+    jobs. Returns True when a job was queued, False when one was pending.
+    """
+    job = await pool.enqueue_job(
+        JOB_TRANSLATE_CHUNK,
+        content_item_id,
+        offset,
+        _job_id=translate_chunk_job_id(content_item_id, offset),
         _queue_name=ANALYST_QUEUE,
     )
     return job is not None

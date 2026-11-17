@@ -20,6 +20,24 @@ class AnalystSettings(BaseSettings):
     # fit, the one that overruns is cut at a word boundary, and the rest is
     # not translated. Bounds the CPU cost per item.
     translation_max_chars: int = Field(default=1500, gt=0)
+    # Source chars translated per item in total, across analyse_content and
+    # the translate_chunk jobs that follow it, one translation_max_chars
+    # chunk per job. Past it the rest of the item is not translated, and
+    # translation.total_cap_reached says so. 20000 is about 14 chunks, and
+    # about 23 minutes of CPU for the largest item seen (17651 chars).
+    translation_max_total_chars: int = Field(default=20000, gt=0)
+    # Timeout for one translate_chunk translation. Must stay inside the
+    # analyst worker's job_timeout, so the job records an abandoned chunk
+    # rather than being cancelled with the item still pending.
+    translation_chunk_timeout_s: int = Field(default=240, gt=0)
+    # An item whose translation has not advanced for this long has its next
+    # chunk re-enqueued by the scheduler's sweep. The job id is the item and
+    # offset, so a chunk still queued or running refuses the copy.
+    translation_pending_resweep_s: int = Field(default=1800, gt=0)
+    # An item whose translation has not advanced for this long is marked
+    # complete with the translation it has, so it is clustered on that rather
+    # than held out forever. translation.pending_given_up says so.
+    translation_pending_give_up_s: int = Field(default=86400, gt=0)
     # Max output tokens per translated segment.
     translation_max_tokens: int = Field(default=512, gt=0)
     # Hard cap on ENCODER INPUT tokens per segment. Text is translated one

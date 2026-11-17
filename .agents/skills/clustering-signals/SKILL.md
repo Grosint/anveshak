@@ -43,6 +43,14 @@ Store MinHash as `BIGINT[]` in PostgreSQL (values overflow int32).
 NULL-safe: only blend where BOTH items have minhash.
 See: `.agents/skills/learned/references/entity-minhash-clustering-boost.md`
 
+## Cluster An Item Only Once Its Translation Is Complete
+
+A long item is translated a chunk per job, and each chunk adds entities.
+`content_items.translation_pending_from` is set while chunks are left, and every clustering, signal and RAG reader applies `anveshak.quality_db.SQL_TRANSLATION_COMPLETE`.
+The entity MinHash is recomputed over all the item's entities on completion.
+An item with no entity has a NULL MinHash, never the signature of the empty set, which would score Jaccard 1.0 against every other entity-less item.
+See: `.agents/skills/learned/references/clustering-before-enrichment-complete.md`
+
 ## ISC Counts Sources, Not Platforms
 
 `independent_source_count` must count distinct `source_id`, not distinct `platform` strings.

@@ -11,6 +11,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from anveshak.analyst.translation import TranslationResult
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -328,7 +329,10 @@ class TestAnalyseContentTranslationSuccess:
         with (
             patch(f"{_MOD}.detect_language", return_value="fr"),
             patch(f"{_MOD}.needs_translation", return_value=True),
-            patch(f"{_MOD}.translate_to_english", return_value=translated),
+            patch(
+                f"{_MOD}.translate_to_english",
+                return_value=TranslationResult(translated, len(original_text)),
+            ),
             patch(f"{_MOD}.settings") as mock_settings,
             patch(f"{_MOD}.is_model_loaded", return_value=True),
             patch(f"{_MOD}.parse_entities", return_value=[]) as mock_ner,

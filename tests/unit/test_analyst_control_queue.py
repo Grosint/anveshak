@@ -59,10 +59,16 @@ def test_queues_are_distinct() -> None:
 
 
 def test_content_worker_runs_only_content_analysis() -> None:
+    """Content analysis and the translation chunks it chains, nothing else.
+
+    translate_chunk shares the queue so a long item's chunks interleave with
+    new items in the worker that already holds NLLB, rather than needing a
+    second resident copy of the model.
+    """
     from anveshak.analyst.jobs import WorkerSettings
 
     assert WorkerSettings.queue_name == ANALYST_QUEUE
-    assert _names(WorkerSettings) == {"analyse_content"}
+    assert _names(WorkerSettings) == {"analyse_content", "translate_chunk"}
     assert getattr(WorkerSettings, "cron_jobs", []) == []
 
 

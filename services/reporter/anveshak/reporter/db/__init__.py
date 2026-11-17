@@ -66,6 +66,7 @@ SQL_FETCH_RAG_CHUNKS = """
     WHERE (topic_id = $1
        OR id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
       AND embedding IS NOT NULL
+      AND translation_pending_from IS NULL
       AND credibility_score_at_capture >= $2
       AND (topic_relevance_score IS NULL OR topic_relevance_score >= $5)
     ORDER BY embedding <-> $3
@@ -83,6 +84,7 @@ SQL_FETCH_TRACKER_RAG_CHUNKS = """
     WHERE tci.tracker_id = $1
       AND tci.status = 'confirmed'
       AND ci.embedding IS NOT NULL
+      AND ci.translation_pending_from IS NULL
       AND ci.credibility_score_at_capture >= $2
     ORDER BY ci.embedding <-> $3
     LIMIT $4

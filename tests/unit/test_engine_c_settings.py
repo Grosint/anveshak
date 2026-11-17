@@ -99,7 +99,7 @@ class TestEngineCSettingsGuardExtraction:
             ),
             patch(f"{_JOBS}.extract_keywords", return_value=[]),
             patch(f"{_JOBS}.compute_entity_minhash", return_value=None),
-            patch(f"{_JOBS}.extract_identifiers") as mock_extract,
+            patch(f"{_JOBS}.extract_identifiers_from") as mock_extract,
             patch(f"{_JOBS}.match_templates") as mock_match,
             patch(f"{_JOBS}.settings") as mock_settings,
             patch(f"{_JOBS}.analyst_nlp_jobs_total"),

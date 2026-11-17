@@ -18,6 +18,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from anveshak.analyst.translation import TranslationResult
 from structlog.testing import capture_logs
 
 # ---------------------------------------------------------------------------
@@ -153,14 +154,14 @@ class _SubwordTokenizer:
         return list(ids)
 
 
-def _segments_in(result: str | None) -> list[str]:
+def _segments_in(result: TranslationResult | None) -> list[str]:
     """The segments an echo pipeline translated, in the order they were rejoined.
 
     The pipeline is called with segments sorted by length, so its input is
     not reading order; the rejoined output is.
     """
     assert result is not None
-    return re.findall(r"EN\((.*?)\)(?=[ \n]|$)", result)
+    return re.findall(r"EN\((.*?)\)(?=[ \n]|$)", result.text)
 
 
 def _mock_translation_settings(mock_settings: MagicMock, **overrides: int) -> None:
@@ -344,9 +345,9 @@ class TestTranslateBySentence:
             "मध्यम लंबाई वाक्य.",
             "एक बहुत लंबा वाक्य जिसमें कई शब्द हैं.",
         ]
-        assert result == (
-            "EN(एक बहुत लंबा वाक्य जिसमें कई शब्द हैं.) EN(छोटा.) EN(मध्यम लंबाई वाक्य.)"
-        )
+        assert result is not None
+        assert result.consumed_chars == len(text)
+        assert result.text == ("EN(एक बहुत लंबा वाक्य जिसमें कई शब्द हैं.) EN(छोटा.) EN(मध्यम लंबाई वाक्य.)")
 
     def test_translations_rejoined_keeping_paragraphs(self):
         pipe = _echo_pipeline()
@@ -355,15 +356,17 @@ class TestTranslateBySentence:
 
             result = translate_to_english(HINDI_ARTICLE, "hi")
 
-        assert result == (
+        assert result is not None
+        assert result.consumed_chars == len(HINDI_ARTICLE)
+        assert result.text == (
             "EN(सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?)\n"
             "EN(दिल्ली में किताब के लॉन्च पर उन्होंने बात की.) "
             "EN(इस कार्यक्रम में कई प्रमुख नेता शामिल हुए।) "
             "EN(सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं.)"
         )
 
-    def test_character_budget_cuts_overrunning_sentence_at_a_word(self):
-        """Whole sentences are kept, the one that overruns is cut at a word."""
+    def test_character_budget_stops_at_the_last_whole_sentence(self):
+        """The sentence that overruns is left whole for the next chunk."""
         text = "पहला वाक्य यहाँ है. दूसरा वाक्य यहाँ है. तीसरा वाक्य यहाँ है."
         pipe = _echo_pipeline()
         with (
@@ -375,10 +378,16 @@ class TestTranslateBySentence:
 
             result = translate_to_english(text, "hi")
 
-        assert _segments_in(result) == ["पहला वाक्य यहाँ है.", "दूसरा वाक्य यहाँ है.", "तीसरा"]
+        assert _segments_in(result) == ["पहला वाक्य यहाँ है.", "दूसरा वाक्य यहाँ है."]
+        assert result is not None
+        assert text[result.consumed_chars :] == " तीसरा वाक्य यहाँ है."
 
-    def test_long_unpunctuated_run_after_short_line_is_cut_not_dropped(self):
-        """A social post: short first line, then one long run with no terminator."""
+    def test_long_unpunctuated_run_after_short_line_is_left_for_the_next_chunk(self):
+        """A social post: short first line, then one long run with no terminator.
+
+        The run is translated as the next chunk, whole up to that chunk's
+        budget, rather than cut after ten words here.
+        """
         text = "ताज़ा खबर.\n" + " ".join(["शब्द"] * 100)
         pipe = _echo_pipeline()
         with (
@@ -390,14 +399,15 @@ class TestTranslateBySentence:
 
             with capture_logs() as logs:
                 result = translate_to_english(text, "hi")
+                rest = translate_to_english(text[result.consumed_chars :], "hi")
 
-        segments = _segments_in(result)
-        assert segments[0] == "ताज़ा खबर."
-        assert segments[1] == " ".join(["शब्द"] * 10)
+        assert _segments_in(result) == ["ताज़ा खबर."]
+        # The next chunk starts with the run, and cuts it at a word.
+        assert _segments_in(rest) == [" ".join(["शब्द"] * 12)]
         truncated = [e for e in logs if e["event"] == "translation.text_truncated"]
-        assert len(truncated) == 1
-        assert truncated[0]["kept_chars"] == len(segments[0]) + len(segments[1])
+        assert truncated[0]["kept_chars"] == len("ताज़ा खबर.")
         assert truncated[0]["dropped_chars"] > 0
+        assert truncated[0]["consumed_chars"] == len("ताज़ा खबर.")
         assert truncated[0]["max_chars"] == 60
 
     def test_text_within_budget_logs_no_truncation(self):
@@ -443,7 +453,9 @@ class TestTranslateBySentence:
             "शब्द4 शब्द5 शब्द6 शब्द7",
             "शब्द8 शब्द9",
         ]
-        assert result == " ".join(f"EN({s})" for s in segments)
+        assert result is not None
+        assert result.text == " ".join(f"EN({s})" for s in segments)
+        assert result.consumed_chars == len(text)
 
     def test_window_ends_at_a_word_start_not_inside_a_word(self):
         text = "abcd efgh ijkl"
@@ -480,7 +492,10 @@ class TestTranslateBySentence:
             "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?",
             "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
         ]
-        assert result == (
+        assert result is not None
+        # Resumes at the sentence after the last one translated.
+        assert result.consumed_chars == HINDI_ARTICLE.index(".") + 1
+        assert result.text == (
             "EN(सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?)\n"
             "EN(दिल्ली में किताब के लॉन्च पर उन्होंने बात की.)"
         )
@@ -517,7 +532,7 @@ class TestTranslateToEnglish:
             result = translate_to_english(CHINESE_TEXT, "zh")
 
         assert result is not None
-        assert result.startswith("EN(中国人民解放军在南海举行大规模军事演习")
+        assert result.text.startswith("EN(中国人民解放军在南海举行大规模军事演习")
         pipe.assert_called_once()
         assert pipe.call_args.kwargs.get("src_lang") == "zho_Hans"
         assert pipe.call_args.kwargs.get("tgt_lang") == "eng_Latn"
@@ -696,7 +711,10 @@ class TestAnalyseContentWithTranslation:
         with (
             patch("anveshak.analyst.jobs.detect_language", return_value="zh"),
             patch("anveshak.analyst.jobs.needs_translation", return_value=True),
-            patch("anveshak.analyst.jobs.translate_to_english", return_value=EXPECTED_TRANSLATION),
+            patch(
+                "anveshak.analyst.jobs.translate_to_english",
+                return_value=TranslationResult(EXPECTED_TRANSLATION, len(fake_row["clean_text"])),
+            ),
             patch("anveshak.analyst.jobs.is_model_loaded", return_value=True),
             patch("anveshak.analyst.jobs.parse_entities", return_value=[fake_entity]) as mock_ner,
             patch("anveshak.analyst.jobs.encode_text", return_value=[0.1] * 384),

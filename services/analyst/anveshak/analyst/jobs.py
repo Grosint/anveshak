@@ -18,7 +18,7 @@ from anveshak.clock import (
     log_clock_startup,
     parse_reference_time,
 )
-from anveshak.jobs import ANALYST_CONTROL_QUEUE, ANALYST_QUEUE
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, ANALYST_QUEUE, enqueue_translate_chunk
 from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.llm import LLMProviderSettings, log_provider_startup, resolve_provider
 from anveshak.logging import configure_logging
@@ -42,7 +42,7 @@ from .embeddings import encode_text, load_encoder
 from .entity_minhash import compute_entity_minhash
 from .geocoding import geocode_and_store
 from .geocoding_backfill import backfill_geocoding
-from .identifiers import extract_identifiers
+from .identifiers import IDENTIFIER_TYPES, extract_identifiers_from
 from .keyword_alerts import check_keyword_alerts
 from .keywords import extract_keywords
 from .labeller import generate_label_for_cluster
@@ -70,6 +70,12 @@ from .situations import bind_situations
 from .stance import score_cluster
 from .templates import BUILTIN_TEMPLATES, ScamTemplate, match_templates
 from .translation import needs_translation, translate_to_english
+from .translation_progress import (
+    SQL_NER_ENTITY_TEXTS,
+    chunk_budget,
+    finish_translation,
+    next_offset,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -119,7 +125,11 @@ SQL_UPDATE_CONTENT_NLP = f"""
         labels                 = (labels - {_ANALYST_LABEL_KEYS_SQL}::text[]) || $5::jsonb,
         updated_at             = $6,
         topic_relevance_score  = $7,
-        entity_minhash         = $9
+        entity_minhash         = $9,
+        -- Set when text is left to translate. The item is held out of
+        -- clustering, signals and RAG until translate_chunk clears it.
+        translation_pending_from  = $10::integer,
+        translation_pending_since = CASE WHEN $10::integer IS NULL THEN NULL ELSE $6::timestamptz END
     WHERE id = $8
       AND embedding IS NULL
       -- A verdict downgraded by apply_verdict while this job ran wins: the
@@ -147,6 +157,32 @@ SQL_GET_TEMPLATES_FOR_TOPIC = """
     WHERE st.org_id IS NULL
        OR st.org_id = (SELECT org_id FROM topics WHERE id = $1)
     ORDER BY st.severity DESC, st.name ASC
+"""
+
+SQL_GET_CHUNK_STATE = """
+    SELECT clean_text, language, content_quality, translation_pending_from,
+           labels AS item_labels
+    FROM content_items
+    WHERE id = $1
+"""
+
+# Compare-and-set on the offset this chunk was enqueued for. A duplicate run
+# of the same chunk, or one queued before a verdict downgrade cleared the
+# pending offset, updates nothing and inserts no entity: the same role
+# embedding IS NULL plays for analyse_content.
+SQL_APPEND_CHUNK = """
+    UPDATE content_items
+    SET translated_text = CASE
+            WHEN translated_text IS NULL OR translated_text = '' THEN $2
+            ELSE translated_text || chr(10) || $2
+        END,
+        translation_pending_from  = $3::integer,
+        translation_pending_since = CASE WHEN $3::integer IS NULL THEN NULL ELSE $5::timestamptz END,
+        entity_minhash = CASE WHEN $3::integer IS NULL THEN $6::bigint[] ELSE entity_minhash END,
+        updated_at = $5::timestamptz
+    WHERE id = $1
+      AND translation_pending_from = $4
+      AND content_quality = 'good'
 """
 
 # A jsonb parameter is the object, never JSON text (ADR 0012).
@@ -273,12 +309,24 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         translated_text: str | None = None
         translation_model_used: str | None = None
 
+        # Offset in clean_text the next chunk starts at, when one is left.
+        pending_from: int | None = None
+
         if settings.translation_enabled and needs_translation(lang):
             # translate_to_english is blocking torch inference. Calling it
             # directly freezes the worker's event loop, which also disables
             # ARQ's job_timeout (asyncio.wait_for needs the loop to tick), so
             # a slow translation hangs the whole worker instead of timing out.
-            translated_text = await asyncio.to_thread(translate_to_english, clean_text, lang)
+            # Only the first chunk is translated here, so this job stays well
+            # inside job_timeout; translate_chunk translates the rest.
+            translation = await asyncio.to_thread(
+                translate_to_english, clean_text, lang, max_chars=chunk_budget(0)
+            )
+            translated_text = translation.text if translation else None
+            if translation is not None:
+                pending_from = next_offset(
+                    clean_text, translation.consumed_chars, content_item_id=content_item_id
+                )
             if translated_text:
                 translation_model_used = settings.translation_model
                 log.info(
@@ -369,7 +417,10 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         identifier_matches: list = []
         if settings.identifier_extraction_enabled:
             platform = row["platform"] or ""
-            identifier_matches = extract_identifiers(work_text, platform)
+            # The whole source text, not only the translated first chunk, and
+            # the translation for what only it exposes. Translation can mangle
+            # a UPI ID or a phone number, so the source is the reliable copy.
+            identifier_matches = extract_identifiers_from([clean_text, translated_text], platform)
             if identifier_matches:
                 analyst_identifiers_extracted_total.inc(len(identifier_matches))
 
@@ -423,6 +474,7 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
                     relevance_score,
                     content_item_id,
                     minhash,
+                    pending_from,
                 )
                 # Another job wrote this item between the read and here, so
                 # its entities are already in and these would duplicate them;
@@ -480,6 +532,9 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         # Check keyword alert rules (non-critical, fail-open)
         await check_keyword_alerts(db_pool, content_item_id, row["topic_id"], clean_text)
 
+        if pending_from is not None:
+            await _enqueue_next_chunk(ctx, content_item_id, pending_from)
+
         analyst_nlp_jobs_total.labels(status="success").inc()
         analyst_embedding_completed_total.inc()
         analyst_nlp_duration_seconds.observe(_time.monotonic() - _t0)
@@ -488,12 +543,189 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
             content_item_id=content_item_id,
             language=lang,
             translated=translated_text is not None,
+            translation_pending_from=pending_from,
             entities=len(entities),
             topic_relevance_score=round(relevance_score, 4),
         )
     except Exception:
         analyst_nlp_jobs_total.labels(status="failed").inc()
         raise
+
+
+async def _enqueue_next_chunk(ctx: dict, content_item_id: str, offset: int) -> None:
+    """Enqueue translate_chunk for the item from offset, fail-open.
+
+    A lost enqueue leaves the item pending, and the scheduler's sweep
+    re-enqueues it once translation_pending_resweep_s has passed.
+    """
+    try:
+        await enqueue_translate_chunk(ctx["redis"], content_item_id, offset)
+    except Exception as exc:
+        log.warning(
+            "translation.chunk_enqueue_failed",
+            content_item_id=content_item_id,
+            offset=offset,
+            error=str(exc),
+        )
+
+
+async def _abandon_chunk(
+    db_pool: asyncpg.Pool, content_item_id: str, offset: int, reason: str
+) -> None:
+    """Complete the item with the translation it has (fail-open).
+
+    The item is clustered on a shorter translation rather than held out.
+    """
+    async with db_pool.acquire() as conn:
+        finished = await finish_translation(conn, content_item_id, offset, datetime.now(UTC))
+    log.warning(
+        "translation.chunk_abandoned",
+        content_item_id=content_item_id,
+        offset=offset,
+        reason=reason,
+        completed=finished,
+    )
+
+
+async def translate_chunk(ctx: dict, content_item_id: str, offset: int) -> None:
+    """Translate the next chunk of a long item and add what it names.
+
+    analyse_content translates the first translation_max_chars of an item and,
+    when text is left, enqueues this job from the offset it stopped at. Each
+    run translates one chunk, appends it to translated_text, stores the
+    entities NER finds in it and geocodes their locations, then enqueues the
+    next chunk or marks the item complete. On completion the entity MinHash is
+    recomputed over every entity of the item, and the item becomes visible to
+    clustering, signals and RAG, so it is clustered once, on its whole text.
+
+    Head-only by design: the embedding (MiniLM reads 256 word pieces, which
+    the first chunk already fills), topic relevance, VADER sentiment, YAKE
+    keywords, the concern score and template matching all come from the first
+    chunk. Identifiers come from the whole source text in analyse_content.
+
+    A chunk that fails or runs past translation_chunk_timeout_s is not
+    retried: on CPU the timeout would repeat. The item is completed with the
+    translation it has, and translation.chunk_abandoned says so. A timed-out
+    translation keeps running in its thread until torch returns; the timeout
+    bounds the job, not the thread (ADR 0007 decision 7).
+    """
+    db_pool: asyncpg.Pool = ctx["db_pool"]
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(SQL_GET_CHUNK_STATE, content_item_id)
+
+    if row is None or row["content_quality"] != "good" or row["translation_pending_from"] != offset:
+        log.info(
+            "translation.chunk_stale",
+            content_item_id=content_item_id,
+            offset=offset,
+            pending_from=row["translation_pending_from"] if row else None,
+            content_quality=row["content_quality"] if row else None,
+            reason="item missing, not good, or no longer pending at this offset",
+        )
+        return
+
+    clean_text: str = row["clean_text"]
+    lang: str = row["language"]
+    try:
+        translation = await asyncio.wait_for(
+            asyncio.to_thread(
+                translate_to_english,
+                clean_text[offset:],
+                lang,
+                max_chars=chunk_budget(offset),
+            ),
+            timeout=settings.translation_chunk_timeout_s,
+        )
+    except TimeoutError:
+        await _abandon_chunk(
+            db_pool,
+            content_item_id,
+            offset,
+            reason=f"translation ran past {settings.translation_chunk_timeout_s}s",
+        )
+        return
+    if translation is None or translation.consumed_chars <= 0:
+        await _abandon_chunk(db_pool, content_item_id, offset, reason="translation failed")
+        return
+
+    if is_model_loaded("en"):
+        entities = parse_entities(translation.text, "en")
+    else:
+        log.error(
+            "analyst.ner_unavailable",
+            lang="en",
+            content_item_id=content_item_id,
+            hint="spaCy model for 'en' not loaded, NER skipped for this chunk",
+        )
+        entities = []
+
+    following = next_offset(
+        clean_text, offset + translation.consumed_chars, content_item_id=content_item_id
+    )
+    now = datetime.now(UTC)
+    derived_labels = entity_labels(row.get("item_labels"))
+    async with db_pool.acquire() as conn:
+        async with conn.transaction():
+            minhash = None
+            if following is None:
+                # The fingerprint of the whole item: every NER entity already
+                # stored plus this chunk's, written in the same UPDATE that
+                # makes the item visible to clustering.
+                stored = await conn.fetch(
+                    SQL_NER_ENTITY_TEXTS, content_item_id, sorted(IDENTIFIER_TYPES)
+                )
+                minhash = compute_entity_minhash(
+                    [r["entity_text"] for r in stored] + [e.entity_text for e in entities],
+                    settings.minhash_num_perm,
+                )
+            status = await conn.execute(
+                SQL_APPEND_CHUNK,
+                content_item_id,
+                translation.text,
+                following,
+                offset,
+                now,
+                minhash,
+            )
+            appended = status == "UPDATE 1"
+            for ent in entities if appended else []:
+                await conn.execute(
+                    SQL_INSERT_ENTITY,
+                    str(uuid.uuid4()),
+                    content_item_id,
+                    ent.entity_type,
+                    ent.entity_text,
+                    ent.confidence,
+                    ent.language,
+                    now,
+                    derived_labels,
+                )
+
+    if not appended:
+        log.info(
+            "translation.chunk_stale",
+            content_item_id=content_item_id,
+            offset=offset,
+            reason="item changed while the chunk was translated",
+        )
+        return
+
+    try:
+        await geocode_and_store(entities, db_pool, ctx.get("redis"))
+    except Exception:
+        log.warning("analyst.geocoding_failed", content_item_id=content_item_id, exc_info=True)
+
+    log.info(
+        "translation.chunk_done",
+        content_item_id=content_item_id,
+        offset=offset,
+        consumed_chars=translation.consumed_chars,
+        next_offset=following,
+        entities=len(entities),
+        total_chars=len(clean_text),
+    )
+    if following is not None:
+        await _enqueue_next_chunk(ctx, content_item_id, following)
 
 
 # ---------------------------------------------------------------------------
@@ -895,6 +1127,11 @@ class WorkerSettings:
         # An expired job's result is kept by the worker-level keep_result, so
         # the orphan sweep can re-queue that item only after an hour.
         arq.func(analyse_content, max_tries=3, keep_result=0),
+        # One chunk of a long item's translation. Not retried: a timeout on
+        # CPU would repeat, and a failure completes the item with what it has
+        # (ADR 0007 decision 7). The sweep re-enqueues a lost one. No result
+        # is kept, so the per-item, per-offset job id frees once it finishes.
+        arq.func(translate_chunk, max_tries=1, keep_result=0),
     ]
     cron_jobs: list = []
     on_startup = on_startup

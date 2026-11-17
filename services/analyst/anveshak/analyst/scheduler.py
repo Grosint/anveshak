@@ -1,6 +1,7 @@
 """Anveshak Analyst Scheduler — lightweight loops + internal embedding API.
 
-Runs cluster_loop, signal_check_loop, convergence_loop, and orphan_sweep
+Runs cluster_loop, signal_check_loop, convergence_loop, orphan_sweep and
+translation_sweep
 as background tasks inside a FastAPI app. Also serves:
   - /internal/embed   — embedding endpoint for API/reporter (avoids PyTorch in those images)
   - /metrics          — Prometheus metrics
@@ -21,13 +22,18 @@ import os
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import asyncpg
 import structlog
 import uvicorn
 from anveshak.clock import live_detection_suspended
-from anveshak.jobs import ANALYST_CONTROL_QUEUE, enqueue_analyse_content
+from anveshak.jobs import (
+    ANALYST_CONTROL_QUEUE,
+    enqueue_analyse_content,
+    enqueue_translate_chunk,
+)
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
 from arq import ArqRedis
@@ -54,6 +60,7 @@ from .metrics import REGISTRY as ANALYST_REGISTRY
 from .metrics import analyst_identifier_clusters_total, analyst_orphan_sweep_total
 from .settings import settings
 from .signal_engine import signal_engine_loop
+from .translation_progress import finish_translation
 
 log = structlog.get_logger(__name__)
 
@@ -83,6 +90,18 @@ SQL_ORPHANED_CONTENT = """
            OR orphan_enqueued_at < NOW() - INTERVAL '10 minutes')
     ORDER BY captured_at ASC
     LIMIT 100
+"""
+
+# Items whose translation has not advanced for resweep_s ($1). give_up marks
+# the ones past give_up_s ($2), which are completed rather than re-enqueued.
+SQL_STALLED_TRANSLATIONS = """
+    SELECT id, translation_pending_from,
+           translation_pending_since < NOW() - MAKE_INTERVAL(secs => $2) AS give_up
+    FROM content_items
+    WHERE translation_pending_from IS NOT NULL
+      AND translation_pending_since < NOW() - MAKE_INTERVAL(secs => $1)
+    ORDER BY translation_pending_since ASC
+    LIMIT 200
 """
 
 SQL_EXPIRED_CONTENT_ITEMS = """
@@ -121,16 +140,21 @@ SQL_UPSERT_CONTENT_ARCHIVE = """
                   file_size = EXCLUDED.file_size
 """
 
+# An item still being translated is not clusterable yet, so it does not make
+# its topic pending: counted, it would select the topic every cycle for a
+# clustering pass that reads nothing new.
 SQL_ACTIVE_TOPICS_PRIORITIZED = """
     SELECT t.id,
            COUNT(ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL
-                                  AND ci.embedding IS NOT NULL) AS pending
+                                  AND ci.embedding IS NOT NULL
+                                  AND ci.translation_pending_from IS NULL) AS pending
     FROM topics t
     LEFT JOIN content_items ci ON ci.topic_id = t.id
     WHERE t.status = 'active'
     GROUP BY t.id
     HAVING COUNT(ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL
-                                  AND ci.embedding IS NOT NULL) > 0
+                                  AND ci.embedding IS NOT NULL
+                                  AND ci.translation_pending_from IS NULL) > 0
     ORDER BY pending DESC
 """
 
@@ -501,6 +525,77 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
             log.error("scheduler.orphan_sweep.error", error=str(exc))
 
 
+_TRANSLATION_SWEEP_INTERVAL_S = 300
+
+
+async def sweep_stalled_translations(pool: asyncpg.Pool, redis: ArqRedis) -> tuple[int, int]:
+    """One pass over items whose chunked translation has stalled.
+
+    An item that has not advanced for translation_pending_resweep_s has its
+    next chunk re-enqueued under the same per-item, per-offset job id, so a
+    chunk still queued or running refuses the copy. One that has not advanced
+    for translation_pending_give_up_s is completed with the translation it
+    has, and its entity MinHash taken over the entities it has, so it is
+    clustered rather than held out forever.
+
+    Returns (re-enqueued, given up).
+    """
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            SQL_STALLED_TRANSLATIONS,
+            float(settings.translation_pending_resweep_s),
+            float(settings.translation_pending_give_up_s),
+        )
+    enqueued = given_up = 0
+    for row in rows:
+        item_id, offset = row["id"], row["translation_pending_from"]
+        try:
+            if row["give_up"]:
+                async with pool.acquire() as conn:
+                    finished = await finish_translation(conn, item_id, offset, datetime.now(UTC))
+                if finished:
+                    given_up += 1
+                    log.warning(
+                        "translation.pending_given_up",
+                        content_item_id=item_id,
+                        offset=offset,
+                        give_up_s=settings.translation_pending_give_up_s,
+                    )
+            elif await enqueue_translate_chunk(redis, item_id, offset):
+                enqueued += 1
+        except Exception as exc:
+            log.warning(
+                "scheduler.translation_sweep.item_failed",
+                content_item_id=item_id,
+                offset=offset,
+                error=str(exc),
+            )
+    if rows:
+        log.info(
+            "scheduler.translation_sweep.found",
+            stalled=len(rows),
+            enqueued=enqueued,
+            given_up=given_up,
+        )
+    return enqueued, given_up
+
+
+async def translation_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
+    """Safety net for translate_chunk: a lost enqueue or a crashed worker."""
+    log.info(
+        "scheduler.translation_sweep.started",
+        interval_s=_TRANSLATION_SWEEP_INTERVAL_S,
+        resweep_s=settings.translation_pending_resweep_s,
+        give_up_s=settings.translation_pending_give_up_s,
+    )
+    while True:
+        await asyncio.sleep(_TRANSLATION_SWEEP_INTERVAL_S)
+        try:
+            await sweep_stalled_translations(pool, redis)
+        except Exception as exc:
+            log.error("scheduler.translation_sweep.error", error=str(exc))
+
+
 # ---------------------------------------------------------------------------
 # Relevance threshold auto-calibration
 # ---------------------------------------------------------------------------
@@ -777,6 +872,7 @@ SQL_TRACKER_CANDIDATES = """
     WHERE (ci.topic_id = $2
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $2))
       AND ci.embedding IS NOT NULL
+      AND ci.translation_pending_from IS NULL
       AND ci.captured_at >= NOW() - INTERVAL '24 hours'
       AND ci.id NOT IN (SELECT content_item_id FROM tracker_content_items WHERE tracker_id = $3)
       AND ci.id NOT IN (SELECT content_item_id FROM tracker_content_exclusions WHERE tracker_id = $3)
@@ -924,6 +1020,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(signal_check_loop(pool)),
         asyncio.create_task(convergence_loop(pool)),
         asyncio.create_task(orphan_sweep(pool, redis)),
+        asyncio.create_task(translation_sweep(pool, redis)),
         asyncio.create_task(content_retention_loop(pool)),
         asyncio.create_task(relevance_calibration_loop(pool)),
         asyncio.create_task(discovery_loop(pool, redis)),

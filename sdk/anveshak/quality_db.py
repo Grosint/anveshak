@@ -5,8 +5,8 @@ code that updates content_quality on an existing row, so what a change of
 verdict implies happens on every path that changes one:
 
 - A low_quality verdict clears everything derived from the text: embedding,
-  translation, relevance, entity MinHash, stance, hostility, the cluster
-  link, extracted entities and near-duplicate pairs. The cluster it leaves is
+  translation and its pending chunks, relevance, entity MinHash, stance,
+  hostility, the cluster link, extracted entities and near-duplicate pairs. The cluster it leaves is
   recounted at once, so the hidden item stops counting toward the signal
   threshold before the next clustering pass. Readers of those are then clean
   by construction. It clears on every low_quality verdict, not
@@ -50,11 +50,23 @@ SQL_SET_VERDICT = """
     WHERE id = $1
 """
 
+# The predicate every reader of clustering, signal and RAG input applies, so an
+# item whose translation is still being completed a chunk at a time is not
+# clustered on half its text. Readers spell it out in their SQL literals,
+# qualified by their own alias, and
+# tests/contracts/test_translation_complete_gate.py holds every reader to it.
+SQL_TRANSLATION_COMPLETE = "translation_pending_from IS NULL"
+
+# Clearing translation_pending_from also stops a chunk chain: a queued
+# translate_chunk compares the offset it carries against this column, and
+# finds NULL.
 SQL_CLEAR_DERIVED = """
     UPDATE content_items
     SET embedding = NULL,
         translated_text = NULL,
         translation_model = NULL,
+        translation_pending_from = NULL,
+        translation_pending_since = NULL,
         topic_relevance_score = NULL,
         entity_minhash = NULL,
         stance = NULL,
@@ -107,6 +119,21 @@ SQL_RECOUNT_CLUSTER = """
 """
 
 
+async def reset_derived(conn: DBConnection, item_id: str, cluster_id: str | None) -> None:
+    """Clear everything derived from an item's text, leaving its verdict.
+
+    Deletes its entities and near-duplicate pairs, clears the derived columns
+    and recounts the cluster it leaves. The text and the verdict are kept, so
+    analyse_content can derive it all again. Call inside a transaction that
+    holds the row, as apply_verdict does.
+    """
+    await conn.execute(SQL_DELETE_ENTITIES, item_id)
+    await conn.execute(SQL_DELETE_NEAR_DUPLICATES, item_id)
+    await conn.execute(SQL_CLEAR_DERIVED, item_id)
+    if cluster_id is not None:
+        await conn.execute(SQL_RECOUNT_CLUSTER, cluster_id)
+
+
 class VerdictChange(StrEnum):
     """What applying a verdict did to the stored quality."""
 
@@ -155,11 +182,7 @@ async def apply_verdict(
         previous = row["content_quality"]
         await conn.execute(SQL_SET_VERDICT, item_id, verdict.quality, verdict.gate, verdict.ruleset)
         if verdict.quality == "low_quality":
-            await conn.execute(SQL_DELETE_ENTITIES, item_id)
-            await conn.execute(SQL_DELETE_NEAR_DUPLICATES, item_id)
-            await conn.execute(SQL_CLEAR_DERIVED, item_id)
-            if row["narrative_cluster_id"] is not None:
-                await conn.execute(SQL_RECOUNT_CLUSTER, row["narrative_cluster_id"])
+            await reset_derived(conn, item_id, row["narrative_cluster_id"])
         # A low_quality verdict has just cleared the embedding.
         still_analysed = bool(row["analysed"]) and verdict.quality == "good"
 
