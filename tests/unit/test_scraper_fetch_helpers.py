@@ -83,6 +83,31 @@ class TestValidateOnionUrl:
 
 class TestExtractArticleLinks:
     @patch("anveshak.scraper.fetch.settings")
+    def test_a_parser_failure_keeps_the_links_found_and_says_so(self, mock_settings) -> None:
+        """The page is adversarial input. A parser that gives up part way
+        returns what it found, and a shortened link list is not silent."""
+        from html.parser import HTMLParser
+
+        from anveshak.scraper import fetch as fetch_module
+
+        mock_settings.scraper_follow_same_domain = True
+        mock_settings.scraper_max_links_per_page = 20
+        real_goahead = HTMLParser.goahead
+
+        def _fail_after_first_tag(parser: HTMLParser, end: bool) -> None:
+            parser.rawdata = parser.rawdata[: parser.rawdata.index("</a>") + 4]
+            real_goahead(parser, end)
+            raise AssertionError("parser gave up")
+
+        html = '<a href="http://example.com/one">1</a><a href="http://example.com/two">2</a>'
+        with patch.object(HTMLParser, "goahead", _fail_after_first_tag):
+            with patch.object(fetch_module.log, "info") as logged:
+                links = fetch_module.extract_article_links(html, "http://example.com")
+
+        assert links == ["http://example.com/one"]
+        assert [call.args[0] for call in logged.call_args_list] == ["scraper.link_extract_failed"]
+
+    @patch("anveshak.scraper.fetch.settings")
     def test_same_domain_only(self, mock_settings):
         """Cross-domain links are excluded when scraper_follow_same_domain is True."""
         from anveshak.scraper.fetch import extract_article_links

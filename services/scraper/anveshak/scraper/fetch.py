@@ -771,8 +771,11 @@ def extract_article_links(html: str, base_url: str) -> list[str]:
 
     try:
         _LinkExtractor().feed(html)
-    except Exception:
-        pass
+    except Exception as exc:
+        # The page is adversarial input. Links found before the parser gave up
+        # are still returned, and a shortened list says so rather than going
+        # quiet. The error is the parser's, not the page's text.
+        log.info("scraper.link_extract_failed", url=base_url, error=type(exc).__name__)
 
     return links[: settings.scraper_max_links_per_page]
 
