@@ -88,7 +88,7 @@ async def check_rss_health(url: str) -> HealthResult:
 
         import feedparser  # lazy — only imported in scraper worker
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         feed = await loop.run_in_executor(None, feedparser.parse, result.body)
     except Exception as exc:
         return HealthResult("degraded", str(exc)[:200])
