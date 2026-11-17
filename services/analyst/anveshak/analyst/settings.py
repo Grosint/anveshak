@@ -16,13 +16,26 @@ class AnalystSettings(BaseSettings):
     # Upgrade: facebook/nllb-200-1.3B or facebook/nllb-200-3.3B on GPU.
     translation_enabled: bool = True
     translation_model: str = "facebook/nllb-200-distilled-600M"
-    translation_max_chars: int = 1500  # truncate before translation (Chinese chars ≈ 1 token each)
-    translation_max_tokens: int = 512  # max output tokens per translation call
-    # Hard cap on ENCODER INPUT tokens. translation_max_chars is a character
-    # budget and cannot bound tokens: 1500 Devanagari chars tokenise to ~514,
-    # which overruns the model's 512 position limit and sends generation into a
-    # degenerate regime that never terminates. Must stay below the model limit.
-    translation_max_input_tokens: int = 480
+    # Source chars translated per item. Whole sentences are kept while they
+    # fit, the one that overruns is cut at a word boundary, and the rest is
+    # not translated. Bounds the CPU cost per item.
+    translation_max_chars: int = Field(default=1500, gt=0)
+    # Max output tokens per translated segment.
+    translation_max_tokens: int = Field(default=512, gt=0)
+    # Hard cap on ENCODER INPUT tokens per segment. Text is translated one
+    # sentence per segment (see translation.py), and a sentence longer than
+    # this is split into windows of this many tokens rather than cut. Must
+    # stay well below the model's 512 position limit: past it generation
+    # enters a degenerate regime that never terminates, and long before it
+    # NLLB, a sentence-level model, starts dropping and inventing content.
+    translation_max_input_tokens: int = Field(default=160, gt=0, lt=512)
+    # Segments per forward pass. Hardware-controlled, see hardware.md: each
+    # extra segment in a batch adds its activations to the job's peak memory.
+    translation_batch_size: int = Field(default=8, ge=1)
+    # Segments translated per item. Each one is a generate call, so text cut
+    # into hundreds of tiny sentences would run past the job timeout. Segments
+    # past the cap are not translated, and translation.segments_capped says so.
+    translation_max_segments: int = Field(default=64, ge=1)
     # Device the NLLB pipeline is built on. Rule 6: never a literal in
     # service code. Accepts the transformers device strings, so "cuda:1"
     # names a card on a multi-GPU host.

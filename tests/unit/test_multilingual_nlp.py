@@ -17,6 +17,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from structlog.testing import capture_logs
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -116,24 +117,367 @@ class TestNeedsTranslation:
 # ---------------------------------------------------------------------------
 
 
+class _FakeTokenizer:
+    """One token per whitespace-separated word, so token budgets are countable."""
+
+    src_lang: str | None = None
+
+    def __call__(self, text: str, add_special_tokens: bool = True) -> dict[str, list[str]]:
+        return {"input_ids": text.split()}
+
+    def decode(self, ids: list[str], skip_special_tokens: bool = True) -> str:
+        return " ".join(ids)
+
+    def convert_ids_to_tokens(self, ids: list[str]) -> list[str]:
+        return ["\u2581" + i for i in ids]
+
+
+class _SubwordTokenizer:
+    """Splits each word into a word-start piece and a continuation, like NLLB."""
+
+    src_lang: str | None = None
+
+    def __call__(self, text: str, add_special_tokens: bool = True) -> dict[str, list[str]]:
+        pieces: list[str] = []
+        for word in text.split():
+            pieces.append("\u2581" + word[:2])
+            if word[2:]:
+                pieces.append(word[2:])
+        return {"input_ids": pieces}
+
+    def decode(self, ids: list[str], skip_special_tokens: bool = True) -> str:
+        return "".join(ids).replace("\u2581", " ").strip()
+
+    def convert_ids_to_tokens(self, ids: list[str]) -> list[str]:
+        return list(ids)
+
+
+def _mock_translation_settings(mock_settings: MagicMock, **overrides: int) -> None:
+    """Give a patched settings object every value translate_to_english reads."""
+    values = {
+        "translation_max_chars": 1500,
+        "translation_max_input_tokens": 160,
+        "translation_max_tokens": 512,
+        "translation_batch_size": 8,
+        "translation_max_segments": 64,
+    }
+    values.update(overrides)
+    for name, value in values.items():
+        setattr(mock_settings, name, value)
+
+
+def _echo_pipeline() -> MagicMock:
+    """A pipeline that translates each segment it is given to EN(<segment>)."""
+
+    def translate(segments: list[str], **_: object) -> list[dict[str, str]]:
+        return [{"translation_text": f"EN({s})"} for s in segments]
+
+    pipe = MagicMock(side_effect=translate)
+    pipe.tokenizer = _FakeTokenizer()
+    return pipe
+
+
+# A BBC Hindi article as the scraper stores it: a headline line, then a
+# paragraph of several sentences ended by a full stop or a danda. Sent to NLLB
+# whole, this exact shape dropped the headline, invented two politicians'
+# names and looped on one clause (2026-11-16, content item 564f2156).
+HINDI_ARTICLE = (
+    "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?\n"
+    "दिल्ली में किताब के लॉन्च पर उन्होंने बात की. "
+    "इस कार्यक्रम में कई प्रमुख नेता शामिल हुए। "
+    "सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं."
+)
+
+
+class TestSplitSentences:
+    def test_splits_on_full_stop_danda_and_question_mark(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences(HINDI_ARTICLE) == [
+            ["सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?"],
+            [
+                "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
+                "इस कार्यक्रम में कई प्रमुख नेता शामिल हुए।",
+                "सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं.",
+            ],
+        ]
+
+    def test_splits_cjk_terminators_without_following_space(self):
+        from anveshak.analyst.translation import split_sentences
+
+        paragraphs = split_sentences(CHINESE_TEXT)
+        assert len(paragraphs) == 1
+        assert (
+            paragraphs[0][0]
+            == "中国人民解放军在南海举行大规模军事演习，习近平主席视察了参演部队并发表重要讲话。"
+        )
+        assert len(paragraphs[0]) == 4
+
+    def test_splits_arabic_question_mark(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("ما هذا؟ هذا كتاب.") == [["ما هذا؟", "هذا كتاب."]]
+
+    def test_blank_lines_and_whitespace_dropped(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("\n\n  एक.  \n\n दो। \n") == [["एक."], ["दो।"]]
+
+    def test_text_without_terminator_is_one_sentence(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("बिना विराम का पाठ") == [["बिना विराम का पाठ"]]
+
+    def test_splits_urdu_full_stop(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("یہ کتاب ہے۔ وہ قلم ہے۔") == [["یہ کتاب ہے۔", "وہ قلم ہے۔"]]
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("এটা বই। ওটা কলম।", ["এটা বই।", "ওটা কলম।"]),  # Bengali danda
+            ("ଏହା ବହି। ସେହା କଲମ।", ["ଏହା ବହି।", "ସେହା କଲମ।"]),  # Odia danda
+            ("இது புத்தகம். அது பேனா.", ["இது புத்தகம்.", "அது பேனா."]),  # Tamil
+            ("ఇది పుస్తకం. అది కలం.", ["ఇది పుస్తకం.", "అది కలం."]),  # Telugu
+            ("ഇത് പുസ്തകം. അത് പേന.", ["ഇത് പുസ്തകം.", "അത് പേന."]),  # Malayalam
+            ("Это книга. Это ручка!", ["Это книга.", "Это ручка!"]),  # Russian
+        ],
+    )
+    def test_splits_every_supported_script(self, text: str, expected: list[str]) -> None:
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences(text) == [expected]
+
+    def test_abbreviation_does_not_split_a_name(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("Dr. Singh met U.S. officials. Lt. Gen. A. K. Rao left.") == [
+            ["Dr. Singh met U.S. officials.", "Lt. Gen. A. K. Rao left."]
+        ]
+
+    def test_abbreviation_at_end_of_line_is_kept(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("He joined Acme Pvt. Ltd.\nNext line.") == [
+            ["He joined Acme Pvt. Ltd."],
+            ["Next line."],
+        ]
+
+    def test_hindi_doctor_abbreviation_does_not_split(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("डॉ. शर्मा आए. वे बोले।") == [["डॉ. शर्मा आए.", "वे बोले।"]]
+
+    def test_closing_quote_stays_with_its_sentence(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("他说：“好。”然后走了。") == [["他说：“好。”", "然后走了。"]]
+        assert split_sentences('He said "yes." Then he left.') == [
+            ['He said "yes."', "Then he left."]
+        ]
+
+    def test_sentence_with_no_letter_or_digit_is_dropped(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("एक. ??? दो।\n!!! ...\n。。。") == [["एक.", "दो।"]]
+
+
+class TestTranslateBySentence:
+    """NLLB is a sentence-level model: each sentence is its own segment."""
+
+    def test_each_sentence_is_a_separate_segment_in_one_batched_call(self):
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.settings import settings
+            from anveshak.analyst.translation import translate_to_english
+
+            translate_to_english(HINDI_ARTICLE, "hi")
+
+        pipe.assert_called_once()
+        segments = pipe.call_args.args[0]
+        assert segments == [
+            "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?",
+            "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
+            "इस कार्यक्रम में कई प्रमुख नेता शामिल हुए।",
+            "सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं.",
+        ]
+        assert pipe.call_args.kwargs["batch_size"] == settings.translation_batch_size
+
+    def test_translations_rejoined_keeping_paragraphs(self):
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            result = translate_to_english(HINDI_ARTICLE, "hi")
+
+        assert result == (
+            "EN(सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?)\n"
+            "EN(दिल्ली में किताब के लॉन्च पर उन्होंने बात की.) "
+            "EN(इस कार्यक्रम में कई प्रमुख नेता शामिल हुए।) "
+            "EN(सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं.)"
+        )
+
+    def test_character_budget_cuts_overrunning_sentence_at_a_word(self):
+        """Whole sentences are kept, the one that overruns is cut at a word."""
+        text = "पहला वाक्य यहाँ है. दूसरा वाक्य यहाँ है. तीसरा वाक्य यहाँ है."
+        pipe = _echo_pipeline()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_chars=45)
+            from anveshak.analyst.translation import translate_to_english
+
+            translate_to_english(text, "hi")
+
+        assert pipe.call_args.args[0] == ["पहला वाक्य यहाँ है.", "दूसरा वाक्य यहाँ है.", "तीसरा"]
+
+    def test_long_unpunctuated_run_after_short_line_is_cut_not_dropped(self):
+        """A social post: short first line, then one long run with no terminator."""
+        text = "ताज़ा खबर.\n" + " ".join(["शब्द"] * 100)
+        pipe = _echo_pipeline()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_chars=60)
+            from anveshak.analyst.translation import translate_to_english
+
+            with capture_logs() as logs:
+                translate_to_english(text, "hi")
+
+        segments = pipe.call_args.args[0]
+        assert segments[0] == "ताज़ा खबर."
+        assert segments[1] == " ".join(["शब्द"] * 10)
+        truncated = [e for e in logs if e["event"] == "translation.text_truncated"]
+        assert len(truncated) == 1
+        assert truncated[0]["kept_chars"] == len(segments[0]) + len(segments[1])
+        assert truncated[0]["dropped_chars"] > 0
+        assert truncated[0]["max_chars"] == 60
+
+    def test_text_within_budget_logs_no_truncation(self):
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            with capture_logs() as logs:
+                translate_to_english(HINDI_ARTICLE, "hi")
+
+        assert not [e for e in logs if e["event"] == "translation.text_truncated"]
+
+    def test_first_sentence_over_character_budget_is_cut_not_dropped(self):
+        text = "क" * 50 + ". दूसरा."
+        pipe = _echo_pipeline()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_chars=20)
+            from anveshak.analyst.translation import translate_to_english
+
+            translate_to_english(text, "hi")
+
+        assert pipe.call_args.args[0] == ["क" * 20]
+
+    def test_sentence_over_token_cap_is_windowed_not_dropped(self):
+        """An unpunctuated run longer than the cap becomes several segments."""
+        text = " ".join(f"शब्द{i}" for i in range(10))
+        pipe = _echo_pipeline()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_input_tokens=4)
+            from anveshak.analyst.translation import translate_to_english
+
+            result = translate_to_english(text, "hi")
+
+        segments = pipe.call_args.args[0]
+        assert segments == [
+            "शब्द0 शब्द1 शब्द2 शब्द3",
+            "शब्द4 शब्द5 शब्द6 शब्द7",
+            "शब्द8 शब्द9",
+        ]
+        assert result == " ".join(f"EN({s})" for s in segments)
+
+    def test_window_ends_at_a_word_start_not_inside_a_word(self):
+        text = "abcd efgh ijkl"
+        pipe = _echo_pipeline()
+        pipe.tokenizer = _SubwordTokenizer()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_input_tokens=3)
+            from anveshak.analyst.translation import translate_to_english
+
+            with capture_logs() as logs:
+                translate_to_english(text, "hi")
+
+        assert pipe.call_args.args[0] == ["abcd", "efgh", "ijkl"]
+        windowed = [e for e in logs if e["event"] == "translation.sentences_windowed"]
+        assert len(windowed) == 1
+        assert windowed[0]["sentences"] == 1
+
+    def test_segments_past_the_cap_are_not_translated_and_logged(self):
+        pipe = _echo_pipeline()
+        with (
+            patch("anveshak.analyst.translation._get_pipeline", return_value=pipe),
+            patch("anveshak.analyst.translation.settings") as mock_settings,
+        ):
+            _mock_translation_settings(mock_settings, translation_max_segments=2)
+            from anveshak.analyst.translation import translate_to_english
+
+            with capture_logs() as logs:
+                result = translate_to_english(HINDI_ARTICLE, "hi")
+
+        assert pipe.call_args.args[0] == [
+            "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?",
+            "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
+        ]
+        assert result == (
+            "EN(सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?)\n"
+            "EN(दिल्ली में किताब के लॉन्च पर उन्होंने बात की.)"
+        )
+        capped = [e for e in logs if e["event"] == "translation.segments_capped"]
+        assert len(capped) == 1
+        assert capped[0]["segments"] == 4
+        assert capped[0]["max_segments"] == 2
+
+    def test_empty_text_returns_none_without_calling_model(self):
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            assert translate_to_english("  \n ", "hi") is None
+        pipe.assert_not_called()
+
+    def test_segment_count_mismatch_returns_none(self):
+        """A pipeline returning fewer results than segments must not misalign."""
+        pipe = _echo_pipeline()
+        pipe.side_effect = lambda segments, **_: [{"translation_text": "only one"}]
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            assert translate_to_english(HINDI_ARTICLE, "hi") is None
+
+
 class TestTranslateToEnglish:
     def test_successful_translation(self):
         """translate_to_english returns string when pipeline succeeds."""
-        mock_output = [{"translation_text": EXPECTED_TRANSLATION}]
-        with patch("anveshak.analyst.translation._get_pipeline") as mock_get:
-            mock_pipe = MagicMock(return_value=mock_output)
-            mock_get.return_value = mock_pipe
-
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
             from anveshak.analyst.translation import translate_to_english
 
             result = translate_to_english(CHINESE_TEXT, "zh")
 
-        assert result == EXPECTED_TRANSLATION
-        mock_pipe.assert_called_once()
-        # Verify correct NLLB language codes passed
-        call_kwargs = mock_pipe.call_args
-        assert call_kwargs.kwargs.get("src_lang") == "zho_Hans"
-        assert call_kwargs.kwargs.get("tgt_lang") == "eng_Latn"
+        assert result is not None
+        assert result.startswith("EN(中国人民解放军在南海举行大规模军事演习")
+        pipe.assert_called_once()
+        assert pipe.call_args.kwargs.get("src_lang") == "zho_Hans"
+        assert pipe.call_args.kwargs.get("tgt_lang") == "eng_Latn"
+        assert pipe.tokenizer.src_lang == "zho_Hans"
 
     def test_translation_failure_returns_none(self):
         """translate_to_english returns None when pipeline raises."""
@@ -159,21 +503,34 @@ class TestTranslateToEnglish:
 
     def test_text_truncation(self):
         """Very long text is truncated before translation."""
-        long_text = "中" * 10000  # 10K chars, exceeds default max_chars=5000
-        mock_output = [{"translation_text": "China " * 100}]
-        with patch("anveshak.analyst.translation._get_pipeline") as mock_get:
-            mock_pipe = MagicMock(return_value=mock_output)
-            mock_get.return_value = mock_pipe
-
+        long_text = "中" * 10000  # 10K chars, far over translation_max_chars
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
             from anveshak.analyst.settings import settings
             from anveshak.analyst.translation import translate_to_english
 
             result = translate_to_english(long_text, "zh")
 
         assert result is not None
-        # Verify the text passed to pipeline was truncated
-        passed_text = mock_pipe.call_args.args[0]
-        assert len(passed_text) <= settings.translation_max_chars
+        passed = pipe.call_args.args[0]
+        assert sum(len(s) for s in passed) <= settings.translation_max_chars
+
+    def test_punctuation_only_text_returns_none_without_calling_model(self):
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            assert translate_to_english("。" * 1500, "zh") is None
+        pipe.assert_not_called()
+
+    def test_missing_tokenizer_fails_closed(self):
+        pipe = _echo_pipeline()
+        pipe.tokenizer = None
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            assert translate_to_english(CHINESE_TEXT, "zh") is None
+        pipe.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -435,3 +792,37 @@ class TestContentItemTranslationFields:
                 content_hash=hashlib.sha256(b"clean").hexdigest(),
                 # labels intentionally omitted
             )
+
+
+# ---------------------------------------------------------------------------
+# Translation settings invariants
+# ---------------------------------------------------------------------------
+
+
+class TestTranslationSettingsInvariants:
+    def test_defaults_hold_the_invariants(self) -> None:
+        from anveshak.analyst.settings import settings
+
+        # Past the 512 position limit generation never terminates.
+        assert 0 < settings.translation_max_input_tokens < 512
+        assert settings.translation_batch_size >= 1
+        assert settings.translation_max_segments >= 1
+        # A segment can be translated into more tokens than it has.
+        assert settings.translation_max_tokens >= settings.translation_max_input_tokens
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("translation_max_input_tokens", 0),
+            ("translation_max_input_tokens", 512),
+            ("translation_batch_size", 0),
+            ("translation_max_segments", 0),
+            ("translation_max_chars", 0),
+        ],
+    )
+    def test_out_of_range_value_is_refused(self, field: str, value: int) -> None:
+        from anveshak.analyst.settings import AnalystSettings
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            AnalystSettings(**{field: value})

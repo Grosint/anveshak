@@ -527,6 +527,9 @@ For OCR on scanned PDFs (image-only pages), add Tesseract + pytesseract.
 - Superseded: "~4 min per article", measured 2026-04-17 before the char and token clamps existed
 - Model cold-load: ~25s on CPU from HF cache volume
 - Max input: `TRANSLATION_MAX_CHARS=1500` (Chinese chars ≈ 1 token each, NLLB max 1024 tokens)
+- Segmentation: one sentence per segment, never a whole passage. NLLB is sentence-level, and a 480-token passage dropped sentences and invented names (2026-11-16). `TRANSLATION_MAX_INPUT_TOKENS=160` caps each segment; a longer sentence is split into token windows. See `.agents/skills/learned/references/nllb-multi-sentence-passage-hallucinates.md`.
+- Batch: `TRANSLATION_BATCH_SIZE=8` segments per forward pass. Raise on GPU; on CPU each extra segment adds activation memory to every concurrent analyse job.
+- Segment cap: `TRANSLATION_MAX_SEGMENTS=64` per item. Each segment is a generate call of up to `TRANSLATION_MAX_TOKENS`, so text split into hundreds of tiny sentences would otherwise run past the job timeout. `translation.segments_capped` logs when it applies.
 - Translates non-English `clean_text` → English `translated_text` before NLP/embedding
 - All downstream NLP, clustering, RAG, and reports operate on English text
 - **Memory:** analyst container needs **12GB RAM on CPU** at `ANALYST_MAX_JOBS=4`. The 6GB figure OOM-killed the worker 12 times in 15 hours. See Re-measurement 2026-09-15.

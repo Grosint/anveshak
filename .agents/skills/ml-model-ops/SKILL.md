@@ -59,3 +59,10 @@ description: "ML model packaging and inference. Covers ONNX provider lists for C
   For 100+ item clusters: sample 10 diverse items, not 10 most recent
   GPU deployment handles larger contexts reliably — update `OLLAMA_NUM_PARALLEL` in compose
   See: `.agents/skills/learned/references/ollama-500-large-prompt-cpu.md`
+
+## NLLB Translation — One Sentence Per Segment
+
+- NLLB is a sentence-level model. A multi-sentence passage under the 512-token limit still drops sentences, invents names and loops
+  No error, fluent output. English NER then stores the invented names as entities
+  Fix: `split_sentences`, one segment per sentence, one batched call, rejoin in order. Packing to 128 or 256 tokens still failed
+  See: `.agents/skills/learned/references/nllb-multi-sentence-passage-hallucinates.md`
