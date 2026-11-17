@@ -6,6 +6,8 @@ All tests run on CPU with no external dependencies (network mocked via httpx.Moc
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -248,3 +250,113 @@ def test_rss_page_title_stands_in_for_an_unusable_feed_title(feed_title):
     assert resolved is not None
     assert resolved.title == "Owner of minibus in Assam accident arrested"
     assert resolved.raw_text == _LONG_BODY.strip()
+
+
+# ---------------------------------------------------------------------------
+# iter_rss_items: each entry is handed over as soon as it is resolved
+# ---------------------------------------------------------------------------
+
+
+def _resolver_recording(
+    calls: list[str], posts_per_url: dict[str, int]
+) -> Callable[..., Awaitable[list]]:
+    """Build a _resolve_item stand-in that records each entry it is asked for.
+
+    An entry listed in posts_per_url resolves to that many items, as a live blog
+    resolves to one item per post. Any other entry resolves to itself.
+    """
+    from dataclasses import replace
+
+    async def _resolve(item: Any, limiter: object) -> list:
+        calls.append(item.url)
+        count = posts_per_url.get(item.url, 1)
+        if count == 1:
+            return [item]
+        return [replace(item, url=f"{item.url}#post-{n}") for n in range(count)]
+
+    return _resolve
+
+
+@pytest.mark.unit
+def test_iter_rss_items_yields_an_entry_before_resolving_the_next():
+    """The first entry reaches the caller before the second is resolved.
+
+    This is the property the job relies on to store an entry before the next
+    one opens a browser, so a timeout loses only the entry in flight.
+    """
+    from anveshak.scraper import rss as rss_module
+
+    async def _run():
+        calls: list[str] = []
+        with (
+            patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=_MINIMAL_RSS)),
+            patch.object(rss_module, "_resolve_item", new=_resolver_recording(calls, {})),
+        ):
+            stream = rss_module.iter_rss_items("https://example.com/feed")
+            first = await anext(stream)
+            assert first.url == "https://example.com/j20-hotan"
+            assert calls == ["https://example.com/j20-hotan"]
+
+            rest = [item async for item in stream]
+
+        assert [item.url for item in rest] == ["https://example.com/jf17-block3"]
+        assert calls == ["https://example.com/j20-hotan", "https://example.com/jf17-block3"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.unit
+def test_iter_rss_items_yields_each_live_blog_post_as_its_own_item():
+    """A live page resolving to several posts yields them one by one, in feed order."""
+    from anveshak.scraper import rss as rss_module
+
+    async def _run():
+        calls: list[str] = []
+        resolver = _resolver_recording(calls, {"https://example.com/j20-hotan": 3})
+        with (
+            patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=_MINIMAL_RSS)),
+            patch.object(rss_module, "_resolve_item", new=resolver),
+        ):
+            urls = [item.url async for item in rss_module.iter_rss_items("https://x.com/f")]
+
+        assert urls == [
+            "https://example.com/j20-hotan#post-0",
+            "https://example.com/j20-hotan#post-1",
+            "https://example.com/j20-hotan#post-2",
+            "https://example.com/jf17-block3",
+        ]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.unit
+def test_iter_rss_items_yields_nothing_when_the_feed_cannot_be_read():
+    """A feed-level failure ends the stream empty rather than raising."""
+    from anveshak.scraper import rss as rss_module
+
+    async def _run():
+        with patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=None)):
+            return [item async for item in rss_module.iter_rss_items("https://x.com/f")]
+
+    assert asyncio.run(_run()) == []
+
+
+@pytest.mark.unit
+def test_fetch_rss_items_returns_every_resolved_item_in_order():
+    """fetch_rss_items keeps returning the whole feed as one list."""
+    from anveshak.scraper import rss as rss_module
+
+    async def _run():
+        calls: list[str] = []
+        resolver = _resolver_recording(calls, {"https://example.com/jf17-block3": 2})
+        with (
+            patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=_MINIMAL_RSS)),
+            patch.object(rss_module, "_resolve_item", new=resolver),
+        ):
+            return await rss_module.fetch_rss_items("https://x.com/f")
+
+    assert [item.url for item in asyncio.run(_run())] == [
+        "https://example.com/j20-hotan",
+        "https://example.com/jf17-block3#post-0",
+        "https://example.com/jf17-block3#post-1",
+    ]

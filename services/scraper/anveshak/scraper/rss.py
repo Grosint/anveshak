@@ -31,7 +31,7 @@ Publication Time per entry:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Protocol
@@ -414,46 +414,71 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     ]
 
 
-async def fetch_rss_items(
+async def iter_rss_items(
     feed_url: str,
     *,
     limiter: Optional[_RateLimiter] = None,
-) -> list[RssItem]:
-    """Fetch and parse an RSS or Atom feed.
+) -> AsyncGenerator[RssItem, None]:
+    """Fetch and parse an RSS or Atom feed, yielding each item once resolved.
 
-    Returns up to rss_max_items_per_fetch items, each carrying text rather than
-    markup and a Publication Time wherever one is recoverable.
+    Yields up to rss_max_items_per_fetch entries' worth of items, each carrying
+    text rather than markup and a Publication Time wherever one is recoverable.
+    A live blog yields one item per post.
+
+    An item is handed over before the next entry is resolved, so a caller that
+    stores each one as it arrives keeps everything read before it is cancelled.
+    Resolving an entry can open a browser, which is what makes a whole feed slow.
 
     limiter is the per-domain gap shared across the feeds of one poll cycle. A
     caller polling several feeds passes one, so two feeds from the same
     publisher do not each get their own allowance.
 
-    Never raises — returns [] on any feed-level failure.
+    Never raises on a feed-level failure: the stream ends with nothing yielded.
     """
     xml_bytes = await _fetch_feed_xml(feed_url)
     if xml_bytes is None:
-        return []
+        return
 
     try:
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         items = await loop.run_in_executor(None, parse_feed_items, xml_bytes, feed_url)
     except Exception as exc:
         log.warning("rss.feed_parse_failed", url=feed_url, error=str(exc))
-        return []
+        return
 
     if not items:
         log.debug("rss.feed_empty", url=feed_url)
-        return []
+        return
 
     effective_limiter = limiter if limiter is not None else DomainRateLimiter()
 
-    resolved: list[RssItem] = []
+    # Counted as they are yielded. A stream cancelled part way logs neither
+    # summary, since the job's own timeout is what reports that.
+    total = 0
+    undated = 0
     for item in items:
-        resolved.extend(await _resolve_item(item, effective_limiter))
+        for resolved in await _resolve_item(item, effective_limiter):
+            total += 1
+            if resolved.published_at is None:
+                undated += 1
+            yield resolved
 
-    undated = sum(1 for item in resolved if item.published_at is None)
     if undated:
-        log.info("rss.items_undated", feed_url=feed_url, count=undated, total=len(resolved))
+        log.info("rss.items_undated", feed_url=feed_url, count=undated, total=total)
 
-    log.debug("rss.items_fetched", feed_url=feed_url, count=len(resolved))
-    return resolved
+    log.debug("rss.items_fetched", feed_url=feed_url, count=total)
+
+
+async def fetch_rss_items(
+    feed_url: str,
+    *,
+    limiter: Optional[_RateLimiter] = None,
+) -> list[RssItem]:
+    """Fetch and parse an RSS or Atom feed, returning every item at once.
+
+    For callers that want the whole feed as a list. A caller that stores items
+    should use iter_rss_items instead, so it keeps what it read if cut short.
+
+    Never raises: returns [] on any feed-level failure.
+    """
+    return [item async for item in iter_rss_items(feed_url, limiter=limiter)]

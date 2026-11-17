@@ -14,6 +14,7 @@ pytest.mark.unit — no external dependencies, no DB, no network.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,6 +29,16 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _yields(items: list) -> Callable[..., AsyncIterator]:
+    """Stand in for iter_rss_items: each call streams items, one at a time."""
+
+    async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+        for item in items:
+            yield item
+
+    return _stream
 
 
 def _make_fake_record(mapping: dict):
@@ -194,7 +205,7 @@ class TestScrapeTopicEnqueuesAnalyse:
 
 
 class TestRSSEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_enqueues_analyse_content_for_rss_item(self, mock_fetch_rss):
         """poll_rss_sources must enqueue analyse_content for each new RSS item."""
         from anveshak.scraper.jobs import poll_rss_sources
@@ -205,7 +216,7 @@ class TestRSSEnqueuesAnalyse:
             url="https://feeds.example.com/article-1",
             title="Test Article",
         )
-        mock_fetch_rss.return_value = [rss_item]
+        mock_fetch_rss.side_effect = _yields([rss_item])
 
         source = _make_source(url="https://feeds.example.com/rss")
         mock_conn = AsyncMock()

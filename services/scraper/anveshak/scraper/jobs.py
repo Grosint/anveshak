@@ -6,6 +6,7 @@ WorkerSettings is the entry point for `arq services.scraper.jobs.WorkerSettings`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import uuid
 from datetime import UTC, datetime
@@ -57,7 +58,7 @@ from .metrics import (
 )
 from .publication_time import publication_time_signal_labels
 from .rate_limiter import DomainRateLimiter
-from .rss import fetch_rss_items
+from .rss import RssItem, iter_rss_items
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -439,6 +440,88 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
     return counter["inserted"]
 
 
+async def _store_rss_item(
+    db_pool: asyncpg.Pool,
+    redis: arq.ArqRedis,
+    topic_id: str,
+    org_id: str,
+    source: asyncpg.Record,
+    item: RssItem,
+) -> bool:
+    """Insert one feed item and queue it for analysis.
+
+    Returns True when a new row was written, False when the item was skipped or
+    its content_hash was already stored.
+    """
+    # The feed's own title first. iter_rss_items has already put the page's
+    # headline there when the feed gave none, and a guess from the body comes
+    # last.
+    derived = derive_content(item.raw_text, item.title)
+    now = datetime.now(UTC)
+
+    async with db_pool.acquire() as conn:
+        if item.body_is_feed_fallback and await conn.fetchval(
+            SQL_URL_ALREADY_STORED, topic_id, item.url
+        ):
+            log.info(
+                "scraper.summary_fallback_skipped",
+                topic_id=topic_id,
+                url=item.url,
+                reason="article fetch failed and the URL is already stored",
+            )
+            return False
+        result = await conn.fetchrow(
+            SQL_INSERT_CONTENT,
+            str(uuid.uuid4()),
+            topic_id,
+            source["id"],
+            item.raw_text,  # raw_text (preserved as-is)
+            derived.clean_text,  # clean_text (cleaned)
+            derived.language,  # language - detected at scrape time
+            derived.content_hash,
+            item.url,
+            # captured_at keeps its existing meaning: the feed's date when it
+            # gave one, collection time otherwise. published_at stays NULL in
+            # the second case rather than claiming today.
+            item.published_at or now,
+            float(source["credibility_score"]),
+            now,  # created_at
+            now,  # updated_at
+            _content_labels(**publication_time_signal_labels(item.published_at_signal)),
+            derived.verdict.quality,
+            derived.verdict.gate,
+            derived.verdict.ruleset,
+            derived.clean_hash,
+            derived.title,
+            org_id,
+            item.published_at,  # published_at - NULL when unknown
+        )
+
+    if result is None:
+        return False
+
+    rss_item_id = result["id"]
+    content_quality_verdicts_total.labels(
+        origin=ContentOrigin.SCRAPED_PAGE, gate=derived.verdict.gate
+    ).inc()
+    scraper_items_fetched_total.labels(topic_id=topic_id, source_platform="rss").inc()
+    try:
+        await enqueue_analyse_content(redis, rss_item_id)
+    except Exception as enq_exc:
+        log.warning(
+            "rss.enqueue_analyse_failed",
+            content_item_id=rss_item_id,
+            error=str(enq_exc),
+        )
+    log.debug(
+        "rss.item_inserted",
+        topic_id=topic_id,
+        url=item.url,
+        title=item.title[:60],
+    )
+    return True
+
+
 async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
     """Poll all active RSS sources and ingest new entries for a topic.
 
@@ -470,87 +553,40 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
         async with semaphore:
             feed_url: str = source["url_or_handle"]
             try:
-                items = await fetch_rss_items(feed_url, limiter=domain_limiter)
-                for item in items:
-                    try:
-                        # The feed's own title first. fetch_rss_items has
-                        # already put the page's headline there when the feed
-                        # gave none, and a guess from the body comes last.
-                        derived = derive_content(item.raw_text, item.title)
-                        now = datetime.now(UTC)
-
-                        async with db_pool.acquire() as conn:
-                            if item.body_is_feed_fallback and await conn.fetchval(
-                                SQL_URL_ALREADY_STORED, topic_id, item.url
+                # Each item is stored as soon as it is read, before the next
+                # entry is resolved. Resolving one can take a browser fetch, so
+                # a job cut short by its timeout keeps everything read so far.
+                # aclosing shuts the stream as soon as the loop is left, by an
+                # error or a cancel, rather than whenever it is collected.
+                async with contextlib.aclosing(
+                    iter_rss_items(feed_url, limiter=domain_limiter)
+                ) as stream:
+                    async for item in stream:
+                        try:
+                            if await _store_rss_item(
+                                db_pool, redis, topic_id, topic["org_id"], source, item
                             ):
-                                log.info(
-                                    "scraper.summary_fallback_skipped",
-                                    topic_id=topic_id,
-                                    url=item.url,
-                                    reason="article fetch failed and the URL is already stored",
-                                )
-                                continue
-                            result = await conn.fetchrow(
-                                SQL_INSERT_CONTENT,
-                                str(uuid.uuid4()),
-                                topic_id,
-                                source["id"],
-                                item.raw_text,  # raw_text (preserved as-is)
-                                derived.clean_text,  # clean_text (cleaned)
-                                derived.language,  # language - detected at scrape time
-                                derived.content_hash,
-                                item.url,
-                                # captured_at keeps its existing meaning: the
-                                # feed's date when it gave one, collection time
-                                # otherwise. published_at stays NULL in the
-                                # second case rather than claiming today.
-                                item.published_at or now,
-                                float(source["credibility_score"]),
-                                now,  # created_at
-                                now,  # updated_at
-                                _content_labels(
-                                    **publication_time_signal_labels(item.published_at_signal)
-                                ),
-                                derived.verdict.quality,
-                                derived.verdict.gate,
-                                derived.verdict.ruleset,
-                                derived.clean_hash,
-                                derived.title,
-                                topic["org_id"],
-                                item.published_at,  # published_at — NULL when unknown
-                            )
-
-                        if result is not None:
-                            rss_item_id = result["id"]
-                            counter["inserted"] += 1
-                            content_quality_verdicts_total.labels(
-                                origin=ContentOrigin.SCRAPED_PAGE, gate=derived.verdict.gate
-                            ).inc()
-                            scraper_items_fetched_total.labels(
-                                topic_id=topic_id, source_platform="rss"
-                            ).inc()
-                            try:
-                                await enqueue_analyse_content(redis, rss_item_id)
-                            except Exception as enq_exc:
-                                log.warning(
-                                    "rss.enqueue_analyse_failed",
-                                    content_item_id=rss_item_id,
-                                    error=str(enq_exc),
-                                )
-                            log.debug(
-                                "rss.item_inserted",
-                                topic_id=topic_id,
-                                url=item.url,
-                                title=item.title[:60],
-                            )
-                    except Exception as exc:
-                        log.warning("rss.item_failed", url=item.url, error=str(exc))
+                                counter["inserted"] += 1
+                        except Exception as exc:
+                            log.warning("rss.item_failed", url=item.url, error=str(exc))
 
             except Exception as exc:
                 scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
                 log.warning("rss.feed_failed", feed_url=feed_url, error=str(exc))
 
-    await asyncio.gather(*[_process_feed(s) for s in sources])
+    try:
+        await asyncio.gather(*[_process_feed(s) for s in sources])
+    except asyncio.CancelledError:
+        # ARQ cancels the job at its timeout. The rows inserted so far are
+        # committed, so say how many before letting the cancel through.
+        log.warning(
+            "rss.job_cancelled",
+            topic_id=topic_id,
+            total_feeds=len(sources),
+            inserted=counter["inserted"],
+            reason="job cancelled, likely by its timeout; inserted rows are kept",
+        )
+        raise
     log.info(
         "rss.job_done",
         topic_id=topic_id,

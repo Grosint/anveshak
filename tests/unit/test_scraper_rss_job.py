@@ -5,10 +5,13 @@ Bugs caught:
   2. No RSS sources for topic → must return 0 (not crash on empty gather)
   3. ON CONFLICT dedup: second identical item returns None from fetchrow → counter stays at 1
   4. Exception on one item must not block remaining items (per-item try/except)
+  5. A job cut short (ARQ timeout) must keep every item read before the cut
 
 pytest.mark.unit — no DB, no Redis, no network.
 """
 
+import asyncio
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,7 +32,7 @@ def _make_pool_and_conn():
 
 
 def _rss_item(raw_text: str, url: str, title: str = "Test", published_at=None):
-    """Build an item as fetch_rss_items returns it.
+    """Build an item as iter_rss_items yields it.
 
     The real dataclass rather than a stand-in, so a field added to it fails
     here instead of being silently absent from what the job is handed.
@@ -44,6 +47,16 @@ def _rss_item(raw_text: str, url: str, title: str = "Test", published_at=None):
         published_at=published_at or datetime.now(UTC),
         published_at_signal=SIGNAL_FEED_PUBLISHED,
     )
+
+
+def _yields(items: list) -> Callable[..., AsyncIterator]:
+    """Stand in for iter_rss_items: each call streams items, one at a time."""
+
+    async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+        for item in items:
+            yield item
+
+    return _stream
 
 
 def _source_row(source_id: str, url: str, credibility: float = 50.0):
@@ -61,7 +74,7 @@ def _source_row(source_id: str, url: str, credibility: float = 50.0):
 
 class TestPollRssSources:
     @pytest.mark.asyncio
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_topic_not_found(self, mock_fetch_rss):
         """conn.fetchrow(SQL_GET_TOPIC) returns None → returns 0."""
         from anveshak.scraper.jobs import poll_rss_sources
@@ -76,7 +89,7 @@ class TestPollRssSources:
         mock_fetch_rss.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_no_sources(self, mock_fetch_rss):
         """Topic exists, but no RSS sources → returns 0."""
         from anveshak.scraper.jobs import poll_rss_sources
@@ -97,7 +110,7 @@ class TestPollRssSources:
     @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash1")
     @patch("anveshak.scraper.derive.clean_extracted_text", return_value="cleaned text")
     @patch("anveshak.scraper.derive.compute_content_hash")
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_dedup_via_on_conflict(
         self,
         mock_fetch_rss,
@@ -112,10 +125,12 @@ class TestPollRssSources:
 
         # Both items produce the same content_hash
         mock_hash.return_value = "same-hash"
-        mock_fetch_rss.return_value = [
-            _rss_item("duplicate text", "https://a.com/1"),
-            _rss_item("duplicate text", "https://a.com/2"),
-        ]
+        mock_fetch_rss.side_effect = _yields(
+            [
+                _rss_item("duplicate text", "https://a.com/1"),
+                _rss_item("duplicate text", "https://a.com/2"),
+            ]
+        )
 
         # First call setup: topic lookup + sources lookup on the outer conn
         outer_pool, outer_conn = _make_pool_and_conn()
@@ -157,7 +172,7 @@ class TestPollRssSources:
     @patch("anveshak.scraper.derive.compute_clean_hash", return_value="cleanhash")
     @patch("anveshak.scraper.derive.clean_extracted_text")
     @patch("anveshak.scraper.derive.compute_content_hash", return_value="hash1")
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_item_error_continues(
         self,
         mock_fetch_rss,
@@ -171,11 +186,13 @@ class TestPollRssSources:
         """Item 2 raises during clean → items 1 and 3 still inserted."""
         from anveshak.scraper.jobs import poll_rss_sources
 
-        mock_fetch_rss.return_value = [
-            _rss_item("good text one", "https://a.com/1"),
-            _rss_item("bad text", "https://a.com/2"),
-            _rss_item("good text three", "https://a.com/3"),
-        ]
+        mock_fetch_rss.side_effect = _yields(
+            [
+                _rss_item("good text one", "https://a.com/1"),
+                _rss_item("bad text", "https://a.com/2"),
+                _rss_item("good text three", "https://a.com/3"),
+            ]
+        )
 
         # clean_extracted_text raises on the second call
         mock_clean.side_effect = [
@@ -223,22 +240,31 @@ class TestPollRssSources:
 # ---------------------------------------------------------------------------
 
 
-class TestSummaryFallbackSkip:
-    @staticmethod
-    def _ctx(inner_conn):
-        outer_pool, outer_conn = _make_pool_and_conn()
-        outer_conn.fetchrow.return_value = {"id": "topic-1", "org_id": "org-1"}
-        outer_conn.fetch.return_value = [_source_row("s1", "https://feed.com/rss")]
-        inner_acm = MagicMock()
-        inner_acm.__aenter__ = AsyncMock(return_value=inner_conn)
-        inner_acm.__aexit__ = AsyncMock(return_value=False)
-        outer_acm = MagicMock()
-        outer_acm.__aenter__ = AsyncMock(return_value=outer_conn)
-        outer_acm.__aexit__ = AsyncMock(return_value=False)
-        acquires = iter([outer_acm])
-        outer_pool.acquire.side_effect = lambda: next(acquires, inner_acm)
-        return {"db_pool": outer_pool, "redis": AsyncMock()}
+def _job_ctx(inner_conn: AsyncMock) -> dict:
+    """Build a job ctx whose first acquire serves the topic and its one feed.
 
+    Every later acquire, one per item insert, gets inner_conn.
+    """
+    outer_pool, outer_conn = _make_pool_and_conn()
+    outer_conn.fetchrow.return_value = {"id": "topic-1", "org_id": "org-1"}
+    outer_conn.fetch.return_value = [_source_row("s1", "https://feed.com/rss")]
+    inner_acm = MagicMock()
+    inner_acm.__aenter__ = AsyncMock(return_value=inner_conn)
+    inner_acm.__aexit__ = AsyncMock(return_value=False)
+    outer_acm = MagicMock()
+    outer_acm.__aenter__ = AsyncMock(return_value=outer_conn)
+    outer_acm.__aexit__ = AsyncMock(return_value=False)
+    acquires = iter([outer_acm])
+    outer_pool.acquire.side_effect = lambda: next(acquires, inner_acm)
+    return {"db_pool": outer_pool, "redis": AsyncMock()}
+
+
+# Position of the url in a SQL_INSERT_CONTENT call's args: the SQL is args[0],
+# so $8 sits at index 8.
+_INSERT_URL_ARG = 8
+
+
+class TestSummaryFallbackSkip:
     @staticmethod
     def _fallback_item(url: str):
         from dataclasses import replace
@@ -247,16 +273,16 @@ class TestSummaryFallbackSkip:
 
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_fallback_skipped_when_url_already_stored(self, mock_fetch_rss, _enqueue):
         from anveshak.scraper.jobs import SQL_URL_ALREADY_STORED, poll_rss_sources
 
-        mock_fetch_rss.return_value = [self._fallback_item("https://a.com/1")]
+        mock_fetch_rss.side_effect = _yields([self._fallback_item("https://a.com/1")])
         inner_conn = AsyncMock()
         inner_conn.fetchval.return_value = True
 
         with patch("anveshak.scraper.jobs.log") as log:
-            result = await poll_rss_sources(self._ctx(inner_conn), "topic-1")
+            result = await poll_rss_sources(_job_ctx(inner_conn), "topic-1")
 
         assert result == 0
         inner_conn.fetchval.assert_awaited_once_with(
@@ -268,26 +294,188 @@ class TestSummaryFallbackSkip:
 
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_fallback_stored_when_url_is_new(self, mock_fetch_rss, _enqueue):
         from anveshak.scraper.jobs import poll_rss_sources
 
-        mock_fetch_rss.return_value = [self._fallback_item("https://a.com/1")]
+        mock_fetch_rss.side_effect = _yields([self._fallback_item("https://a.com/1")])
         inner_conn = AsyncMock()
         inner_conn.fetchval.return_value = False
         inner_conn.fetchrow.return_value = {"id": "new-id"}
 
-        assert await poll_rss_sources(self._ctx(inner_conn), "topic-1") == 1
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
 
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_full_text_item_never_checks_the_url(self, mock_fetch_rss, _enqueue):
         from anveshak.scraper.jobs import poll_rss_sources
 
-        mock_fetch_rss.return_value = [_rss_item("A full article body.", "https://a.com/1")]
+        mock_fetch_rss.side_effect = _yields([_rss_item("A full article body.", "https://a.com/1")])
         inner_conn = AsyncMock()
         inner_conn.fetchrow.return_value = {"id": "new-id"}
 
-        assert await poll_rss_sources(self._ctx(inner_conn), "topic-1") == 1
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
         inner_conn.fetchval.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Each item is stored as it is read, so a job cut short keeps what it read
+# ---------------------------------------------------------------------------
+
+
+class TestItemsStoredAsRead:
+    @staticmethod
+    def _inserting_conn():
+        inner_conn = AsyncMock()
+        inner_conn.fetchrow.side_effect = lambda *args: {"id": f"id-{args[_INSERT_URL_ARG]}"}
+        return inner_conn
+
+    @staticmethod
+    def _inserted_urls(inner_conn) -> list[str]:
+        from anveshak.scraper.jobs import SQL_INSERT_CONTENT
+
+        return [
+            c.args[_INSERT_URL_ARG]
+            for c in inner_conn.fetchrow.call_args_list
+            if c.args[0] == SQL_INSERT_CONTENT
+        ]
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_cancelled_job_keeps_items_already_read(self, mock_iter, _enqueue):
+        """Cancelled while resolving item 3, the job has already stored items 1 and 2.
+
+        This is what an ARQ timeout does to a job: it cancels it wherever it is,
+        typically inside a browser fetch for the next entry.
+        """
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        reached_third = asyncio.Event()
+
+        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+            yield _rss_item("first article body", "https://a.com/1")
+            yield _rss_item("second article body", "https://a.com/2")
+            reached_third.set()
+            await asyncio.Event().wait()  # the third entry's fetch never returns
+            yield _rss_item("third article body", "https://a.com/3")
+
+        mock_iter.side_effect = _stream
+        inner_conn = self._inserting_conn()
+
+        with patch("anveshak.scraper.jobs.log") as log:
+            job = asyncio.create_task(poll_rss_sources(_job_ctx(inner_conn), "topic-1"))
+            await asyncio.wait_for(reached_third.wait(), timeout=5)
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+
+        assert self._inserted_urls(inner_conn) == ["https://a.com/1", "https://a.com/2"]
+        cancelled = [c for c in log.warning.call_args_list if c.args[0] == "rss.job_cancelled"]
+        assert len(cancelled) == 1
+        assert cancelled[0].kwargs["inserted"] == 2
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_item_is_stored_before_the_next_is_read(self, mock_iter, _enqueue):
+        """The insert for item 1 happens before the stream is asked for item 2."""
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        inner_conn = self._inserting_conn()
+        stored_when_asked: list[list[str]] = []
+
+        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+            for n in (1, 2):
+                stored_when_asked.append(self._inserted_urls(inner_conn))
+                yield _rss_item(f"article body {n}", f"https://a.com/{n}")
+
+        mock_iter.side_effect = _stream
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 2
+        assert stored_when_asked == [[], ["https://a.com/1"]]
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.scraper_fetch_errors_total")
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_stream_failure_keeps_items_already_stored(self, mock_iter, _enqueue, _errors):
+        """The stream raising after item 2 keeps items 1-2 and logs rss.feed_failed."""
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        async def _stream(feed_url: str, *, limiter: object = None) -> AsyncIterator:
+            yield _rss_item("first article body", "https://a.com/1")
+            yield _rss_item("second article body", "https://a.com/2")
+            raise RuntimeError("browser crashed")
+
+        mock_iter.side_effect = _stream
+        inner_conn = self._inserting_conn()
+
+        with patch("anveshak.scraper.jobs.log") as log:
+            result = await poll_rss_sources(_job_ctx(inner_conn), "topic-1")
+
+        assert result == 2
+        assert self._inserted_urls(inner_conn) == ["https://a.com/1", "https://a.com/2"]
+        failed = [c for c in log.warning.call_args_list if c.args[0] == "rss.feed_failed"]
+        assert len(failed) == 1
+        assert failed[0].kwargs["feed_url"] == "https://feed.com/rss"
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_live_blog_posts_are_each_stored(self, mock_iter, _enqueue):
+        """Each post a live page yields is its own row."""
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        posts = [
+            _rss_item(f"live post body number {n}", f"https://a.com/live#post-{n}")
+            for n in range(3)
+        ]
+        mock_iter.side_effect = _yields(posts)
+        inner_conn = self._inserting_conn()
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 3
+        assert self._inserted_urls(inner_conn) == [p.url for p in posts]
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_insert_writes_every_column_from_its_source(self, mock_iter, _enqueue):
+        """Pin the whole insert, so a reordered argument fails here.
+
+        Every other test reads only the URL back out of the insert.
+        """
+        from anveshak.scraper.jobs import SQL_INSERT_CONTENT, poll_rss_sources
+        from anveshak.scraper.publication_time import SIGNAL_FEED_PUBLISHED
+
+        published = datetime(2026, 11, 1, 9, 30, tzinfo=UTC)
+        item = _rss_item(
+            "A full article body about the border.",
+            "https://a.com/1",
+            title="Border talks",
+            published_at=published,
+        )
+        mock_iter.side_effect = _yields([item])
+        inner_conn = self._inserting_conn()
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
+
+        args = inner_conn.fetchrow.call_args.args
+        assert args[0] == SQL_INSERT_CONTENT
+        assert len(args) == 21  # the SQL plus $1..$20
+        _sql, row_id, topic_id, source_id, raw_text = args[:5]
+        assert isinstance(row_id, str) and row_id
+        assert (topic_id, source_id, raw_text) == ("topic-1", "s1", item.raw_text)
+        assert isinstance(args[5], str) and args[5]  # clean_text
+        assert len(args[7]) == 64  # content_hash, SHA-256 hex
+        assert args[_INSERT_URL_ARG] == "https://a.com/1"
+        assert args[9] == published  # captured_at takes the feed's date
+        assert args[10] == 50.0  # credibility_score_at_capture
+        assert args[11] == args[12]  # created_at == updated_at
+        labels = args[13]
+        assert isinstance(labels, dict)
+        assert SIGNAL_FEED_PUBLISHED in labels.values()
+        assert args[14] is not None and args[15] is not None and args[16] is not None
+        assert args[19] == "org-1"
+        assert args[20] == published  # published_at
