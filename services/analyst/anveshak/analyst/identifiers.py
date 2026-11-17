@@ -472,11 +472,47 @@ def _split_sponsored_links(text: str, platform: str) -> tuple[str, str]:
     return "".join(parts), "\n".join(targets)
 
 
+# The zero of every decimal digit block a supported language writes numbers
+# in: Arabic-Indic, Extended Arabic-Indic (Urdu), Devanagari, Bengali,
+# Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam. Each block
+# runs zero to nine. Built from code points so no file encoding can alter it.
+_INDIC_DIGIT_ZEROS = (
+    0x0660,
+    0x06F0,
+    0x0966,
+    0x09E6,
+    0x0A66,
+    0x0AE6,
+    0x0B66,
+    0x0BE6,
+    0x0C66,
+    0x0CE6,
+    0x0D66,
+)
+_TO_ASCII_DIGITS = {zero + n: ord("0") + n for zero in _INDIC_DIGIT_ZEROS for n in range(10)}
+
+
+def ascii_digits(text: str) -> str:
+    """text with every Indic and Arabic-Indic digit written as its ASCII digit.
+
+    The identifier patterns spell their digit ranges in ASCII, so a phone
+    number written in Devanagari digits would otherwise never match. The
+    mapping is one char to one char, so offsets are unchanged.
+    """
+    return text.translate(_TO_ASCII_DIGITS)
+
+
 def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     """Extract actionable identifiers from text.
 
+    Digits in any supported script are read as ASCII digits first.
+
+    The context words that admit a PAN or a bank account number are English
+    only, so in untranslated text those two types are found only where the
+    text itself uses the English word.
+
     Args:
-        text: Clean text (post-translation English).
+        text: Clean text, in its own language or translated to English.
         platform: Source platform hint (e.g. "telegram", "instagram").
             Used for handle disambiguation and confidence adjustment.
 
@@ -485,8 +521,30 @@ def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     """
     # An ad's target URL is the advertiser's, so it never becomes an
     # identifier. The same URL named in the story itself is still extracted.
-    body, _ = _split_sponsored_links(text or "", platform)
+    body, _ = _split_sponsored_links(ascii_digits(text or ""), platform)
     return _extract(body, platform)
+
+
+def extract_identifiers_from(texts: list[str | None], platform: str = "") -> list[IdentifierMatch]:
+    """Identifiers found in any of texts, each (type, value) once.
+
+    For an item read in its own script and in its English translation. The
+    source text is the one an identifier is reliably found in: translation can
+    mangle a UPI ID or a phone number, and covers only as much of the item as
+    has been translated. The translation adds what only it exposes, such as a
+    PAN whose context word is English there. Where both find a value, the
+    higher confidence is kept.
+    """
+    best: dict[tuple[str, str], IdentifierMatch] = {}
+    for text in texts:
+        if not text:
+            continue
+        for match in extract_identifiers(text, platform):
+            key = (match.identifier_type, match.normalized_value)
+            kept = best.get(key)
+            if kept is None or match.confidence > kept.confidence:
+                best[key] = match
+    return list(best.values())
 
 
 def sponsored_only_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
@@ -496,7 +554,7 @@ def sponsored_only_identifiers(text: str, platform: str = "") -> list[Identifier
     to skip ads, and no longer produces. A backfill deletes them from rows
     extracted earlier.
     """
-    body, targets = _split_sponsored_links(text or "", platform)
+    body, targets = _split_sponsored_links(ascii_digits(text or ""), platform)
     if not targets:
         return []
     kept = {(m.identifier_type, m.normalized_value) for m in _extract(body, platform)}
