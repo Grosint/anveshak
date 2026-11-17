@@ -216,3 +216,78 @@ class TestPollRssSources:
 
         # Items 1 and 3 inserted, item 2 failed → count = 2
         assert result == 2
+
+
+# ---------------------------------------------------------------------------
+# Summary fallback: not stored beside the full article for the same URL
+# ---------------------------------------------------------------------------
+
+
+class TestSummaryFallbackSkip:
+    @staticmethod
+    def _ctx(inner_conn):
+        outer_pool, outer_conn = _make_pool_and_conn()
+        outer_conn.fetchrow.return_value = {"id": "topic-1", "org_id": "org-1"}
+        outer_conn.fetch.return_value = [_source_row("s1", "https://feed.com/rss")]
+        inner_acm = MagicMock()
+        inner_acm.__aenter__ = AsyncMock(return_value=inner_conn)
+        inner_acm.__aexit__ = AsyncMock(return_value=False)
+        outer_acm = MagicMock()
+        outer_acm.__aenter__ = AsyncMock(return_value=outer_conn)
+        outer_acm.__aexit__ = AsyncMock(return_value=False)
+        acquires = iter([outer_acm])
+        outer_pool.acquire.side_effect = lambda: next(acquires, inner_acm)
+        return {"db_pool": outer_pool, "redis": AsyncMock()}
+
+    @staticmethod
+    def _fallback_item(url: str):
+        from dataclasses import replace
+
+        return replace(_rss_item("Short summary.", url), body_is_feed_fallback=True)
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    async def test_fallback_skipped_when_url_already_stored(self, mock_fetch_rss, _enqueue):
+        from anveshak.scraper.jobs import SQL_URL_ALREADY_STORED, poll_rss_sources
+
+        mock_fetch_rss.return_value = [self._fallback_item("https://a.com/1")]
+        inner_conn = AsyncMock()
+        inner_conn.fetchval.return_value = True
+
+        with patch("anveshak.scraper.jobs.log") as log:
+            result = await poll_rss_sources(self._ctx(inner_conn), "topic-1")
+
+        assert result == 0
+        inner_conn.fetchval.assert_awaited_once_with(
+            SQL_URL_ALREADY_STORED, "topic-1", "https://a.com/1"
+        )
+        inner_conn.fetchrow.assert_not_called()
+        events = [c.args[0] for c in log.info.call_args_list]
+        assert "scraper.summary_fallback_skipped" in events
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    async def test_fallback_stored_when_url_is_new(self, mock_fetch_rss, _enqueue):
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        mock_fetch_rss.return_value = [self._fallback_item("https://a.com/1")]
+        inner_conn = AsyncMock()
+        inner_conn.fetchval.return_value = False
+        inner_conn.fetchrow.return_value = {"id": "new-id"}
+
+        assert await poll_rss_sources(self._ctx(inner_conn), "topic-1") == 1
+
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    async def test_full_text_item_never_checks_the_url(self, mock_fetch_rss, _enqueue):
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        mock_fetch_rss.return_value = [_rss_item("A full article body.", "https://a.com/1")]
+        inner_conn = AsyncMock()
+        inner_conn.fetchrow.return_value = {"id": "new-id"}
+
+        assert await poll_rss_sources(self._ctx(inner_conn), "topic-1") == 1
+        inner_conn.fetchval.assert_not_called()

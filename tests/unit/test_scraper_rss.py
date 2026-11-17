@@ -229,7 +229,9 @@ def _resolve_with_page(feed_title: str, page_title):
         with patch.object(rss_module, "_fetch_article", new=AsyncMock(return_value=page)):
             return await rss_module._resolve_item(item, limiter=AsyncMock())
 
-    return asyncio.run(_run())
+    resolved = asyncio.run(_run())
+    assert len(resolved) == 1
+    return resolved[0]
 
 
 @pytest.mark.unit

@@ -100,6 +100,15 @@ SQL_INSERT_CONTENT = """
     RETURNING id
 """
 
+# A feed-summary fallback is skipped when this topic already holds an item for
+# the same URL: that item is the full article from an earlier poll, and the
+# summary would be a second, shorter copy of the same story.
+SQL_URL_ALREADY_STORED = """
+    SELECT EXISTS (
+        SELECT 1 FROM content_items WHERE topic_id = $1 AND url = $2
+    )
+"""
+
 SQL_INSERT_MEDIA_ASSET = """
     INSERT INTO media_assets (
         id, content_item_id, asset_type, storage_path, content_hash, labels
@@ -471,6 +480,16 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
                         now = datetime.now(UTC)
 
                         async with db_pool.acquire() as conn:
+                            if item.body_is_feed_fallback and await conn.fetchval(
+                                SQL_URL_ALREADY_STORED, topic_id, item.url
+                            ):
+                                log.info(
+                                    "scraper.summary_fallback_skipped",
+                                    topic_id=topic_id,
+                                    url=item.url,
+                                    reason="article fetch failed and the URL is already stored",
+                                )
+                                continue
                             result = await conn.fetchrow(
                                 SQL_INSERT_CONTENT,
                                 str(uuid.uuid4()),

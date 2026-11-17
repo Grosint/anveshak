@@ -15,6 +15,10 @@ Body per entry:
      publisher, subject to robots.txt and the per-domain gap a crawl would give.
   4. A failed or paywalled fetch falls back to the feed body. An entry is never
      discarded while it still has text, and never stored while it has none.
+     The fallback is marked, so the writer can skip it when the full article
+     is already stored for the same URL.
+  5. A fetched page that declares a schema.org LiveBlogPosting yields one item
+     per post rather than one item bundling every post. See liveblog.py.
 
 Publication Time per entry:
   1. The date the feed states, ``published`` first and ``updated`` second.
@@ -46,9 +50,11 @@ from .fetch import (
     fetch_article,
     fetch_html,
 )
+from .liveblog import parse_live_blog
 from .publication_time import (
     SIGNAL_FEED_PUBLISHED,
     SIGNAL_FEED_UPDATED,
+    SIGNAL_JSONLD_DATE_PUBLISHED,
     extract_publication_time,
     source_config_for,
 )
@@ -92,6 +98,11 @@ class RssItem:
     # Which evidence produced published_at, so an analyst can weigh it. None
     # exactly when published_at is None.
     published_at_signal: Optional[str] = None
+    # True when the article fetch was needed and failed, so raw_text is the
+    # short feed body. The writer skips such an item when the full article
+    # is already stored for the same URL, rather than storing a second, shorter
+    # copy of the same story.
+    body_is_feed_fallback: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -304,25 +315,67 @@ def _date_from_article(
     return extracted.instant, extracted.signal
 
 
-async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> Optional[RssItem]:
+def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem]]:
+    """One item per post when the page is a live blog, else None.
+
+    A page that declares a live blog and yields no post is not stored at all,
+    so the result is an empty list rather than None: storing it as one item
+    is the bundle this exists to prevent.
+    """
+    if not article.html:
+        return None
+    live_blog = parse_live_blog(article.html, url)
+    if live_blog is None:
+        return None
+    if not live_blog.posts:
+        log.warning(
+            "scraper.liveblog_unparsed",
+            url=url,
+            reason="page declares LiveBlogPosting and no post could be read",
+        )
+        return []
+    log.info("scraper.liveblog_split", url=url, posts=len(live_blog.posts))
+    return [
+        RssItem(
+            url=post.url,
+            title=post.title,
+            raw_text=post.body,
+            published_at=post.published_at,
+            published_at_signal=(
+                SIGNAL_JSONLD_DATE_PUBLISHED if post.published_at is not None else None
+            ),
+        )
+        for post in live_blog.posts
+    ]
+
+
+async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     """Complete one entry: fetch its body and its date only where needed.
 
-    Returns None when the entry has no text at all, which is the one case where
-    an entry is dropped. Everything else degrades to what the feed gave.
+    Returns the items the entry stands for: one, or one per post when the
+    fetched page is a live blog. Returns [] when the entry has no text at all,
+    or is a live blog with no readable post. Everything else degrades to what
+    the feed gave.
     """
     body = item.raw_text
     title = item.title
     published_at, signal = item.published_at, item.published_at_signal
+    fallback = False
 
     needs_body = len(body) < settings.rss_full_text_min_chars
     needs_date = published_at is None
 
     if needs_body or needs_date:
         article = await _fetch_article(item.url, limiter, document_only=not needs_body)
+        posts = _live_blog_items(article, item.url)
+        if posts is not None:
+            return posts
         if needs_body:
             fetched = body_from_article(article, item.url)
             if fetched is not None:
                 body = fetched
+            else:
+                fallback = True
         # The feed's title wins. The page's own headline stands in only when the
         # feed gave none worth keeping.
         if not usable_title(title) and article.title:
@@ -333,15 +386,18 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> Optional[RssIte
     body = body or title
     if not body.strip():
         log.info("rss.item_empty", url=item.url, reason="no body in feed or article")
-        return None
+        return []
 
-    return RssItem(
-        url=item.url,
-        title=title,
-        raw_text=body,
-        published_at=published_at,
-        published_at_signal=signal,
-    )
+    return [
+        RssItem(
+            url=item.url,
+            title=title,
+            raw_text=body,
+            published_at=published_at,
+            published_at_signal=signal,
+            body_is_feed_fallback=fallback,
+        )
+    ]
 
 
 async def fetch_rss_items(
@@ -379,9 +435,7 @@ async def fetch_rss_items(
 
     resolved: list[RssItem] = []
     for item in items:
-        completed = await _resolve_item(item, effective_limiter)
-        if completed is not None:
-            resolved.append(completed)
+        resolved.extend(await _resolve_item(item, effective_limiter))
 
     undated = sum(1 for item in resolved if item.published_at is None)
     if undated:
