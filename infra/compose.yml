@@ -396,6 +396,8 @@ services:
       <<: [*common-env, *quality-env]
       SCRAPER_PORT: 8001
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      # Only the scheduler reads this: the gap between its enqueue sweeps.
+      SCRAPER_POLL_INTERVAL_S: ${SCRAPER_POLL_INTERVAL_S:-900}
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
       SCRAPER_MAX_LINKS_PER_PAGE: ${SCRAPER_MAX_LINKS_PER_PAGE:-100}

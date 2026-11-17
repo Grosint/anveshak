@@ -278,11 +278,11 @@ Several other rows in this table disagree with `infra/compose.yml` and predate t
 
 **What it does:** Schedules web content collection. Polls active topics on a configurable interval and enqueues scraping jobs into the ARQ queue.
 
-**Why it's needed:** Separates the scheduling concern from the actual crawling work. The scraper process is lightweight — it just reads topics from the DB and enqueues jobs. The heavy HTTP fetching and content extraction happens in the `scraper-worker`.
+**Why it's needed:** Separates the scheduling concern from the actual crawling work. The scraper process is lightweight — it just reads topics from the DB and enqueues jobs. The heavy HTTP fetching and content extraction happens in the `scrape-web-worker`.
 
 **Key details:**
 
-- Polls every `SCRAPER_POLL_INTERVAL_S` (default: 30 seconds)
+- Polls every `SCRAPER_POLL_INTERVAL_S` (default: 900 seconds, 15 minutes)
 - For each active topic, enqueues two jobs: `scrape_topic` (web sources) and `poll_rss_sources` (RSS feeds)
 - Prometheus metrics on port 8001
 - Includes Playwright browsers for JavaScript-rendered pages
