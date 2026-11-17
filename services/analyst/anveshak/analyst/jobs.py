@@ -42,7 +42,7 @@ from .embeddings import encode_text, load_encoder
 from .entity_minhash import compute_entity_minhash
 from .geocoding import geocode_and_store
 from .geocoding_backfill import backfill_geocoding
-from .identifiers import IDENTIFIER_TYPES, extract_identifiers_from
+from .identifiers import extract_identifiers_from
 from .keyword_alerts import check_keyword_alerts
 from .keywords import extract_keywords
 from .labeller import generate_label_for_cluster
@@ -71,9 +71,9 @@ from .stance import score_cluster
 from .templates import BUILTIN_TEMPLATES, ScamTemplate, match_templates
 from .translation import needs_translation, translate_to_english
 from .translation_progress import (
-    SQL_NER_ENTITY_TEXTS,
     chunk_budget,
     finish_translation,
+    item_minhash,
     next_offset,
 )
 
@@ -417,10 +417,9 @@ async def analyse_content(ctx: dict, content_item_id: str) -> None:
         identifier_matches: list = []
         if settings.identifier_extraction_enabled:
             platform = row["platform"] or ""
-            # The whole source text, not only the translated first chunk, and
-            # the translation for what only it exposes. Translation can mangle
-            # a UPI ID or a phone number, so the source is the reliable copy.
-            identifier_matches = extract_identifiers_from([clean_text, translated_text], platform)
+            # The whole source text, not only the translated first chunk. The
+            # translation adds only what needs an English context word.
+            identifier_matches = extract_identifiers_from(clean_text, translated_text, platform)
             if identifier_matches:
                 analyst_identifiers_extracted_total.inc(len(identifier_matches))
 
@@ -671,12 +670,8 @@ async def translate_chunk(ctx: dict, content_item_id: str, offset: int) -> None:
                 # The fingerprint of the whole item: every NER entity already
                 # stored plus this chunk's, written in the same UPDATE that
                 # makes the item visible to clustering.
-                stored = await conn.fetch(
-                    SQL_NER_ENTITY_TEXTS, content_item_id, sorted(IDENTIFIER_TYPES)
-                )
-                minhash = compute_entity_minhash(
-                    [r["entity_text"] for r in stored] + [e.entity_text for e in entities],
-                    settings.minhash_num_perm,
+                minhash = await item_minhash(
+                    conn, content_item_id, also=[e.entity_text for e in entities]
                 )
             status = await conn.execute(
                 SQL_APPEND_CHUNK,

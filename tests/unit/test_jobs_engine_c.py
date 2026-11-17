@@ -203,10 +203,10 @@ class TestAnalyseContentCallsExtractIdentifiers:
         # The source text and the translation, which is None for English.
         mock_extract.assert_called_once()
         call_args = mock_extract.call_args
-        assert call_args.args[0] == [row["clean_text"], None], (
+        assert call_args.args[:2] == (row["clean_text"], None), (
             "extract_identifiers_from should receive the source text and the translation"
         )
-        assert call_args.args[1] == "telegram", (
+        assert call_args.args[2] == "telegram", (
             "extract_identifiers should receive platform from source"
         )
 

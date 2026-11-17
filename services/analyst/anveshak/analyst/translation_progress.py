@@ -71,10 +71,17 @@ def chunk_budget(offset: int) -> int:
     return min(settings.translation_max_chars, settings.translation_max_total_chars - offset)
 
 
-async def item_minhash(conn: DBConnection, content_item_id: str) -> list[int] | None:
-    """The entity MinHash over every NER entity stored for the item."""
+async def item_minhash(
+    conn: DBConnection, content_item_id: str, also: list[str] | None = None
+) -> list[int] | None:
+    """The entity MinHash over every NER entity stored for the item.
+
+    also adds entity texts not stored yet, such as those of the chunk whose
+    UPDATE completes the item in the same statement.
+    """
     rows = await conn.fetch(SQL_NER_ENTITY_TEXTS, content_item_id, sorted(IDENTIFIER_TYPES))
-    return compute_entity_minhash([r["entity_text"] for r in rows], settings.minhash_num_perm)
+    texts = [r["entity_text"] for r in rows] + list(also or [])
+    return compute_entity_minhash(texts, settings.minhash_num_perm)
 
 
 async def finish_translation(

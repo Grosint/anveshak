@@ -272,7 +272,8 @@ async def test_translation_chinese(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_A["zh"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -300,7 +301,8 @@ async def test_translation_russian(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_B["ru"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -328,7 +330,8 @@ async def test_translation_hindi(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_A["hi"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -356,7 +359,8 @@ async def test_translation_bengali(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_B["bn"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -463,7 +467,8 @@ async def test_yake_on_translated(pool) -> tuple[dict, str | None]:
 
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(NARRATIVE_A["zh"]["text"], "zh")
+        result = translate_to_english(NARRATIVE_A["zh"]["text"], "zh")
+        translated = result.text if result else None
         if translated is None:
             return _result(
                 "yake_on_translated", False, "translation returned None", time.monotonic() - t0

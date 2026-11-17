@@ -41,6 +41,15 @@ def _gated() -> dict[str, str]:
         "scheduler.SQL_TRACKER_CANDIDATES": scheduler.SQL_TRACKER_CANDIDATES,
         "reporter.SQL_FETCH_RAG_CHUNKS": reporter_db.SQL_FETCH_RAG_CHUNKS,
         "reporter.SQL_FETCH_TRACKER_RAG_CHUNKS": reporter_db.SQL_FETCH_TRACKER_RAG_CHUNKS,
+        # A report is immutable once generated (rule 4), so its entity, map,
+        # evidence and source-brief sections must not snapshot a half item
+        # that its RAG and cluster sections leave out.
+        "reporter.SQL_FETCH_TOPIC_LOCATION_ENTITIES": (
+            reporter_db.SQL_FETCH_TOPIC_LOCATION_ENTITIES
+        ),
+        "reporter.SQL_REPORT_ENTITIES": reporter_db.SQL_REPORT_ENTITIES,
+        "reporter.SQL_REPORT_EVIDENCE_ITEMS": reporter_db.SQL_REPORT_EVIDENCE_ITEMS,
+        "reporter.SQL_SOURCE_CONTENT_FOR_BRIEF": reporter_db.SQL_SOURCE_CONTENT_FOR_BRIEF,
     }
 
 

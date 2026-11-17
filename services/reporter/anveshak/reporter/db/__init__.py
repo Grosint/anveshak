@@ -160,6 +160,7 @@ SQL_FETCH_TOPIC_LOCATION_ENTITIES = """
     JOIN content_items ci ON ee.content_item_id = ci.id
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+      AND ci.translation_pending_from IS NULL
       AND ee.entity_type IN ('GPE', 'LOC', 'FACILITY')
       AND ee.confidence >= 0.8
 """
@@ -535,6 +536,7 @@ SQL_REPORT_ENTITIES = """
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
       AND ee.confidence >= 0.75
+      AND ci.translation_pending_from IS NULL
       AND ee.entity_type NOT IN ('CARDINAL', 'ORDINAL', 'QUANTITY', 'DATE', 'TIME', 'PERCENT', 'MONEY')
     GROUP BY ee.entity_type, ee.entity_text
     ORDER BY COUNT(*) DESC
@@ -583,6 +585,7 @@ SQL_REPORT_EVIDENCE_ITEMS = """
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
       AND ci.clean_text IS NOT NULL
+      AND ci.translation_pending_from IS NULL
     ORDER BY ci.url, ci.captured_at DESC
     LIMIT 50
 """
@@ -765,6 +768,7 @@ SQL_SOURCE_CONTENT_FOR_BRIEF = """
            OR id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
       AND clean_text IS NOT NULL
       AND length(clean_text) > 20
+      AND translation_pending_from IS NULL
     ORDER BY captured_at DESC
     LIMIT $3
 """

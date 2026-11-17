@@ -45,6 +45,8 @@ class ContentItem(AuditedModel):
     # Offset in clean_text where the next translation chunk starts. None when
     # the translation is complete, which is when the item is clustered.
     translation_pending_from: Optional[int] = Field(default=None, ge=0)
+    # When the item entered the pending state or last advanced in it.
+    translation_pending_since: Optional[datetime] = None
     # Publication time as the platform stated it. None means the platform gave
     # none, and it stays None: captured_at is collection time, and conflating
     # the two is what made a timeline built on captured_at untruthful.

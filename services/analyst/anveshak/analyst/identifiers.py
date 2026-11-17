@@ -525,25 +525,35 @@ def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     return _extract(body, platform)
 
 
-def extract_identifiers_from(texts: list[str | None], platform: str = "") -> list[IdentifierMatch]:
-    """Identifiers found in any of texts, each (type, value) once.
+# The types whose pattern admits a match only beside an English context word.
+# Untranslated text rarely has that word, so for these alone a match found
+# only in the translation is kept.
+_CONTEXT_WORD_TYPES = frozenset({"PAN", "BANK_ACCOUNT"})
 
-    For an item read in its own script and in its English translation. The
-    source text is the one an identifier is reliably found in: translation can
-    mangle a UPI ID or a phone number, and covers only as much of the item as
-    has been translated. The translation adds what only it exposes, such as a
-    PAN whose context word is English there. Where both find a value, the
-    higher confidence is kept.
+
+def extract_identifiers_from(
+    source: str, translation: str | None, platform: str = ""
+) -> list[IdentifierMatch]:
+    """Identifiers of an item, read from its source text and its translation.
+
+    The source text is the reliable copy: it covers the whole item, and
+    translation can mangle a UPI ID or a phone number, so a value with one
+    wrong digit that only the translation shows would link sources falsely.
+    A match found only in the translation is therefore kept only for a type
+    that needs an English context word (PAN, bank account). Where both texts
+    find a value, it is kept once, at the higher confidence.
     """
     best: dict[tuple[str, str], IdentifierMatch] = {}
-    for text in texts:
-        if not text:
-            continue
-        for match in extract_identifiers(text, platform):
-            key = (match.identifier_type, match.normalized_value)
-            kept = best.get(key)
-            if kept is None or match.confidence > kept.confidence:
+    for match in extract_identifiers(source, platform):
+        best[(match.identifier_type, match.normalized_value)] = match
+    for match in extract_identifiers(translation or "", platform):
+        key = (match.identifier_type, match.normalized_value)
+        kept = best.get(key)
+        if kept is None:
+            if match.identifier_type in _CONTEXT_WORD_TYPES:
                 best[key] = match
+        elif match.confidence > kept.confidence:
+            best[key] = match
     return list(best.values())
 
 

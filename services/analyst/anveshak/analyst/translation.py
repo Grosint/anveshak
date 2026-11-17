@@ -154,9 +154,12 @@ class TranslationResult:
     """An English translation and how much of the source it covers.
 
     consumed_chars is the offset in the source just after the last source
-    char translated: the end of a whole sentence, or of the word-boundary cut
-    of the sentence that overran the budget. Translation of the rest resumes
-    at that offset.
+    char translated: the end of the last whole sentence that fit, or of the
+    word-boundary cut of a first sentence longer than the whole budget.
+    Translation of the rest resumes at that offset. One exception: a single
+    sentence with more token windows than translation_max_segments counts as
+    consumed whole, though only its first windows were translated, and
+    translation.segments_capped says so.
     """
 
     text: str

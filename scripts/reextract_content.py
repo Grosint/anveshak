@@ -110,6 +110,10 @@ SQL_UPDATE_TEXT = """
         narrative_cluster_id = NULL,
         translated_text = NULL,
         translation_model = NULL,
+        -- The pending offset points into the old text, and a queued
+        -- translate_chunk would otherwise translate the new text from it.
+        translation_pending_from = NULL,
+        translation_pending_since = NULL,
         topic_relevance_score = NULL,
         entity_minhash = NULL,
         stance = NULL,

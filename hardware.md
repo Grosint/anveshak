@@ -527,19 +527,27 @@ For OCR on scanned PDFs (image-only pages), add Tesseract + pytesseract.
 - Speed with one sentence per segment: **about 100s for a 1500-char Hindi item on CPU** (2026-11-17, 14 segments, batch 8 sorted by length, shared 4 cores). A live item took 160s end to end under contention, inside `job_timeout = 300` with little margin. Do not raise `TRANSLATION_MAX_CHARS` on CPU without raising the job timeout too, since it is the size of every chunk.
 - Superseded: "~4 min per article", measured 2026-04-17 before the char and token clamps existed
 - Model cold-load: ~25s on CPU from HF cache volume
-- Chunk size: `TRANSLATION_MAX_CHARS=1500` source chars per job (Chinese chars ≈ 1 token each, NLLB max 1024 tokens). Raised to 5000 on GPU, it cuts the number of chunks, not what is translated.
+- Chunk size: `TRANSLATION_MAX_CHARS=1500` source chars per job (Chinese chars ≈ 1 token each, NLLB max 1024 tokens).
+  Raised to 5000 on GPU, it cuts the number of chunks, not what is translated.
 - Chunked translation (2026-11-17): the whole item is translated, one chunk per job.
   `analyse_content` translates the first chunk; when text is left it sets `content_items.translation_pending_from` to the source offset the next chunk starts at, and enqueues `translate_chunk` on `arq:analyst`.
   Each `translate_chunk` translates the next chunk, appends it to `translated_text`, stores and geocodes its entities, and enqueues the next one.
   A chunk ends at the last whole sentence that fits, so no sentence is split between two chunks.
   The cap that bounded CPU per item is now the cap per job; before this, 1500 chars left 78% of live BBC Hindi text untranslated.
-- Chunk cost on CPU: about 100s for a 1500-char Hindi chunk (the per-segment figure above). A median item needs about 290s in total and the largest seen (17651 chars) about 1165s, in 12 to 14 jobs.
-- Total cap: `TRANSLATION_MAX_TOTAL_CHARS=20000` per item across all its chunks. Past it the rest is not translated and `translation.total_cap_reached` says so.
-- Chunk timeout: `TRANSLATION_CHUNK_TIMEOUT_S=240`, inside the worker's `job_timeout = 300`. A chunk past it, or one whose translation fails, is not retried (`max_tries=1`, ADR 0007 decision 7): the item is completed with the translation it has, and `translation.chunk_abandoned` logs at WARNING. The torch thread runs on until it returns; the timeout bounds the job, not the thread.
-- The gate: an item with a pending offset is held out of clustering, near-duplicate detection, tracker matching and RAG (`anveshak.quality_db.SQL_TRANSLATION_COMPLETE`), so it is clustered once, on the entities of its whole text. The entity MinHash is recomputed over all its entities on completion.
-- Head only, by design: the embedding (MiniLM reads 256 word pieces, which the first chunk fills), topic relevance, sentiment, keywords, the concern score and template matching. Identifiers are read from the whole source text in `analyse_content`, with Indic digits mapped to ASCII.
+- Chunk cost on CPU: about 100s for a 1500-char Hindi chunk (the per-segment figure above).
+  A median item needs about 290s in total and the largest seen (17651 chars) about 1165s, in 12 to 14 jobs.
+- Total cap: `TRANSLATION_MAX_TOTAL_CHARS=20000` per item across all its chunks.
+  Past it the rest is not translated and `translation.total_cap_reached` says so.
+- Chunk timeout: `TRANSLATION_CHUNK_TIMEOUT_S=240`, inside the worker's `job_timeout = 300`.
+  A chunk past it, or one whose translation fails, is not retried (`max_tries=1`, ADR 0007 decision 7): the item is completed with the translation it has, and `translation.chunk_abandoned` logs at WARNING.
+  The torch thread runs on until it returns; the timeout bounds the job, not the thread.
+- The gate: an item with a pending offset is held out of clustering, near-duplicate detection, tracker matching and RAG (`anveshak.quality_db.SQL_TRANSLATION_COMPLETE`), so it is clustered once, on the entities of its whole text.
+  The entity MinHash is recomputed over all its entities on completion.
+- Head only, by design: the embedding (MiniLM reads 256 word pieces, which the first chunk fills), topic relevance, sentiment, keywords, the concern score and template matching.
+  Identifiers are read from the whole source text in `analyse_content`, with Indic digits mapped to ASCII.
 - Sweep: the analyst scheduler re-enqueues the next chunk of an item that has not advanced for `TRANSLATION_PENDING_RESWEEP_S=1800`, and completes one that has not advanced for `TRANSLATION_PENDING_GIVE_UP_S=86400` (`translation.pending_given_up`, WARNING).
-- Throughput: chunks share the analyst worker's `ANALYST_MAX_JOBS` slots with new items, so a backlog of long items slows new analysis rather than needing a second resident NLLB copy (about 2.4 GB more). A dedicated translation worker, as ADR 0007 describes, is the step up when that contention shows.
+- Throughput: chunks share the analyst worker's `ANALYST_MAX_JOBS` slots with new items, so a backlog of long items slows new analysis rather than needing a second resident NLLB copy (about 2.4 GB more).
+  A dedicated translation worker, as ADR 0007 describes, is the step up when that contention shows.
 - Segmentation: one sentence per segment, never a whole passage. NLLB is sentence-level, and a 480-token passage dropped sentences and invented names (2026-11-16). `TRANSLATION_MAX_INPUT_TOKENS=160` caps each segment; a longer sentence is split into token windows. See `.agents/skills/learned/references/nllb-multi-sentence-passage-hallucinates.md`.
 - Batch: `TRANSLATION_BATCH_SIZE=8` segments per forward pass. Raise on GPU; on CPU each extra segment adds activation memory to every concurrent analyse job.
 - Segment cap: `TRANSLATION_MAX_SEGMENTS=64` per item. Each segment is a generate call of up to `TRANSLATION_MAX_TOKENS`, so text split into hundreds of tiny sentences would otherwise run past the job timeout. `translation.segments_capped` logs when it applies.
