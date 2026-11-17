@@ -559,7 +559,9 @@ def main() -> int:
     login_check, token = login()
     _p(login_check)
     if not token:
-        print("\nBLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
+        print(
+            "\nBLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*"
+        )
         return 1
 
     # -- Stage 2: Generate test fixtures --

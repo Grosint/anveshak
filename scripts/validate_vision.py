@@ -392,7 +392,9 @@ def main() -> int:
         if api_status != 200:
             print("BLOCKED: API not reachable. Fix: make up")
         else:
-            print("BLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
+            print(
+                "BLOCKED: Login failed. Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*"
+            )
         return 1
 
     # ------------------------------------------------------------------

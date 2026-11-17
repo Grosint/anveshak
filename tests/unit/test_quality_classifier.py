@@ -193,7 +193,10 @@ class TestScriptFairness:
         assert verdict(text) == ("good", "passed")
 
     def test_a_real_cjk_sentence_passes(self):
-        assert verdict("警方拒绝批准游行申请。该组织表示无论如何都会举行游行。") == ("good", "passed")
+        assert verdict("警方拒绝批准游行申请。该组织表示无论如何都会举行游行。") == (
+            "good",
+            "passed",
+        )
 
     def test_very_short_cjk_rejected_because_each_ideograph_is_one_word(self):
         """Pinned, not accidental: six ideographs are six words, under the floor of 8."""

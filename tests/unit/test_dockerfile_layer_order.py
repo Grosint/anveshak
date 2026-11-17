@@ -135,17 +135,17 @@ def test_only_project_installs_follow_the_source_copy(dockerfile: Path) -> None:
                 f"{command.strip()!r} runs after the source is copied; move it above "
                 "the source COPY or make it a --no-deps install of the project"
             )
-            assert (
-                "-r" not in words and "--requirement" not in words
-            ), f"{command.strip()!r} installs requirements after the source COPY"
+            assert "-r" not in words and "--requirement" not in words, (
+                f"{command.strip()!r} installs requirements after the source COPY"
+            )
 
 
 @pytest.mark.parametrize("dockerfile", PYTHON_DOCKERFILES, ids=lambda p: p.parent.name)
 def test_uv_keeps_its_cache_between_builds(dockerfile: Path) -> None:
     lines = _builder_stage(dockerfile)
-    assert not any(
-        "UV_NO_CACHE=1" in line for line in lines
-    ), "UV_NO_CACHE=1 throws the wheel cache away, so every rebuild downloads again"
+    assert not any("UV_NO_CACHE=1" in line for line in lines), (
+        "UV_NO_CACHE=1 throws the wheel cache away, so every rebuild downloads again"
+    )
     for line in lines:
         if line.startswith("RUN ") and "uv pip install" in line:
             assert UV_CACHE_MOUNT in line, f"{line!r} does not mount the uv cache"

@@ -133,7 +133,11 @@ def login() -> tuple[Check, str | None]:
 
     passed = bool(token)
     return Check(
-        "Login", passed, "OK" if passed else "no access_token - check ANVESHAK_DEMO_ANALYST_* names an existing analyst"
+        "Login",
+        passed,
+        "OK"
+        if passed
+        else "no access_token - check ANVESHAK_DEMO_ANALYST_* names an existing analyst",
     ), token
 
 
@@ -442,7 +446,9 @@ def main() -> int:
             print("  Fix: make up")
         else:
             print("BLOCKED: Login failed — demo credentials may not be seeded.")
-            print("  Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
+            print(
+                "  Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*"
+            )
         return 1
 
     # Fetch all metrics in one call

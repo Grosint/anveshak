@@ -293,7 +293,9 @@ def main() -> int:
     if not token:
         print()
         print("BLOCKED: Login failed — cannot query vector-health endpoint.")
-        print("  Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*")
+        print(
+            "  Fix: make create-superadmin, create an analyst in the workbench, put it in ANVESHAK_DEMO_ANALYST_*"
+        )
         return 1
 
     # Fetch vector health metrics

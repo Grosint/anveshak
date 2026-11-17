@@ -291,9 +291,9 @@ class TestInstall:
         assert result.returncode == 1
         assert "previous config is back and passes nginx -t" in result.stderr
         assert host.site.read_text() == previous
-        assert (
-            host.log.read_text().count("reload-or-restart") == reloads
-        ), "reloaded a rejected config"
+        assert host.log.read_text().count("reload-or-restart") == reloads, (
+            "reloaded a rejected config"
+        )
 
     def test_invalid_domain_stops_before_any_sudo(self, host):
         result = host.run("install", domain="evil.in; include /etc/shadow")
