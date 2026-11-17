@@ -6,8 +6,10 @@ and each poll stored a fresh copy. Such an item mixes unrelated stories, so its
 entities, its cluster and its signals are wrong, and it cannot be repaired by
 re-analysis: the fix is a row per post, which the scraper now writes.
 
-A bundle is an item whose URL path contains /live/ and whose URL has no
-#post- fragment, which every split post carries.
+A bundle is an RSS item whose URL path has a segment named live and whose
+URL has no fragment. Split BBC posts carry a #post-asset fragment. A post from
+another outlet may be stored under its own path rather than a fragment, so
+read the listing before confirming: the confirmation is only a count.
 
 Run this only after the live-blog split is deployed, or the next poll stores
 the bundle again.
@@ -21,8 +23,10 @@ reports lose a live link.
     uv run python scripts/delete_bundled_live_items.py --execute
 
 --execute asks for the number of rows to be typed back before it deletes. It
-deletes in one transaction, children first, then recounts each cluster a
-deleted row belonged to, the same recount apply_verdict runs.
+first writes every row to be deleted, with its entities, to a JSONL archive
+(--archive-dir, default the current directory), then deletes in one
+transaction, children first, and recounts each cluster a deleted row belonged
+to, the same recount apply_verdict runs.
 
 POSTGRES_URL is required.
 """
@@ -31,20 +35,38 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 from anveshak.db import DBConnection, create_db_pool
 from anveshak.quality_db import SQL_RECOUNT_CLUSTER
 
 # The host, then any path segments, then a segment named live.
 SQL_SELECT_BUNDLES = r"""
-    SELECT id, url, length(clean_text) AS chars, created_at, narrative_cluster_id
-    FROM content_items
-    WHERE url ~ '^https?://[^/?#]+/([^?#]*/)?live/'
-      AND strpos(url, '#post-') = 0
-    ORDER BY created_at
+    SELECT ci.id, ci.url, length(ci.clean_text) AS chars, ci.created_at,
+           ci.narrative_cluster_id
+    FROM content_items ci
+    JOIN sources s ON s.id = ci.source_id
+    WHERE s.platform = 'rss'
+      AND ci.url ~ '^https?://[^/?#]+/([^?#]*/)?live(/|$|\?)'
+      AND strpos(ci.url, '#') = 0
+    ORDER BY ci.created_at
+"""
+
+# What is archived per row before it is deleted: the row and its entities.
+SQL_ARCHIVE_ROWS = """
+    SELECT to_jsonb(ci) - 'embedding' AS item,
+           COALESCE(
+               (SELECT jsonb_agg(to_jsonb(ee)) FROM extracted_entities ee
+                WHERE ee.content_item_id = ci.id),
+               '[]'::jsonb
+           ) AS entities
+    FROM content_items ci
+    WHERE ci.id = ANY($1::text[])
 """
 
 # Every table that references content_items, children of children first. All
@@ -145,6 +167,19 @@ async def plan_deletion(conn: DBConnection) -> Plan:
     return Plan(bundles=bundles, dependents=dependents, reports=reports)
 
 
+async def archive_bundles(conn: DBConnection, plan: Plan, archive_dir: Path) -> Path:
+    """Write every planned row, with its entities, to a JSONL file. Returns its path."""
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = archive_dir / f"bundled_live_items-{stamp}.jsonl"
+    rows = await conn.fetch(SQL_ARCHIVE_ROWS, plan.ids)
+    with path.open("w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps({"item": row["item"], "entities": row["entities"]}, default=str))
+            out.write("\n")
+    return path
+
+
 async def delete_bundles(conn: DBConnection, plan: Plan) -> int:
     """Delete the planned rows in one transaction and recount their clusters.
 
@@ -174,7 +209,7 @@ def render(plan: Plan) -> str:
     return "\n".join(lines)
 
 
-async def _main(execute: bool) -> int:
+async def _main(execute: bool, archive_dir: Path) -> int:
     postgres_url = os.environ.get("POSTGRES_URL")
     if not postgres_url:
         print("POSTGRES_URL is not set; refusing to guess a database.", file=sys.stderr)
@@ -193,6 +228,8 @@ async def _main(execute: bool) -> int:
             if typed != str(len(plan.bundles)):
                 print("confirmation did not match; nothing deleted.")
                 return 1
+            archive = await archive_bundles(conn, plan, archive_dir)
+            print(f"archived {len(plan.bundles)} row(s) to {archive}")
             deleted = await delete_bundles(conn, plan)
             print(f"deleted {deleted} content item(s).")
     finally:
@@ -203,8 +240,11 @@ async def _main(execute: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--execute", action="store_true", help="delete after confirmation")
+    parser.add_argument(
+        "--archive-dir", type=Path, default=Path("."), help="where the JSONL archive is written"
+    )
     args = parser.parse_args()
-    return asyncio.run(_main(args.execute))
+    return asyncio.run(_main(args.execute, args.archive_dir))
 
 
 if __name__ == "__main__":

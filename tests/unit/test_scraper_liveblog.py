@@ -21,6 +21,7 @@ _FIXTURE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "article_extraction" / "bbc_hindi_live.html"
 )
 _PAGE_URL = "https://www.bbc.co.uk/hindi/live/cry869y1j9d9t"
+_EXAMPLE_PAGE = "https://a.example/l"
 
 
 def _page(*nodes: object) -> str:
@@ -35,14 +36,44 @@ def _post(post_id: str, body: str = "A post body.", **extra: object) -> dict:
 
 
 class TestParseLiveBlog:
+    @pytest.mark.parametrize(
+        ("post_id", "stored"),
+        [
+            ("https://a.example/l#7", "https://a.example/l#7"),
+            ("https://a.example/l/post/7", "https://a.example/l/post/7"),
+            ("https://mirror.example/l#7", "https://a.example/l#7"),
+            ("https://gov.example/press/release-7", None),
+            ("https://mirror.example/other#7", None),
+            ("https://a.example/" + "x" * 3000, None),
+        ],
+    )
+    def test_post_url_is_anchored_to_the_page_host(self, post_id, stored):
+        page = _page({"@type": "LiveBlogPosting", "liveBlogUpdate": [_post(post_id)]})
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
+        assert live is not None
+        assert [p.url for p in live.posts] == ([stored] if stored else [])
+
+    def test_deeply_nested_jsonld_is_skipped_not_raised(self):
+        nested = "[" * 200_000 + "]" * 200_000
+        page = (
+            f'<html><head><script type="application/ld+json">{nested}</script>'
+            f'<script type="application/ld+json">'
+            f"{json.dumps({'@type': 'LiveBlogPosting', 'liveBlogUpdate': [_post('https://a.example/l#1')]})}"
+            "</script></head></html>"
+        )
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
+        assert live is not None and len(live.posts) == 1
+
     def test_bbc_live_page_yields_every_post(self):
         live = parse_live_blog(_FIXTURE.read_text(encoding="utf-8"), _PAGE_URL)
 
         assert live is not None
         assert len(live.posts) == 11
         first = live.posts[0]
+        # The ids name bbc.com; the page was fetched from bbc.co.uk, and the
+        # post is stored on the page's own host.
         assert first.url == (
-            "https://www.bbc.com/hindi/live/cry869y1j9d9t"
+            "https://www.bbc.co.uk/hindi/live/cry869y1j9d9t"
             "#post-asset:945237d5-054c-4848-83ef-18dc964ace15"
         )
         assert first.title.startswith("जनता")
@@ -53,11 +84,11 @@ class TestParseLiveBlog:
 
     def test_article_page_is_not_a_live_blog(self):
         page = _page({"@type": "NewsArticle", "headline": "x", "articleBody": "y"})
-        assert parse_live_blog(page) is None
+        assert parse_live_blog(page, _EXAMPLE_PAGE) is None
 
     def test_page_without_jsonld_is_not_a_live_blog(self):
-        assert parse_live_blog("<html><body>text</body></html>") is None
-        assert parse_live_blog("") is None
+        assert parse_live_blog("<html><body>text</body></html>", _EXAMPLE_PAGE) is None
+        assert parse_live_blog("", _EXAMPLE_PAGE) is None
 
     def test_live_blog_inside_graph(self):
         page = _page(
@@ -71,7 +102,7 @@ class TestParseLiveBlog:
                 ]
             }
         )
-        live = parse_live_blog(page)
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
         assert live is not None
         assert [p.url for p in live.posts] == ["https://a.example/l#1"]
 
@@ -88,13 +119,13 @@ class TestParseLiveBlog:
                 ],
             }
         )
-        live = parse_live_blog(page)
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
         assert live is not None
         assert [p.url for p in live.posts] == ["https://a.example/l#1"]
 
     def test_declared_live_blog_with_no_readable_post_is_empty_not_none(self):
         page = _page({"@type": "LiveBlogPosting", "liveBlogUpdate": [{"@type": "BlogPosting"}]})
-        live = parse_live_blog(page)
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
         assert live is not None
         assert live.posts == ()
 
@@ -107,13 +138,13 @@ class TestParseLiveBlog:
                 ],
             }
         )
-        live = parse_live_blog(page)
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
         assert live is not None
         assert live.posts[0].published_at is None
 
     def test_unparseable_jsonld_is_ignored(self):
         page = '<html><head><script type="application/ld+json">{not json</script></head></html>'
-        assert parse_live_blog(page) is None
+        assert parse_live_blog(page, _EXAMPLE_PAGE) is None
 
 
 # ---------------------------------------------------------------------------
@@ -121,12 +152,19 @@ class TestParseLiveBlog:
 # ---------------------------------------------------------------------------
 
 
-def _resolve(page_html: str | None, text: str | None = None):
+def _resolve(
+    page_html: str | None,
+    text: str | None = None,
+    *,
+    url: str = _PAGE_URL,
+    raw_text: str = "Short summary.",
+    published_at=None,
+):
     from anveshak.scraper import rss as rss_module
     from anveshak.scraper.fetch import FetchedArticle
     from anveshak.scraper.rss import RssItem
 
-    entry = RssItem(url=_PAGE_URL, title="Live", raw_text="Short summary.")
+    entry = RssItem(url=url, title="Live", raw_text=raw_text, published_at=published_at)
     page = FetchedArticle(text=text, html=page_html)
 
     async def _run():
@@ -156,8 +194,47 @@ class TestRssLiveBlog:
         assert log.warning.call_args.args[0] == "scraper.liveblog_unparsed"
 
     def test_failed_fetch_marks_the_feed_body_as_fallback(self):
-        items = _resolve(None, text=None)
+        items = _resolve(None, text=None, url="https://a.example/news/story-1")
 
         assert len(items) == 1
         assert items[0].raw_text == "Short summary."
         assert items[0].body_is_feed_fallback is True
+
+    def test_failed_live_page_fetch_stores_nothing_under_the_page_url(self):
+        with patch("anveshak.scraper.rss.log") as log:
+            items = _resolve(None, text=None)
+
+        assert items == []
+        assert log.warning.call_args.args[0] == "scraper.liveblog_fetch_failed"
+
+    def test_live_page_is_fetched_even_with_a_full_dated_feed_body(self):
+        from datetime import UTC, datetime
+
+        items = _resolve(
+            _FIXTURE.read_text(encoding="utf-8"),
+            raw_text="A feed body long enough to need no fetch. " * 20,
+            published_at=datetime(2026, 11, 17, tzinfo=UTC),
+        )
+
+        assert len(items) == 11
+
+    def test_live_path_page_without_live_blog_jsonld_is_an_article(self):
+        page = _page({"@type": "NewsArticle", "headline": "x"})
+        items = _resolve(page, text="An ordinary article body. " * 40)
+
+        assert len(items) == 1 and items[0].url == _PAGE_URL
+
+
+@pytest.mark.parametrize(
+    ("url", "live"),
+    [
+        ("https://www.bbc.co.uk/hindi/live/cry869y1j9d9t", True),
+        ("https://example.com/news/live", True),
+        ("https://example.com/news/live-updates-1", False),
+        ("https://example.com/articles/x?from=/live/", False),
+    ],
+)
+def test_looks_like_live_page(url: str, live: bool):
+    from anveshak.scraper.liveblog import looks_like_live_page
+
+    assert looks_like_live_page(url) is live

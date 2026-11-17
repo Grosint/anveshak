@@ -36,6 +36,7 @@ _MAX_JSONLD_SCRIPT_CHARS = 4 * 1024 * 1024
 _MAX_JSONLD_NESTING = 16
 _MAX_POST_BODY_CHARS = 64 * 1024
 _MAX_HEADLINE_CHARS = 1024
+_MAX_POST_URL_CHARS = 2048
 
 _LIVE_BLOG_TYPE = "liveblogposting"
 _POST_TYPES = {"blogposting", "newsarticle", "article", "socialmediaposting"}
@@ -91,7 +92,10 @@ def _jsonld_payloads(html: str, page_url: str) -> list[Any]:
             continue
         try:
             payloads.append(json.loads(text))
-        except ValueError:
+        except (ValueError, RecursionError):
+            # A payload nested deeply enough exhausts the parser's recursion
+            # well inside the size cap, and RecursionError is not a ValueError.
+            # Uncaught, one hostile page would fail its whole feed every poll.
             log.info("liveblog.jsonld_unparseable", url=page_url)
     return payloads
 
@@ -138,19 +142,33 @@ def _parse_published(value: Any) -> Optional[datetime]:
     return parsed.astimezone(UTC)
 
 
-def _post_url(value: Any) -> Optional[str]:
-    if not isinstance(value, str):
+def _post_url(value: Any, page_url: str) -> Optional[str]:
+    """The URL a post is stored under, anchored to the page it was read from.
+
+    The page chooses its posts' ids, so an id is never trusted to name a host:
+    a hostile page could otherwise store posts under another outlet's or a
+    government domain, with this source's attribution. An id on the page's
+    own host is kept as it is. An id on another host is kept only as a
+    fragment of the page's own path, and is rebuilt on the page URL: BBC
+    serves a live page from bbc.co.uk whose posts' ids name bbc.com.
+    """
+    if not isinstance(value, str) or len(value) > _MAX_POST_URL_CHARS:
         return None
-    parsed = urlparse(value.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    post = urlparse(value.strip())
+    page = urlparse(page_url)
+    if post.scheme not in {"http", "https"} or not post.netloc or not page.netloc:
         return None
-    return value.strip()
+    if post.netloc.lower() == page.netloc.lower():
+        return value.strip()
+    if post.fragment and post.path.rstrip("/") == page.path.rstrip("/"):
+        return page._replace(fragment=post.fragment).geturl()
+    return None
 
 
-def _parse_post(node: Any) -> Optional[LivePost]:
+def _parse_post(node: Any, page_url: str) -> Optional[LivePost]:
     if not isinstance(node, dict) or not (_types(node) & _POST_TYPES):
         return None
-    url = _post_url(node.get("@id")) or _post_url(node.get("url"))
+    url = _post_url(node.get("@id"), page_url) or _post_url(node.get("url"), page_url)
     body = _clean(node.get("articleBody"), _MAX_POST_BODY_CHARS)
     if url is None or not body:
         return None
@@ -162,11 +180,21 @@ def _parse_post(node: Any) -> Optional[LivePost]:
     )
 
 
-def parse_live_blog(html: str, page_url: str = "") -> Optional[LiveBlog]:
+def looks_like_live_page(url: str) -> bool:
+    """True when the URL path has a segment named live, as live pages do.
+
+    Only a hint for whether to fetch the page and look: a page is a live blog
+    when its JSON-LD says so, never because of its URL.
+    """
+    return "live" in urlparse(url).path.lower().split("/")
+
+
+def parse_live_blog(html: str, page_url: str) -> Optional[LiveBlog]:
     """Return the page's live-blog posts, or None if it is not a live blog.
 
-    A post is kept only with an http(s) ``@id`` (or ``url``) and a non-empty
-    ``articleBody``; the id is what makes the post addressable on its own.
+    A post is kept only with a non-empty ``articleBody`` and an ``@id`` (or
+    ``url``) that _post_url can anchor to page_url, the URL the page was
+    fetched from; the id is what makes the post addressable on its own.
     Posts are returned in the order the page lists them, with a repeated URL
     kept once.
     """
@@ -186,7 +214,7 @@ def parse_live_blog(html: str, page_url: str = "") -> Optional[LiveBlog]:
         updates = updates if isinstance(updates, list) else [updates]
         for node in updates:
             listed += 1
-            post = _parse_post(node)
+            post = _parse_post(node, page_url)
             if post is None or post.url in seen:
                 continue
             seen.add(post.url)
@@ -200,6 +228,6 @@ def parse_live_blog(html: str, page_url: str = "") -> Optional[LiveBlog]:
             url=page_url,
             listed=listed,
             kept=len(posts),
-            reason="post without an http(s) @id or an articleBody, or a repeat",
+            reason="post without an articleBody, an id on the page's host, or a repeat",
         )
     return LiveBlog(posts=tuple(posts))

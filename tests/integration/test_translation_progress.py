@@ -9,6 +9,7 @@ downgrade really stops a queued chunk.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -245,11 +246,11 @@ def _script(name: str):
 
 
 async def test_bundled_live_items_are_found_and_deleted_children_first(
-    db_pool, make_topic, make_source
+    db_pool, make_topic, make_source, tmp_path
 ):
     script = _script("delete_bundled_live_items")
     topic_id = await make_topic(name=f"Test Topic live {uuid.uuid4().hex[:6]}")
-    source_id = await make_source()
+    source_id = await make_source(platform="rss")
     tag = uuid.uuid4().hex[:8]
     cluster_id = f"cluster-{uuid.uuid4()}"
     async with db_pool.acquire() as conn:
@@ -299,6 +300,7 @@ async def test_bundled_live_items_are_found_and_deleted_children_first(
         assert plan.dependents["extracted_entities"] >= 1
 
         only_ours = script.Plan(bundles=tuple(ours), dependents={}, reports=())
+        archive = await script.archive_bundles(conn, only_ours, tmp_path)
         assert await script.delete_bundles(conn, only_ours) == 1
 
         remaining = {
@@ -316,6 +318,11 @@ async def test_bundled_live_items_are_found_and_deleted_children_first(
     assert remaining == {post, article}
     assert orphans == 0
     assert count == 1
+    (line,) = archive.read_text(encoding="utf-8").splitlines()
+    archived = json.loads(line)
+    assert archived["item"]["id"] == bundle
+    assert "embedding" not in archived["item"]
+    assert [e["entity_text"] for e in archived["entities"]] == ["Delhi"]
 
 
 async def test_retranslate_resets_and_enqueues(db_pool, make_topic, make_source):

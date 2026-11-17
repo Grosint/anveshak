@@ -50,7 +50,7 @@ from .fetch import (
     fetch_article,
     fetch_html,
 )
-from .liveblog import parse_live_blog
+from .liveblog import looks_like_live_page, parse_live_blog
 from .publication_time import (
     SIGNAL_FEED_PUBLISHED,
     SIGNAL_FEED_UPDATED,
@@ -315,7 +315,7 @@ def _date_from_article(
     return extracted.instant, extracted.signal
 
 
-def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem]]:
+async def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem]]:
     """One item per post when the page is a live blog, else None.
 
     A page that declares a live blog and yields no post is not stored at all,
@@ -324,7 +324,9 @@ def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem
     """
     if not article.html:
         return None
-    live_blog = parse_live_blog(article.html, url)
+    # Off the event loop: the page is up to the fetch bound of adversarial
+    # markup and JSON, and parsing it inline would stall every other job.
+    live_blog = await asyncio.to_thread(parse_live_blog, article.html, url)
     if live_blog is None:
         return None
     if not live_blog.posts:
@@ -364,12 +366,24 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
 
     needs_body = len(body) < settings.rss_full_text_min_chars
     needs_date = published_at is None
+    # A live page is fetched even when the feed gave a body and a date, since
+    # only the page says which posts it holds. Stored from the feed alone it
+    # would be one item under the page URL, the bundle the split prevents.
+    maybe_live = looks_like_live_page(item.url)
 
-    if needs_body or needs_date:
+    if needs_body or needs_date or maybe_live:
         article = await _fetch_article(item.url, limiter, document_only=not needs_body)
-        posts = _live_blog_items(article, item.url)
+        posts = await _live_blog_items(article, item.url)
         if posts is not None:
             return posts
+        if maybe_live and not article.html:
+            # Not stored under the page URL: the next poll fetches it again.
+            log.warning(
+                "scraper.liveblog_fetch_failed",
+                url=item.url,
+                reason="live page could not be fetched, so its posts are unknown",
+            )
+            return []
         if needs_body:
             fetched = body_from_article(article, item.url)
             if fetched is not None:
