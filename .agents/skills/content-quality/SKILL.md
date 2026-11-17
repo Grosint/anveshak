@@ -106,6 +106,10 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
   The waiver waives that rule only: every other rule still runs, so a long paywall page or repeated menu is still rejected
   Below 500 chars the ratio check is useful (short text from heavy page = likely nav fragment)
   See: `.agents/skills/learned/references/rss-fetch-paywall-validation.md`, `.agents/skills/learned/references/quality-ratio-bypass-on-length.md`
+- A feed body past a minimum length is not the article: outlets put 200-260 char teasers in feeds
+  Feed bar (`rss_feed_full_text_min_chars`, 1000) sits above the fetched-body bar (`rss_full_text_min_chars`, 200)
+  A fetched body must also beat the feed body; `labels.body_source` records `page` or `feed`
+  See: `.agents/skills/learned/references/feed-summary-over-minimum-is-not-the-article.md`
 
 ## NLP Results in Labels JSONB
 

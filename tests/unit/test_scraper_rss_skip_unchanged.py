@@ -9,6 +9,8 @@ Bugs caught:
      the outlet announced never produces a new item (rule 3).
   3. An entry stored only from its feed summary is skipped, so its full body is
      never fetched.
+  5. A feed teaser past the fetched-body bar is taken as the whole article, so
+     the skip is never consulted and the page is never fetched.
   4. A failing lookup stops the feed rather than reading every entry as before.
 
 pytest.mark.unit - no DB, no Redis, no network.
@@ -31,7 +33,9 @@ pytestmark = pytest.mark.unit
 
 _STORED_AT = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
 _SHORT = "Short summary."
-_LONG = "word " * 100  # well past rss_full_text_min_chars
+_LONG = "word " * 300  # well past rss_feed_full_text_min_chars
+# Past the fetched-body bar and short of the feed bar: the teaser outlets carry.
+_TEASER = "word " * 50
 
 
 def _item(
@@ -89,6 +93,13 @@ def _stored(*, has_full_body: bool = True, last_stored_at: datetime = _STORED_AT
             False,
         ),
         ("stored as summary only", _item(), _stored(has_full_body=False), True),
+        ("teaser, page body stored", _item(raw_text=_TEASER), _stored(), False),
+        (
+            "teaser, only the teaser stored",
+            _item(raw_text=_TEASER),
+            _stored(has_full_body=False),
+            True,
+        ),
         (
             "possible live page",
             _item(url="https://example.com/live/india-news-live-updates"),

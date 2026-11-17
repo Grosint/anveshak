@@ -63,7 +63,7 @@ async def test_replacement_stores_the_new_verdict_and_enqueues(db_pool, make_top
 
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT content_quality, quality_gate, quality_ruleset, embedding "
+            "SELECT content_quality, quality_gate, quality_ruleset, embedding, labels "
             "FROM content_items WHERE id = $1",
             item,
         )
@@ -78,6 +78,10 @@ async def test_replacement_stores_the_new_verdict_and_enqueues(db_pool, make_top
     assert row["embedding"] is None
     assert entities == 0
     arq.enqueue_job.assert_awaited_once()
+    # The new body is the fetched page, and the RSS skip (ADR 0013) reads that
+    # from the labels. The labels the row already carried are kept.
+    assert row["labels"]["body_source"] == "page"
+    assert row["labels"]["classification"] == TEST_LABELS["classification"]
 
 
 async def test_duplicate_is_an_override_that_clears_derived_data(db_pool, make_topic, make_source):

@@ -11,12 +11,17 @@ Body per entry:
      presence of text: one surveyed outlet emits a content element on every item
      and never fills it, and its empty wrapper is longer in markup than the
      threshold it has to clear in words.
-  3. Below rss_full_text_min_chars of text, fetch the article from the
+  3. Below rss_feed_full_text_min_chars of text, fetch the article from the
      publisher, subject to robots.txt and the per-domain gap a crawl would give.
-  4. A failed or paywalled fetch falls back to the feed body. An entry is never
-     discarded while it still has text, and never stored while it has none.
-     The fallback is marked, so the writer can skip it when the full article
-     is already stored for the same URL.
+     The bar is well above a teaser's length: outlets put 200 to 260 characters
+     of summary in a feed, and taking that as the article stored teasers.
+  4. The fetched body is used only when it clears rss_full_text_min_chars, is
+     not a paywall, and is longer than the feed body. Otherwise the item falls
+     back to the feed body, logged as rss.body_feed_fallback with the reason.
+     An entry is never discarded while it still has text, and never stored
+     while it has none. The fallback is marked, so the writer can skip it when
+     the full article is already stored for the same URL, and every item
+     records in body_source whether its body is the page or the feed.
   5. A fetched page that declares a schema.org LiveBlogPosting yields one item
      per post rather than one item bundling every post. See liveblog.py.
 
@@ -34,7 +39,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Protocol
+from typing import Any, Final, Literal, Optional, Protocol
 
 import structlog
 from anveshak.net.safe_fetch import fetch_bytes
@@ -81,6 +86,18 @@ _MAX_FEED_BYTES = 16 * 1024 * 1024
 _MAX_ARTICLE_DOCUMENT_CHARS = 4 * 1024 * 1024
 
 
+# Where an item's body came from, recorded in its labels under this key.
+# SQL_STORED_RSS_ENTRIES in jobs.py reads the key and the page value as
+# literals; a test there pins them to these constants.
+BodySource = Literal["page", "feed"]
+BODY_SOURCE_LABEL: Final = "body_source"
+BODY_SOURCE_PAGE: Final[BodySource] = "page"
+BODY_SOURCE_FEED: Final[BodySource] = "feed"
+# An exception's text is logged up to this length. A browser error embeds
+# its whole call log, which buries every other line of the job's log.
+_MAX_LOGGED_ERROR_CHARS = 500
+
+
 class _RateLimiter(Protocol):
     """The per-domain gap enforcer. DomainRateLimiter satisfies this."""
 
@@ -98,11 +115,16 @@ class RssItem:
     # Which evidence produced published_at, so an analyst can weigh it. None
     # exactly when published_at is None.
     published_at_signal: Optional[str] = None
-    # True when the article fetch was needed and failed, so raw_text is the
-    # short feed body. The writer skips such an item when the full article
+    # True when the article fetch was needed and gave no usable body, so
+    # raw_text is the short feed body. The writer skips such an item when the full article
     # is already stored for the same URL, rather than storing a second, shorter
     # copy of the same story.
     body_is_feed_fallback: bool = False
+    # Where raw_text came from: BODY_SOURCE_PAGE when it is the fetched page,
+    # BODY_SOURCE_FEED when it is what the feed carried, whether the feed body
+    # was long enough or the fetch fell back to it. Stored in the labels, so the
+    # skip in ADR 0013 can tell a stored teaser from a short real article.
+    body_source: BodySource = BODY_SOURCE_FEED
     # The latest time the feed gives for the entry, the later of published and
     # updated. Only the change stamp a poll compares with what it stored, never
     # the Publication Time. None when the feed gives no date.
@@ -115,8 +137,9 @@ class StoredEntry:
 
     # The newest created_at among the rows stored under the URL.
     last_stored_at: datetime
-    # True when one of those rows holds a body of at least
-    # rss_full_text_min_chars, so a fetch would not be for the body.
+    # True when one of those rows holds a full body: one fetched from the page,
+    # or one as long as a feed carrying the whole article gives. Decided in
+    # SQL_STORED_RSS_ENTRIES, so a stored teaser is read again.
     has_full_body: bool
 
 
@@ -327,23 +350,55 @@ async def _fetch_article(
             return FetchedArticle(text=None, html=await fetch_html(url))
         return await fetch_article(url)
     except Exception as exc:
-        log.debug("rss.article_fetch_failed", url=url, error=str(exc))
+        log.warning(
+            "rss.article_fetch_failed",
+            url=url,
+            error_type=type(exc).__name__,
+            error=str(exc)[:_MAX_LOGGED_ERROR_CHARS],
+        )
         return FetchedArticle(text=None, html=None)
 
 
-def body_from_article(article: FetchedArticle, url: str) -> Optional[str]:
-    """Return the fetched body if it is usable, else None.
+# Why a fetched page body was refused and the feed body kept, as logged.
+# fetch_failed means no page text at all: a fetch that raised, a URL refused
+# by the address guard or robots.txt, or an extraction that found no text.
+FALLBACK_FETCH_FAILED = "fetch_failed"
+FALLBACK_TOO_SHORT = "too_short"
+FALLBACK_PAYWALL = "paywall"
+FALLBACK_NOT_LONGER_THAN_FEED = "not_longer_than_feed"
 
-    A paywall interstitial is longer than the threshold and is not the article,
-    so it is refused here rather than stored as one.
+
+def _judge_fetched_body(
+    article: FetchedArticle, url: str, feed_chars: int
+) -> tuple[Optional[str], Optional[str]]:
+    """Return (body, None) when the fetched body is usable, else (None, reason).
+
+    Usable means it clears rss_full_text_min_chars, is not a paywall, and is
+    longer than the feed_chars of body the feed already gave. A page whose
+    extraction kept only its standfirst is no better than the feed's teaser.
     """
     text = (article.text or "").strip()
+    if not text:
+        return None, FALLBACK_FETCH_FAILED
     if len(text) < settings.rss_full_text_min_chars:
-        return None
+        return None, FALLBACK_TOO_SHORT
+    # A paywall interstitial is longer than the threshold and is not the article,
+    # so it is refused here rather than stored as one.
     if is_paywall_page(text):
         log.warning("rss.paywall_detected", url=url)
-        return None
-    return text
+        return None, FALLBACK_PAYWALL
+    if len(text) <= feed_chars:
+        return None, FALLBACK_NOT_LONGER_THAN_FEED
+    return text, None
+
+
+def body_from_article(article: FetchedArticle, url: str, *, feed_chars: int = 0) -> Optional[str]:
+    """Return the fetched body if it is usable, else None.
+
+    feed_chars is the length of the body the feed gave for the same entry, which
+    the fetched body has to beat. 0 for a caller with no feed body to compare.
+    """
+    return _judge_fetched_body(article, url, feed_chars)[0]
 
 
 def _date_from_article(
@@ -396,6 +451,7 @@ async def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[R
             published_at_signal=(
                 SIGNAL_JSONLD_DATE_PUBLISHED if post.published_at is not None else None
             ),
+            body_source=BODY_SOURCE_PAGE,
         )
         for post in live_blog.posts
     ]
@@ -407,7 +463,9 @@ def _entry_needs_fetch(item: RssItem) -> tuple[bool, bool]:
     The one place this is decided, so _resolve_item and entry_needs_reading
     cannot disagree about which entries cost a fetch.
     """
-    needs_body = len(item.raw_text) < settings.rss_full_text_min_chars
+    # Against the feed bar, not the fetched-body bar: a teaser clears the second
+    # and is still not the article.
+    needs_body = len(item.raw_text) < settings.rss_feed_full_text_min_chars
     needs_date = item.published_at is None
     return needs_body, needs_date
 
@@ -453,6 +511,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     title = item.title
     published_at, signal = item.published_at, item.published_at_signal
     fallback = False
+    source = BODY_SOURCE_FEED
 
     needs_body, needs_date = _entry_needs_fetch(item)
     # A live page is fetched even when the feed gave a body and a date, since
@@ -474,11 +533,18 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             )
             return []
         if needs_body:
-            fetched = body_from_article(article, item.url)
+            fetched, reason = _judge_fetched_body(article, item.url, len(item.raw_text))
             if fetched is not None:
                 body = fetched
+                source = BODY_SOURCE_PAGE
             else:
                 fallback = True
+                log.info(
+                    "rss.body_feed_fallback",
+                    url=item.url,
+                    feed_chars=len(item.raw_text),
+                    reason=reason,
+                )
         # The feed's title wins. The page's own headline stands in only when the
         # feed gave none worth keeping.
         if not usable_title(title) and article.title:
@@ -499,6 +565,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             published_at=published_at,
             published_at_signal=signal,
             body_is_feed_fallback=fallback,
+            body_source=source,
         )
     ]
 
@@ -553,6 +620,7 @@ async def iter_rss_items(
     total = 0
     undated = 0
     skipped = 0
+    feed_fallback = 0
     for item in items:
         if not entry_needs_reading(item, stored.get(item.url)):
             skipped += 1
@@ -562,15 +630,24 @@ async def iter_rss_items(
             total += 1
             if resolved.published_at is None:
                 undated += 1
+            if resolved.body_is_feed_fallback:
+                feed_fallback += 1
             yield resolved
 
     if undated:
         log.info("rss.items_undated", feed_url=feed_url, count=undated, total=total)
 
     # Info when entries were skipped, so a feed that yields little is seen to
-    # have been read rather than to have stalled.
-    summary = log.info if skipped else log.debug
-    summary("rss.items_fetched", feed_url=feed_url, count=total, skipped_unchanged=skipped)
+    # have been read rather than to have stalled, and when items hold only the
+    # feed body, so a feed whose pages never fetch is seen at all.
+    summary = log.info if skipped or feed_fallback else log.debug
+    summary(
+        "rss.items_fetched",
+        feed_url=feed_url,
+        count=total,
+        skipped_unchanged=skipped,
+        feed_fallback=feed_fallback,
+    )
 
 
 async def _stored_entries(

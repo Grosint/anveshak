@@ -488,6 +488,28 @@ class TestItemsStoredAsRead:
         assert args[19] == "org-1"
         assert args[20] == published  # published_at
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body_source", ["page", "feed"])
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_labels_record_where_the_body_came_from(self, mock_iter, _enqueue, body_source):
+        """The skip in ADR 0013 reads body_source to tell a stored teaser from a page."""
+        from dataclasses import replace
+
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        item = replace(_rss_item("A body.", "https://a.com/1"), body_source=body_source)
+        mock_iter.side_effect = _yields([item])
+        inner_conn = self._inserting_conn()
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
+
+        labels = inner_conn.fetchrow.call_args.args[13]
+        assert labels["body_source"] == body_source
+        # Rule 2: the fixed labels are still there beside the derived ones.
+        assert labels["classification"] == "OPEN"
+        assert labels["publication_time_signal"] == "feed_published"
+
 
 # ---------------------------------------------------------------------------
 # Stored, unchanged entries are skipped: the job hands the stream its lookup
@@ -534,7 +556,12 @@ class TestStoredLookup:
         # Scoped to the feed being read: another feed's row for the same URL
         # must not stop this feed's entry from being read.
         inner_conn.fetch.assert_awaited_once_with(
-            SQL_STORED_RSS_ENTRIES, "topic-1", "s1", urls, settings.rss_full_text_min_chars
+            SQL_STORED_RSS_ENTRIES,
+            "topic-1",
+            "s1",
+            urls,
+            settings.rss_full_text_min_chars,
+            settings.rss_feed_full_text_min_chars,
         )
         assert captured["result"] == {
             "https://a.com/1": StoredEntry(last_stored_at=stored_at, has_full_body=True)
@@ -565,23 +592,39 @@ class TestStoredLookup:
         assert disabled[0].kwargs["reason"]
 
 
-def test_stored_entries_sql_binds_four_params() -> None:
-    """$1 topic, $2 source, $3 URLs, $4 the full-body threshold, as the one caller binds."""
+def test_stored_entries_sql_binds_five_params() -> None:
+    """$1 topic, $2 source, $3 URLs, $4 and $5 the two body bars, as the one caller binds."""
     import re
 
     from anveshak.scraper.jobs import SQL_STORED_RSS_ENTRIES
 
-    assert sorted(set(re.findall(r"\$(\d+)", SQL_STORED_RSS_ENTRIES))) == ["1", "2", "3", "4"]
+    assert sorted(set(re.findall(r"\$(\d+)", SQL_STORED_RSS_ENTRIES))) == ["1", "2", "3", "4", "5"]
     assert "topic_id = $1" in SQL_STORED_RSS_ENTRIES
     assert "source_id = $2" in SQL_STORED_RSS_ENTRIES
+
+
+def test_stored_entries_sql_reads_the_label_the_writer_writes() -> None:
+    """The SQL names body_source and its page value as literals.
+
+    Renaming either constant in rss.py without the SQL would make every row
+    read as having no provenance, and the skip would quietly change.
+    """
+    from anveshak.scraper.jobs import SQL_STORED_RSS_ENTRIES
+    from anveshak.scraper.rss import BODY_SOURCE_LABEL, BODY_SOURCE_PAGE
+
+    assert f"labels->>'{BODY_SOURCE_LABEL}' IS NOT DISTINCT FROM '{BODY_SOURCE_PAGE}'" in (
+        SQL_STORED_RSS_ENTRIES
+    )
+    assert f"labels->>'{BODY_SOURCE_LABEL}' IS NULL" in SQL_STORED_RSS_ENTRIES
 
 
 def test_full_body_threshold_is_the_one_body_from_article_uses() -> None:
     """A row counts as a full body exactly when body_from_article would accept it.
 
-    has_full_body is computed in SQL from rss_full_text_min_chars. If the
-    fetched-body check ever used a different bar, a summary-only row could pass
-    as a full body and its article would never be fetched.
+    For a row stored before body_source was recorded, has_full_body is computed
+    in SQL from rss_full_text_min_chars. If the fetched-body check ever used a
+    different bar, a summary-only row could pass as a full body and its article
+    would never be fetched.
     """
     from anveshak.scraper.rss import FetchedArticle, body_from_article
     from anveshak.scraper.settings import settings

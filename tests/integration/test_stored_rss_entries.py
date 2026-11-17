@@ -16,8 +16,9 @@ from anveshak.scraper.settings import settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-# The threshold the job binds, so the test cannot drift from the setting.
+# The thresholds the job binds, so the test cannot drift from the settings.
 _MIN_CHARS = settings.rss_full_text_min_chars
+_FEED_MIN_CHARS = settings.rss_feed_full_text_min_chars
 _EARLIER = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)
 _LATER = _EARLIER + timedelta(hours=3)
 
@@ -31,8 +32,12 @@ async def _insert(
     raw_text: str,
     created_at: datetime,
     quality: str = "good",
+    body_source: str | None = None,
 ) -> str:
     content_id = str(uuid.uuid4())
+    labels = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
+    if body_source is not None:
+        labels["body_source"] = body_source
     async with db_pool.acquire() as conn:
         await conn.execute(
             """
@@ -42,8 +47,7 @@ async def _insert(
                 content_quality, quality_gate, quality_ruleset
             )
             VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $8,
-                    '{"classification":"OPEN","domain":"osint",
-                      "owner_org":"anveshak"}'::jsonb, $9, 'passed', 'test:fixture')
+                    $10, $9, 'passed', 'test:fixture')
             """,
             content_id,
             topic_id,
@@ -54,6 +58,7 @@ async def _insert(
             content_id,
             created_at,
             quality,
+            labels,
         )
     return content_id
 
@@ -114,6 +119,7 @@ async def test_stored_entries_reports_each_url_once_for_its_topic_and_source(
             source_id,
             [full, summary, both, elsewhere, other_feed, junk, absent],
             _MIN_CHARS,
+            _FEED_MIN_CHARS,
         )
 
     got = {row["url"]: (row["last_stored_at"], row["has_full_body"]) for row in rows}
@@ -122,6 +128,78 @@ async def test_stored_entries_reports_each_url_once_for_its_topic_and_source(
         summary: (_EARLIER, False),
         both: (_LATER, True),
         junk: (_LATER, False),
+    }
+
+
+async def test_full_body_is_decided_by_where_the_body_came_from(
+    db_pool, make_topic, make_source, cleanup_content
+):
+    """A stored teaser is read again; a short page body is not.
+
+    The live bug stored 200 to 258 character feed teasers as articles. Length
+    alone cannot tell such a teaser from a short real article fetched from its
+    page, so body_source decides, and length decides only for a row stored
+    before body_source was recorded.
+    """
+    from anveshak.scraper.jobs import SQL_STORED_RSS_ENTRIES
+
+    topic_id = await make_topic(name="Integration Test Topic stored rss provenance")
+    source_id = await make_source(name="Test Source stored rss provenance")
+    names = (
+        "teaser",
+        "short-page",
+        "long-feed",
+        "legacy-long",
+        "legacy-short",
+        "junk-page",
+    )
+    teaser, short_page, long_feed, legacy_long, legacy_short, junk_page = (
+        f"https://example.com/{name}-{uuid.uuid4()}" for name in names
+    )
+
+    for url, raw_text, body_source, quality in [
+        # The live case: a 250-character teaser kept after the fetch fell back.
+        (teaser, "t" * 250, "feed", "good"),
+        # A real article that is short, fetched from its page.
+        (short_page, "p" * 880, "page", "good"),
+        # A feed carrying the whole article.
+        (long_feed, "f" * _FEED_MIN_CHARS, "feed", "good"),
+        # Stored before body_source was recorded: the old length test holds.
+        (legacy_long, "l" * _MIN_CHARS, None, "good"),
+        (legacy_short, "s" * (_MIN_CHARS - 1), None, "good"),
+        # A page body the gate rated low_quality is still no full body.
+        (junk_page, "j" * 880, "page", "low_quality"),
+    ]:
+        cleanup_content.append(
+            await _insert(
+                db_pool,
+                topic_id,
+                source_id,
+                url=url,
+                raw_text=raw_text,
+                created_at=_EARLIER,
+                quality=quality,
+                body_source=body_source,
+            )
+        )
+
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            SQL_STORED_RSS_ENTRIES,
+            topic_id,
+            source_id,
+            [teaser, short_page, long_feed, legacy_long, legacy_short, junk_page],
+            _MIN_CHARS,
+            _FEED_MIN_CHARS,
+        )
+
+    assert {row["url"]: row["has_full_body"] for row in rows} == {
+        teaser: False,
+        short_page: True,
+        long_feed: True,
+        legacy_long: True,
+        legacy_short: False,
+        junk_page: False,
     }
 
 

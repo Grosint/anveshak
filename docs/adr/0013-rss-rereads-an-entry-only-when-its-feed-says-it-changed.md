@@ -19,7 +19,7 @@ That costs the whole poll budget on pages that almost never change.
 
 A poll skips the page fetch for an entry, and does not yield it, only when all of these hold:
 
-1. Resolving it would fetch the page: its feed body is shorter than `rss_full_text_min_chars`, or the feed gives no date.
+1. Resolving it would fetch the page: its feed body is shorter than `rss_feed_full_text_min_chars`, or the feed gives no date.
    An entry the feed carries in full costs no fetch, and an edit to its feed body already changes `content_hash`.
 2. Its URL is not a possible live page, since only the page lists its posts.
 3. The same feed already gave the topic a row for the URL with a body of at least `rss_full_text_min_chars`, and the quality gate did not rate that row `low_quality`.
@@ -53,3 +53,26 @@ Each fails toward reading, so nothing is lost but the saving.
 None occurred on the live data when this was written: no RSS source belonged to two topics, and no URL was stored under two sources.
 Recording when each entry was last read, even on a conflict, would close all three, and is the step to take if they become common.
 Scripts and the Backfill call `fetch_rss_items`, which passes no lookup, so they still read every entry.
+
+## Note, 2026-11-17: how a full body is decided
+
+Condition 3 first read "a body of at least `rss_full_text_min_chars`".
+That bar, 200 characters, also decided whether a feed body was the whole article.
+Outlets put teasers of 200 to 260 characters in their feeds, so those teasers were stored as articles, never fetched, and then counted as full bodies by this skip.
+On the first poll after a reset, 13 of 97 items held only the teaser.
+
+Each item now records in its labels where its body came from, `body_source` set to `page` or `feed`.
+A feed body is taken as the article only from `rss_feed_full_text_min_chars` (1000) up, and a fetched body is used only when it is also longer than the feed body.
+`has_full_body` is true for a row the quality gate did not rate `low_quality` that meets one of these:
+
+- `body_source` is `page`.
+- The body is at least `rss_feed_full_text_min_chars` long.
+- `body_source` is absent and the body is at least `rss_full_text_min_chars` long.
+  This keeps the earlier behaviour for rows stored before the change.
+
+A stored teaser is therefore read again on each poll until the page gives its body.
+A short real article fetched from its page, such as 880 characters, is not.
+A teaser stored before the change has no `body_source` and passes the legacy branch, so it is not read again.
+A deployment holding such rows re-collects them to be rid of them.
+`scripts/reextract_content.py` writes `body_source` as `page` on every row it replaces from a fetched page.
+See `.agents/skills/learned/references/feed-summary-over-minimum-is-not-the-article.md`.

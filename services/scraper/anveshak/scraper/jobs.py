@@ -58,7 +58,7 @@ from .metrics import (
 )
 from .publication_time import publication_time_signal_labels
 from .rate_limiter import DomainRateLimiter
-from .rss import RssItem, StoredEntry, StoredLookup, iter_rss_items
+from .rss import BODY_SOURCE_LABEL, RssItem, StoredEntry, StoredLookup, iter_rss_items
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -113,9 +113,16 @@ SQL_URL_ALREADY_STORED = """
 """
 
 # What a feed already gave a topic, for the feed's entry URLs, one query per
-# feed. A poll skips the page fetch for an entry stored with a full body ($4 is
-# rss_full_text_min_chars) when its feed gives no time after last_stored_at.
-# created_at is our own clock, so this works for rows stored before the skip.
+# feed. A poll skips the page fetch for an entry stored with a full body when
+# its feed gives no time after last_stored_at. created_at is our own clock, so
+# this works for rows stored before the skip.
+#
+# A full body is a row whose labels say its body came from the page, or one
+# at least as long as a feed has to give to carry the whole article ($5,
+# rss_feed_full_text_min_chars). Length alone cannot tell a 250-character feed
+# teaser from a short real article fetched from its page, so the provenance
+# decides. A row stored before body_source was recorded keeps the old test, a
+# body of at least rss_full_text_min_chars ($4).
 #
 # Scoped to the source as well as the topic: another feed listing this URL
 # with a long body of its own must not stop this feed's page being read. A row
@@ -125,8 +132,15 @@ SQL_URL_ALREADY_STORED = """
 # full.
 SQL_STORED_RSS_ENTRIES = """
     SELECT url, MAX(created_at) AS last_stored_at,
-           BOOL_OR(length(raw_text) >= $4 AND content_quality <> 'low_quality')
-               AS has_full_body
+           BOOL_OR(
+               content_quality <> 'low_quality'
+               AND (
+                   -- Null-safe, so a legacy row gives false and not NULL.
+                   labels->>'body_source' IS NOT DISTINCT FROM 'page'
+                   OR length(raw_text) >= $5
+                   OR (labels->>'body_source' IS NULL AND length(raw_text) >= $4)
+               )
+           ) AS has_full_body
     FROM content_items
     WHERE topic_id = $1 AND source_id = $2
       AND md5(url) = ANY(ARRAY(SELECT md5(u) FROM unnest($3::text[]) AS u))
@@ -511,7 +525,10 @@ async def _store_rss_item(
             float(source["credibility_score"]),
             now,  # created_at
             now,  # updated_at
-            _content_labels(**publication_time_signal_labels(item.published_at_signal)),
+            _content_labels(
+                **publication_time_signal_labels(item.published_at_signal),
+                **{BODY_SOURCE_LABEL: item.body_source},
+            ),
             derived.verdict.quality,
             derived.verdict.gate,
             derived.verdict.ruleset,
@@ -557,6 +574,7 @@ def _stored_rss_lookup(db_pool: asyncpg.Pool, topic_id: str, source_id: str) -> 
                 source_id,
                 urls,
                 settings.rss_full_text_min_chars,
+                settings.rss_feed_full_text_min_chars,
             )
         return {
             row["url"]: StoredEntry(
@@ -572,7 +590,8 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
     """Poll all active RSS sources and ingest new entries for a topic.
 
     Each feed entry is deduplicated by content_hash (SHA-256 of normalised text).
-    Full article text is fetched when the feed summary is too short (< rss_full_text_min_chars).
+    Full article text is fetched when the feed body is a teaser
+    (< rss_feed_full_text_min_chars).
     Returns the number of new content_items inserted.
     """
     db_pool: asyncpg.Pool = ctx["db_pool"]

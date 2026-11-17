@@ -360,3 +360,230 @@ def test_fetch_rss_items_returns_every_resolved_item_in_order():
         "https://example.com/jf17-block3#post-0",
         "https://example.com/jf17-block3#post-1",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Feed teaser or whole article: a feed body is the article only when it is long
+# ---------------------------------------------------------------------------
+
+# Two teasers of the length the live feeds carried, 200 to 258 characters, and
+# a body of the length a feed carrying the whole article gives.
+_TEASER = (
+    "Security forces intercepted a convoy near the border on Tuesday, officials "
+    "said, as tensions rose after a week of clashes. Three people were detained "
+    "and a quantity of arms was recovered, according to a statement from police."
+)
+_PAGE_BODY = _TEASER + " " + ("The full report continues with detail from the scene. " * 20)
+_FEED_ARTICLE = "The outlet carries the whole article in its feed. " * 25
+
+
+def _resolve_entry(raw_text: str, page, *, url: str = "https://example.com/story"):
+    """Resolve one dated, non-live entry with the page fetch replaced.
+
+    Returns the resolved items, the fetch mock and the module log mock.
+    """
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    from anveshak.scraper import rss as rss_module
+    from anveshak.scraper.rss import RssItem
+
+    item = RssItem(
+        url=url,
+        title="Convoy intercepted",
+        raw_text=raw_text,
+        published_at=datetime(2026, 11, 17, 9, 0, tzinfo=UTC),
+        published_at_signal="feed_published",
+    )
+    fetch = AsyncMock(return_value=page)
+    log = MagicMock()
+
+    async def _run():
+        with (
+            patch.object(rss_module, "_fetch_article", new=fetch),
+            patch.object(rss_module, "log", new=log),
+        ):
+            return await rss_module._resolve_item(item, limiter=AsyncMock())
+
+    return asyncio.run(_run()), fetch, log
+
+
+@pytest.mark.unit
+def test_a_teaser_past_the_fetched_body_minimum_still_fetches_the_page():
+    """The live bug: a 250-character summary was stored as the whole article."""
+    from anveshak.scraper.fetch import FetchedArticle
+    from anveshak.scraper.settings import settings
+
+    assert settings.rss_full_text_min_chars <= len(_TEASER) < 260
+
+    items, fetch, _ = _resolve_entry(_TEASER, FetchedArticle(text=_PAGE_BODY, html=None))
+
+    fetch.assert_awaited_once()
+    assert fetch.await_args.kwargs["document_only"] is False
+    assert [i.raw_text for i in items] == [_PAGE_BODY.strip()]
+    assert items[0].body_source == "page"
+    assert items[0].body_is_feed_fallback is False
+
+
+@pytest.mark.unit
+def test_a_feed_carrying_the_whole_article_is_not_fetched():
+    """A 1200-character content:encoded body is the article; no browser opens."""
+    _feed_with_body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Test Feed</title>
+    <item>
+      <title>Whole article in the feed</title>
+      <link>https://example.com/whole</link>
+      <description>Short summary.</description>
+      <content:encoded><![CDATA[<p>{_FEED_ARTICLE}</p>]]></content:encoded>
+      <pubDate>Thu, 01 Jan 2026 10:00:00 +0000</pubDate>
+    </item>
+  </channel>
+</rss>""".encode()
+    from anveshak.scraper import rss as rss_module
+
+    assert len(_FEED_ARTICLE.strip()) >= 1200
+
+    async def _run():
+        fetch = AsyncMock()
+        with (
+            patch.object(
+                rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=_feed_with_body)
+            ),
+            patch.object(rss_module, "_fetch_article", new=fetch),
+        ):
+            items = await rss_module.fetch_rss_items("https://example.com/feed")
+        return items, fetch
+
+    items, fetch = asyncio.run(_run())
+
+    fetch.assert_not_awaited()
+    assert len(items) == 1
+    assert items[0].raw_text == _FEED_ARTICLE.strip()
+    assert items[0].body_source == "feed"
+    assert items[0].body_is_feed_fallback is False
+
+
+@pytest.mark.unit
+def test_the_feed_article_bar_sits_above_the_fetched_body_bar():
+    """Threshold invariant: one setting, one purpose.
+
+    A feed body is taken as the article only past a bar higher than the one a
+    fetched page has to clear, so a teaser that would pass as a page body is
+    still fetched.
+    """
+    from anveshak.scraper.settings import settings
+
+    assert settings.rss_feed_full_text_min_chars > settings.rss_full_text_min_chars
+
+
+def _fallback_lines(log) -> list[dict]:
+    return [c.kwargs for c in log.info.call_args_list if c.args[0] == "rss.body_feed_fallback"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("case", "page_text", "reason"),
+    [
+        ("fetch returned nothing", None, "fetch_failed"),
+        ("page body under the fetched-body bar", "Too short.", "too_short"),
+        (
+            "paywall interstitial",
+            "Subscribe to continue reading. This article is for subscribers only. "
+            "Already a subscriber? Sign in to read the full story. " * 4,
+            "paywall",
+        ),
+        # A page whose extraction kept only the standfirst is not an upgrade on
+        # the feed's own teaser.
+        ("page shorter than the feed body", _TEASER[:-20], "not_longer_than_feed"),
+    ],
+    ids=["fetch_failed", "too_short", "paywall", "not_longer_than_feed"],
+)
+def test_a_fetched_body_that_does_not_beat_the_feed_falls_back_and_says_why(
+    case, page_text, reason
+):
+    from anveshak.scraper.fetch import FetchedArticle
+    from anveshak.scraper.settings import settings
+
+    if reason == "not_longer_than_feed":
+        assert len(page_text) >= settings.rss_full_text_min_chars
+
+    items, _, log = _resolve_entry(_TEASER, FetchedArticle(text=page_text, html=None))
+
+    assert [i.raw_text for i in items] == [_TEASER], case
+    assert items[0].body_is_feed_fallback is True
+    assert items[0].body_source == "feed"
+    assert _fallback_lines(log) == [
+        {"url": "https://example.com/story", "feed_chars": len(_TEASER), "reason": reason}
+    ]
+
+
+@pytest.mark.unit
+def test_a_fetched_body_used_logs_no_fallback():
+    from anveshak.scraper.fetch import FetchedArticle
+
+    _, _, log = _resolve_entry(_TEASER, FetchedArticle(text=_PAGE_BODY, html=None))
+
+    assert _fallback_lines(log) == []
+
+
+@pytest.mark.unit
+def test_an_article_fetch_that_raises_logs_a_warning_with_the_error():
+    """It was a debug line, so a fetcher failing on every entry was invisible."""
+    from unittest.mock import MagicMock
+
+    from anveshak.scraper import rss as rss_module
+
+    log = MagicMock()
+
+    async def _run():
+        with (
+            patch.object(
+                rss_module,
+                "validate_external_url_resolved",
+                new=AsyncMock(side_effect=RuntimeError("browser crashed")),
+            ),
+            patch.object(rss_module, "log", new=log),
+        ):
+            return await rss_module._fetch_article("https://example.com/a", AsyncMock())
+
+    article = asyncio.run(_run())
+
+    assert article.text is None
+    warnings = [c for c in log.warning.call_args_list if c.args[0] == "rss.article_fetch_failed"]
+    assert len(warnings) == 1
+    assert warnings[0].kwargs["error"] == "browser crashed"
+    assert warnings[0].kwargs["error_type"] == "RuntimeError"
+    assert warnings[0].kwargs["url"] == "https://example.com/a"
+
+
+@pytest.mark.unit
+def test_the_feed_summary_counts_the_entries_that_fell_back():
+    """rss.items_fetched says how many items hold only the feed body."""
+    from dataclasses import replace
+    from unittest.mock import MagicMock
+
+    from anveshak.scraper import rss as rss_module
+
+    async def _resolve(item, limiter):
+        if "j20" in item.url:
+            return [replace(item, body_is_feed_fallback=True)]
+        return [item]
+
+    log = MagicMock()
+
+    async def _run():
+        with (
+            patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=_MINIMAL_RSS)),
+            patch.object(rss_module, "_resolve_item", new=_resolve),
+            patch.object(rss_module, "log", new=log),
+        ):
+            return await rss_module.fetch_rss_items("https://example.com/feed")
+
+    asyncio.run(_run())
+
+    summary = [c for c in log.info.call_args_list if c.args[0] == "rss.items_fetched"]
+    assert len(summary) == 1
+    assert summary[0].kwargs["count"] == 2
+    assert summary[0].kwargs["feed_fallback"] == 1

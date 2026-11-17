@@ -5,7 +5,8 @@
 ## Problem
 
 RSS feeds provide short summaries + article URLs. When the summary is too short
-(`< rss_full_text_min_chars`), the scraper fetches the full article via Crawl4AI.
+(`< rss_feed_full_text_min_chars`), the scraper fetches the full article via Crawl4AI.
+See also `feed-summary-over-minimum-is-not-the-article.md`.
 But metered-paywall sites (thehindu.com, etc.) return login/subscription wall HTML
 instead of the article. The paywall text is long enough to pass the length check,
 so it **replaces** the original RSS summary — making things worse, not better.

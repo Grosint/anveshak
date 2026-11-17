@@ -150,6 +150,7 @@ class TestFeedBody:
         assert len(items) == 2
         assert fetch_article.await_count == 0
         assert "third such assembly in a fortnight" in items[0].raw_text
+        assert {item.body_source for item in items} == {"feed"}
 
     async def test_feed_body_is_stored_as_text_not_markup(self):
         """Feed bodies are HTML fragments. Tags are not content."""
@@ -175,12 +176,24 @@ class TestFeedBody:
         assert fetch_article.await_count == 1  # only the second item needed a fetch
 
     async def test_empty_content_element_markup_is_not_counted_as_length(self):
-        """The markup wrapper is longer than the threshold and carries no text."""
+        """The markup wrapper is longer than the description and carries no text.
+
+        Read from the parsed feed, before any fetch, because a fetched body
+        would replace a wrapper taken for the body and hide the bug.
+        """
+        from anveshak.scraper.rss import parse_feed_items
+
+        parsed = parse_feed_items(
+            _feed_bytes("03_empty_content_element_feed.xml"), "https://feed.example.in/rss"
+        )
+        parsed_faction = next(i for i in parsed if "breakaway-faction" in i.url)
+        assert parsed_faction.raw_text == "A breakaway faction was announced."
+
         items, fetch_article = await _collect("03_empty_content_element_feed.xml")
 
         faction = next(i for i in items if "breakaway-faction" in i.url)
         assert faction.raw_text == _FETCHED_BODY
-        assert "article-body-wrapper" not in faction.raw_text
+        assert faction.body_source == "page"
         assert fetch_article.await_args_list[0].args[0].endswith("breakaway-faction")
 
     async def test_no_item_is_produced_with_an_empty_body(self):
@@ -471,7 +484,7 @@ class TestBounds:
         long_body_undated = _feed_bytes("05_undated_feed.xml").replace(
             b"<description>The march route was published.</description>",
             b"<description>"
-            + (b"The march route was published in full. " * 20)
+            + (b"The march route was published in full. " * 30)
             + b"</description>",
         )
 

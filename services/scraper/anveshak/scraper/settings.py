@@ -43,7 +43,15 @@ class ScraperSettings(BaseSettings):
 
     # RSS feed settings
     rss_max_items_per_fetch: int = 20  # cap items per feed per poll cycle
-    rss_full_text_min_chars: int = 200  # fetch full article if summary shorter than this
+    # Shortest fetched page body accepted as the article. Also the bar a row
+    # stored before body_source was recorded has to clear to count as a full
+    # body for the skip in docs/adr/0013.
+    rss_full_text_min_chars: int = 200
+    # Shortest feed body taken as the whole article. A shorter one is a teaser,
+    # so the page is fetched. Distinct from rss_full_text_min_chars: outlets put
+    # 200 to 260 characters of teaser in a feed, which clears the fetched-body
+    # bar and is still not the article.
+    rss_feed_full_text_min_chars: int = 1000
     # Skip the page fetch for an entry this topic already holds with a full body,
     # when the feed gives no time after it was stored. Off reads every entry, as
     # before. See docs/adr/0013.
@@ -61,7 +69,7 @@ class ScraperSettings(BaseSettings):
     # 300 seconds and would expire long before this number is reached.
     archive_backfill_max_urls_per_outlet: int = 5000
     # Shortest body accepted as an article. Distinct from
-    # rss_full_text_min_chars, which decides whether a feed body needs a fetch.
+    # rss_feed_full_text_min_chars, which decides whether a feed body needs a fetch.
     archive_backfill_body_min_chars: int = 200
     # Archive rehydration when the publisher returns a client error.
     archive_backfill_enabled: bool = True

@@ -61,6 +61,7 @@ from anveshak.db import create_db_pool
 from anveshak.quality import override_verdict
 from anveshak.quality_db import apply_verdict
 from anveshak.scraper.derive import DerivedContent, derive_content
+from anveshak.scraper.rss import BODY_SOURCE_LABEL, BODY_SOURCE_PAGE
 
 PLATFORMS = ("web", "rss")
 SUMMARY_MARKER = "=== reextract summary ==="
@@ -118,6 +119,9 @@ SQL_UPDATE_TEXT = """
         entity_minhash = NULL,
         stance = NULL,
         hostility = NULL,
+        -- The new body is the fetched page, which the RSS skip reads from the
+        -- labels (ADR 0013). Merged, so every other label is kept.
+        labels = labels || $8,
         updated_at = NOW()
     WHERE id = $1
 """
@@ -216,6 +220,7 @@ async def _write_replacement(
                 derived.clean_hash,
                 derived.title,
                 derived.language,
+                {BODY_SOURCE_LABEL: BODY_SOURCE_PAGE},
             )
     except asyncpg.UniqueViolationError:
         async with pool.acquire() as conn:
