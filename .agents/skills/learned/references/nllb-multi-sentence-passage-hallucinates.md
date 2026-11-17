@@ -28,8 +28,17 @@ Packing consecutive sentences up to a token budget was measured on the same arti
 - 128 tokens per chunk: 4 chunks, the headline and two sentences still dropped
 - 256 tokens per chunk: 2 chunks, an invented "Ambedkar Yadav" appeared twice
 
-One sentence per segment translated every sentence and every name, in the same wall time as the single-passage call.
-The cost is set by the output tokens, and a looping passage spends its budget on the loop.
+One sentence per segment translated every sentence and every name.
+
+It is slower, and the cost is set by the output tokens.
+Re-measured on 2026-11-17 on the same article, 14 segments, one process on a shared 4-core CPU with `TORCH_NUM_THREADS=2`:
+
+- whole 480-token passage: 67 to 77s, for about 850 chars of English that was partly invented
+- one sentence per segment, batch 8, segments sorted by length: 99s, for about 1640 chars of English
+- the same, unsorted: 111s; batch 1: 122s
+
+Per char of correct English the per-sentence path is the cheaper one.
+Sort segments by length before batching: a batch runs as long as its longest segment, and the rest is padding.
 
 ## When it applies
 

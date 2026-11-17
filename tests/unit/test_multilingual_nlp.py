@@ -14,6 +14,7 @@ pytest.mark.unit — no DB, no network, no real ML models.
 
 from __future__ import annotations
 
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -152,6 +153,16 @@ class _SubwordTokenizer:
         return list(ids)
 
 
+def _segments_in(result: str | None) -> list[str]:
+    """The segments an echo pipeline translated, in the order they were rejoined.
+
+    The pipeline is called with segments sorted by length, so its input is
+    not reading order; the rejoined output is.
+    """
+    assert result is not None
+    return re.findall(r"EN\((.*?)\)(?=[ \n]|$)", result)
+
+
 def _mock_translation_settings(mock_settings: MagicMock, **overrides: int) -> None:
     """Give a patched settings object every value translate_to_english reads."""
     values = {
@@ -264,6 +275,21 @@ class TestSplitSentences:
             ["Next line."],
         ]
 
+    def test_hindi_spelled_initial_does_not_split_a_name(self):
+        """From the BBC Hindi article: "C. Joseph Vijay" spelled in Devanagari."""
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("मुख्यमंत्री सी. जोसेफ विजय आए. वे बोले।") == [
+            ["मुख्यमंत्री सी. जोसेफ विजय आए.", "वे बोले।"]
+        ]
+
+    def test_hindi_sentence_ending_in_a_short_word_still_splits(self):
+        from anveshak.analyst.translation import split_sentences
+
+        assert split_sentences("यह सच है. वह गई थी. फिर आई.") == [
+            ["यह सच है.", "वह गई थी.", "फिर आई."]
+        ]
+
     def test_hindi_doctor_abbreviation_does_not_split(self):
         from anveshak.analyst.translation import split_sentences
 
@@ -292,10 +318,10 @@ class TestTranslateBySentence:
             from anveshak.analyst.settings import settings
             from anveshak.analyst.translation import translate_to_english
 
-            translate_to_english(HINDI_ARTICLE, "hi")
+            result = translate_to_english(HINDI_ARTICLE, "hi")
 
         pipe.assert_called_once()
-        segments = pipe.call_args.args[0]
+        segments = _segments_in(result)
         assert segments == [
             "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?",
             "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
@@ -303,6 +329,24 @@ class TestTranslateBySentence:
             "सोनिया गांधी ने कहा कि वह इंदिरा गांधी से डरती थीं.",
         ]
         assert pipe.call_args.kwargs["batch_size"] == settings.translation_batch_size
+
+    def test_segments_batched_shortest_first_and_rejoined_in_reading_order(self):
+        """Similar lengths share a batch, so less padding; output order is kept."""
+        text = "एक बहुत लंबा वाक्य जिसमें कई शब्द हैं. छोटा. मध्यम लंबाई वाक्य."
+        pipe = _echo_pipeline()
+        with patch("anveshak.analyst.translation._get_pipeline", return_value=pipe):
+            from anveshak.analyst.translation import translate_to_english
+
+            result = translate_to_english(text, "hi")
+
+        assert pipe.call_args.args[0] == [
+            "छोटा.",
+            "मध्यम लंबाई वाक्य.",
+            "एक बहुत लंबा वाक्य जिसमें कई शब्द हैं.",
+        ]
+        assert result == (
+            "EN(एक बहुत लंबा वाक्य जिसमें कई शब्द हैं.) EN(छोटा.) EN(मध्यम लंबाई वाक्य.)"
+        )
 
     def test_translations_rejoined_keeping_paragraphs(self):
         pipe = _echo_pipeline()
@@ -329,9 +373,9 @@ class TestTranslateBySentence:
             _mock_translation_settings(mock_settings, translation_max_chars=45)
             from anveshak.analyst.translation import translate_to_english
 
-            translate_to_english(text, "hi")
+            result = translate_to_english(text, "hi")
 
-        assert pipe.call_args.args[0] == ["पहला वाक्य यहाँ है.", "दूसरा वाक्य यहाँ है.", "तीसरा"]
+        assert _segments_in(result) == ["पहला वाक्य यहाँ है.", "दूसरा वाक्य यहाँ है.", "तीसरा"]
 
     def test_long_unpunctuated_run_after_short_line_is_cut_not_dropped(self):
         """A social post: short first line, then one long run with no terminator."""
@@ -345,9 +389,9 @@ class TestTranslateBySentence:
             from anveshak.analyst.translation import translate_to_english
 
             with capture_logs() as logs:
-                translate_to_english(text, "hi")
+                result = translate_to_english(text, "hi")
 
-        segments = pipe.call_args.args[0]
+        segments = _segments_in(result)
         assert segments[0] == "ताज़ा खबर."
         assert segments[1] == " ".join(["शब्द"] * 10)
         truncated = [e for e in logs if e["event"] == "translation.text_truncated"]
@@ -376,9 +420,9 @@ class TestTranslateBySentence:
             _mock_translation_settings(mock_settings, translation_max_chars=20)
             from anveshak.analyst.translation import translate_to_english
 
-            translate_to_english(text, "hi")
+            result = translate_to_english(text, "hi")
 
-        assert pipe.call_args.args[0] == ["क" * 20]
+        assert _segments_in(result) == ["क" * 20]
 
     def test_sentence_over_token_cap_is_windowed_not_dropped(self):
         """An unpunctuated run longer than the cap becomes several segments."""
@@ -393,7 +437,7 @@ class TestTranslateBySentence:
 
             result = translate_to_english(text, "hi")
 
-        segments = pipe.call_args.args[0]
+        segments = _segments_in(result)
         assert segments == [
             "शब्द0 शब्द1 शब्द2 शब्द3",
             "शब्द4 शब्द5 शब्द6 शब्द7",
@@ -413,9 +457,9 @@ class TestTranslateBySentence:
             from anveshak.analyst.translation import translate_to_english
 
             with capture_logs() as logs:
-                translate_to_english(text, "hi")
+                result = translate_to_english(text, "hi")
 
-        assert pipe.call_args.args[0] == ["abcd", "efgh", "ijkl"]
+        assert _segments_in(result) == ["abcd", "efgh", "ijkl"]
         windowed = [e for e in logs if e["event"] == "translation.sentences_windowed"]
         assert len(windowed) == 1
         assert windowed[0]["sentences"] == 1
@@ -432,7 +476,7 @@ class TestTranslateBySentence:
             with capture_logs() as logs:
                 result = translate_to_english(HINDI_ARTICLE, "hi")
 
-        assert pipe.call_args.args[0] == [
+        assert _segments_in(result) == [
             "सोनिया गांधी ने बताया क्यों लगता था इंदिरा गांधी से डर?",
             "दिल्ली में किताब के लॉन्च पर उन्होंने बात की.",
         ]

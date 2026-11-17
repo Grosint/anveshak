@@ -117,7 +117,11 @@ _ABBREVIATION_END = re.compile(
     r"(?:^|\s)(?:(?:[^\W\d_]\.)+|"
     r"(?:Dr|Mr|Mrs|Ms|Prof|Sh|Smt|Shri|Lt|Gen|Col|Maj|Capt|Brig|Cdr|Adm|Hon|"
     r"Rs|No|Nos|St|Jr|Sr|vs|Govt|Dept|Pvt|Ltd|Co|Inc|Corp|Mt|Fig|approx|"
-    r"\u0921\u0949|\u0936\u094d\u0930\u0940)\.)$",
+    r"\u0921\u0949|\u0936\u094d\u0930\u0940)\.|"
+    # Latin initials as Hindi spells them, "\u0938\u0940." for "C.". A
+    # Devanagari initial carries a vowel sign, so the single-letter rule
+    # above cannot see it.
+    r"(?:\u090f|\u092c\u0940|\u0938\u0940|\u0921\u0940|\u0908|\u090f\u092b|\u091c\u0940|\u090f\u091a|\u0906\u0908|\u091c\u0947|\u0915\u0947|\u090f\u0932|\u090f\u092e|\u090f\u0928|\u0913|\u092a\u0940|\u0915\u094d\u092f\u0942|\u0906\u0930|\u090f\u0938|\u091f\u0940|\u092f\u0942|\u0935\u0940|\u0921\u092c\u094d\u0932\u094d\u092f\u0942|\u090f\u0915\u094d\u0938|\u0935\u093e\u0908|\u091c\u093c\u0947\u0921)\.)$",
     re.IGNORECASE,
 )
 
@@ -236,10 +240,10 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
     Measured on a BBC Hindi article on 2026-11-16: the whole 480-token
     passage lost its headline and named two politicians who do not exist,
     and passages packed to 128 or 256 tokens still dropped sentences. One
-    sentence per segment translated every sentence and every name, in the
-    same wall time. So each sentence is its own segment, all segments go in
-    one batched call, and the translations are rejoined paragraph by
-    paragraph. See
+    sentence per segment translated every sentence and every name, and
+    produced about twice the English, in about 1.3x the wall time. So each
+    sentence is its own segment, all segments go in one batched call, and
+    the translations are rejoined paragraph by paragraph. See
     .agents/skills/learned/references/nllb-multi-sentence-passage-hallucinates.md.
 
     Returns the translated string, or None if translation fails.
@@ -328,23 +332,31 @@ def translate_to_english(text: str, src_lang: str) -> str | None:
             segments = segments[: settings.translation_max_segments]
             paragraphs = paragraphs[: segments[-1][0] + 1]
 
-        results = pipe(
-            [segment for _, segment in segments],
+        # A batch runs until its slowest segment is done, and every shorter
+        # one is padded to it. Batching segments of similar length wastes
+        # less: 99s against 111s unsorted on the 2026-11-16 Hindi article.
+        # The translations are put back in reading order below.
+        order = sorted(range(len(segments)), key=lambda i: len(segments[i][1]))
+        sorted_results = pipe(
+            [segments[i][1] for i in order],
             src_lang=nllb_src,
             tgt_lang=_NLLB_TGT_CODE,
             truncation=True,
             max_length=settings.translation_max_tokens,
             batch_size=settings.translation_batch_size,
         )
-        if len(results) != len(segments):
+        if len(sorted_results) != len(segments):
             # zip would silently pair a sentence with another's translation.
             log.error(
                 "translation.segment_count_mismatch",
                 lang=src_lang,
                 segments=len(segments),
-                results=len(results),
+                results=len(sorted_results),
             )
             return None
+        results: list[Any] = [None] * len(segments)
+        for position, result in zip(order, sorted_results, strict=True):
+            results[position] = result
 
         translated_paragraphs: list[list[str]] = [[] for _ in paragraphs]
         for (index, _), result in zip(segments, results, strict=True):

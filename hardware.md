@@ -524,6 +524,7 @@ For OCR on scanned PDFs (image-only pages), add Tesseract + pytesseract.
 - Model: `facebook/nllb-200-distilled-600M` (~2.4GB, CPU-capable)
 - Languages: 200+ — zh, hi, ar, ur, ru all handled by single model
 - Speed: **45 to 70s per article on CPU** (measured 2026-09-15 on Hindi, end to end through `analyse_content`)
+- Speed with one sentence per segment: **about 100s for a 1500-char Hindi item on CPU** (2026-11-17, 14 segments, batch 8 sorted by length, shared 4 cores). A live item took 160s end to end under contention, inside `job_timeout = 300` with little margin. Do not raise `TRANSLATION_MAX_CHARS` on CPU without raising the job timeout too.
 - Superseded: "~4 min per article", measured 2026-04-17 before the char and token clamps existed
 - Model cold-load: ~25s on CPU from HF cache volume
 - Max input: `TRANSLATION_MAX_CHARS=1500` (Chinese chars ≈ 1 token each, NLLB max 1024 tokens)
