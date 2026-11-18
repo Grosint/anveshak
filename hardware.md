@@ -329,6 +329,17 @@ EMBEDDING_DIMENSIONS=384               →  EMBEDDING_DIMENSIONS=1024
 **Code change:** Run migration V3 to re-embed corpus and change vector column dimension.
 Application code reads dimension from settings — zero other changes.
 
+**Topic relevance baseline (2026-11-18):**
+A change of embedding model, or of how the topic query is built, must be measured against this before it is kept.
+Run `scripts/eval_relevance.py` inside the analyst container over `tests/fixtures/relevance/india_pakistan_border.jsonl`, 70 hand-labelled items of which 10 are relevant.
+Each item keeps the first 1200 characters of its text, about what MiniLM reads in its 256 word pieces.
+With `all-MiniLM-L6-v2` and the joined query (topic name plus keywords), average precision is 0.991.
+The gap between the lowest-scored relevant item and the highest-scored irrelevant one is -0.016, so the two overlap.
+At the 0.35 cutoff, 11 items pass, 10 of them relevant, so precision is 0.909 and recall is 1.000.
+At 0.30, 22 pass and precision falls to 0.455.
+Scoring each keyword separately, scoring the name alone, and the cached mDeBERTa NLI model as a zero-shot judge were all tried and were worse.
+A multilingual embedding model such as multilingual-e5-small is the next candidate; switching means re-embedding and re-clustering.
+
 ---
 
 ## pgvector Index — PostgreSQL

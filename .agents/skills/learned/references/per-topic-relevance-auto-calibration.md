@@ -43,6 +43,9 @@ cutoff     = max(floor, min(default, standout))
 - A topic with fewer than `RELEVANCE_CALIBRATION_MIN_ITEMS` items, or a zero spread, is skipped with a logged reason and keeps its stored cutoff.
 - A change under 0.005 is not written, to avoid churn.
 
+Before changing how relevance is scored, measure it with `scripts/eval_relevance.py` over `tests/fixtures/relevance/`.
+The baseline is in `hardware.md`.
+
 ## Quality Gate Enforcement
 
 When adding a per-topic threshold, verify it's used at EVERY consumption point:
