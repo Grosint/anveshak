@@ -38,6 +38,7 @@ from .body_gate import judge_page_body
 from .derive import derive_content
 from .fetch import (
     FetchedArticle,
+    article_fetch_budget_s,
     body_extension_labels,
     check_robots_allowed,
     create_tor_crawler,
@@ -396,11 +397,15 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                 log.debug("scraper.url_seen_skip", url=link_url)
                                 scraper_url_seen_skip_total.inc()
                                 continue
+                            # robots.txt is judged per URL: an allowed section
+                            # page can link a path the site disallows.
+                            if not await check_robots_allowed(link_url):
+                                continue
                             # Per-domain rate limiting
                             await domain_limiter.wait(link_url)
                             link_article = await asyncio.wait_for(
                                 fetch_article(link_url),
-                                timeout=settings.scraper_request_timeout_s,
+                                timeout=article_fetch_budget_s(),
                             )
                             accepted = await _gated(
                                 link_article,
@@ -436,7 +441,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                     _t0 = _time.monotonic()
                     article = await asyncio.wait_for(
                         fetch_article(url),
-                        timeout=settings.scraper_request_timeout_s,
+                        timeout=article_fetch_budget_s(),
                     )
                     scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
                     accepted = await _gated(

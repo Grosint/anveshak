@@ -143,8 +143,8 @@ class TestScrapeTopic:
     @pytest.mark.unit
     @pytest.mark.asyncio
     @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
-    async def test_each_article_is_fetched_in_a_browser_of_its_own(self, mock_fetch_url):
-        """fetch_article opens a browser per call, so no meter carries between pages."""
+    async def test_the_source_url_is_fetched_with_fetch_article(self, mock_fetch_url):
+        """fetch_article, a browser per article; see test_fetch_article_browser.py."""
         mock_fetch_url.return_value = FetchedArticle(
             text="Fallback article content for testing purposes. " + _ARTICLE_TAIL, html=None
         )
@@ -688,3 +688,48 @@ class TestBodyExtensionLabel:
     async def test_web_page_as_rendered_has_no_extension_label(self):
         calls = await _scrape_direct_article(FetchedArticle(text=self.BODY, html=None))
         assert "body_extension" not in calls[1].args[13]
+
+
+class TestRobotsPerLink:
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    @patch("anveshak.scraper.jobs.fetch_html", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.extract_article_links")
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
+    async def test_a_link_robots_txt_disallows_is_never_fetched(
+        self, mock_fetch_article, mock_extract, mock_fetch_html
+    ):
+        """robots.txt is judged per URL: an allowed section page can link a disallowed path."""
+        mock_fetch_html.return_value = "<html></html>"
+        mock_extract.return_value = ["https://example.com/private/a", "https://example.com/news/b"]
+        mock_fetch_article.return_value = FetchedArticle(
+            text="Article about the convoy. " + _ARTICLE_TAIL, html=None
+        )
+
+        async def robots(url: str) -> bool:
+            return "/private/" not in url
+
+        source = _make_fake_record(
+            {"id": "src-1", "url_or_handle": "https://example.com", "credibility_score": 0.8}
+        )
+        mock_conn = AsyncMock()
+        mock_conn.fetchrow = AsyncMock(
+            side_effect=[{"id": "topic-1", "org_id": "org-1"}, {"id": "content-item-1"}]
+        )
+        mock_conn.fetch = AsyncMock(return_value=[source])
+        redis = AsyncMock()
+        redis.get = AsyncMock(return_value=None)
+        ctx = {"db_pool": _make_pool_mock(mock_conn), "redis": redis}
+
+        with (
+            patch("anveshak.scraper.jobs.check_robots_allowed", new=robots),
+            patch("anveshak.scraper.jobs.settings.scraper_follow_links", True),
+            patch("anveshak.scraper.jobs.settings.media_download_enabled", False),
+            patch("anveshak.scraper.jobs.settings.scraper_per_domain_delay_s", 0),
+            patch("anveshak.scraper.jobs.settings.scraper_per_domain_jitter_s", 0),
+        ):
+            await scrape_topic(ctx, "topic-1")
+
+        assert [c.args[0] for c in mock_fetch_article.await_args_list] == [
+            "https://example.com/news/b"
+        ]

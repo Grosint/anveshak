@@ -42,8 +42,12 @@ class ScraperSettings(BaseSettings):
     # Prometheus metrics HTTP server port (8A.17)
     metrics_port: int = 8001  # matches SCRAPER_PORT in compose.yml
 
-    # ARQ job timeout — must be > (num_sources * scraper_request_timeout_s / concurrency)
+    # ARQ job timeout. Each article is a fetch_article, which may take
+    # article_fetch_budget_s: a browser start, a page, and the httpx fallback.
     scraper_job_timeout_s: int = 300  # 5 min total budget per scrape job
+    # Seconds a fresh Chromium may take to start, on top of the page's own
+    # scraper_request_timeout_s. Each article opens a browser of its own.
+    scraper_browser_launch_timeout_s: int = 15
 
     # RSS feed settings
     rss_max_items_per_fetch: int = 20  # cap items per feed per poll cycle

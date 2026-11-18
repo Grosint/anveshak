@@ -154,15 +154,6 @@ def test_a_walled_page_leaves_the_stored_row_unchanged(platform) -> None:
     pool.acquire.assert_not_called()
 
 
-def test_each_fetched_row_gets_a_browser_of_its_own() -> None:
-    """The script once shared one browser, and The Hindu's meter walled row three on."""
-    import dataclasses
-
-    assert "crawler" not in {f.name for f in dataclasses.fields(rx._Run)}
-    assert rx.__file__ is not None
-    assert "fetch_article_with_crawler" not in Path(rx.__file__).read_text(encoding="utf-8")
-
-
 def _feed_item(*, fallback_reason):
     from anveshak.scraper.rss import RssItem
 

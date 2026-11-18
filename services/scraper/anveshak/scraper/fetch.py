@@ -9,8 +9,9 @@ the guarded httpx path is the fallback when the browser yields nothing.
 Crawl4AI's raw_markdown is never stored. It is the whole page as text, and its
 menus and footers are what made embeddings encode site layout instead of story.
 
-Browser reuse: create_crawler() returns a context manager that spawns
-one Chromium instance and reuses it for all URLs in a scrape_topic job.
+One browser per article: fetch_article opens a Chromium of its own for each
+URL. A browser keeps cookies and storage from one page to the next, and an
+outlet's per-session meter counts them. See create_crawler.
 """
 
 from __future__ import annotations
@@ -842,23 +843,67 @@ async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None
         return FetchedArticle(text=None, html=None)
 
 
+# Room in article_fetch_budget_s for what the two bounded parts leave out: the
+# address check before the browser, and the browser's own shutdown.
+_FETCH_SLACK_S = 5
+
+
+def article_fetch_budget_s() -> int:
+    """Seconds fetch_article may take at most: a browser start, a page, an httpx fetch."""
+    return (
+        settings.scraper_browser_launch_timeout_s
+        + 2 * settings.scraper_request_timeout_s
+        + _FETCH_SLACK_S
+    )
+
+
 async def fetch_article(url: str) -> FetchedArticle:
     """Fetch an article standalone, returning its body, title and document.
 
-    Same path as fetch_article_with_crawler, with a browser of its own, so no
-    cookie or storage from another page reaches this one. When no browser can
-    be started, the guarded httpx path is the whole fetch.
+    Same extraction order as fetch_article_with_crawler, with a browser of its
+    own, so no cookie or storage from another page reaches this one.
+
+    The browser part, start included, has scraper_browser_launch_timeout_s
+    plus scraper_request_timeout_s. The guarded httpx path then has its own
+    scraper_request_timeout_s, so a slow browser never takes the fallback's
+    time. The whole fetch fits article_fetch_budget_s.
+
+    A browser that cannot start is logged at error, since every article then
+    degrades to httpx. A browser that fails to close after the article was
+    read does not throw the article away.
     """
+    if await guard_for(settings.tor_proxy_url)(url) is None:
+        log.warning("scraper.fetch_refused", url=url, reason="not an external address")
+        return FetchedArticle(text=None, html=None)
+
+    article: Optional[FetchedArticle] = None
+    started = False
+    browser_budget = settings.scraper_browser_launch_timeout_s + settings.scraper_request_timeout_s
     try:
-        async with create_crawler() as (crawler, run_cfg):
-            return await fetch_article_with_crawler(url, crawler, run_cfg)
+        async with asyncio.timeout(browser_budget):
+            async with create_crawler() as (crawler, run_cfg):
+                started = True
+                article = await _extract_from_browser(
+                    url, crawler, run_cfg, fallback_event="scraper.extractor_fallback"
+                )
+    except TimeoutError:
+        log.warning("scraper.browser_timeout", url=url, budget_s=browser_budget, next="httpx")
     except Exception as exc:
-        log.warning("scraper.crawl4ai_error", url=url, error=str(exc))
+        if not started:
+            log.error("scraper.browser_launch_failed", url=url, error=str(exc)[:500])
+        elif article is not None:
+            log.warning("scraper.browser_close_failed", url=url, error=str(exc)[:500])
+        else:
+            log.warning("scraper.crawl4ai_error", url=url, error=str(exc)[:500])
+            log.info("scraper.extractor_fallback", url=url, reason="browser raised", next="httpx")
+    if article is not None:
+        return article
 
     try:
-        return await fetch_article_over_httpx(url)
+        async with asyncio.timeout(settings.scraper_request_timeout_s):
+            return await fetch_article_over_httpx(url)
     except Exception as exc:
-        log.warning("scraper.fetch_failed", url=url, error=str(exc))
+        log.warning("scraper.fetch_failed", url=url, error=str(exc) or type(exc).__name__)
         scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
         return FetchedArticle(text=None, html=None)
 
