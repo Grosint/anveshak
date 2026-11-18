@@ -84,8 +84,9 @@ description: "Content ingest quality and relevance filtering. Covers quality gat
 ## Per-Topic Relevance Auto-Calibration
 
 - Global threshold fails for mixed-breadth topics (IOR median 0.14 vs LAC 0.26)
-  PERCENTILE_CONT of each topic's score distribution → auto per-topic thresholds
-  Clamp [floor=0.08, ceiling=0.50], skip topics < 20 scored items
+  Cutoff = median + k * 1.4826 * MAD of the topic's scores, capped at the 0.35 default, floored at 0.08
+  Never a percentile: that passes a fixed share, and on a narrow topic fed by general news it passes junk
+  Skips, with a logged reason, topics with < 20 scored items or zero spread
   Runs startup + every 6h in analyst-scheduler; `topics.topic_relevance_threshold` column
   Global default (0.35) fallback for topics without enough data
   See: `.agents/skills/learned/references/per-topic-relevance-auto-calibration.md`

@@ -16,39 +16,32 @@ Broad topics (maritime security, geopolitics) produce lower similarity scores
 against their keyword embedding than narrow topics (specific person or event).
 A single threshold cannot work across topic breadths.
 
-## Fix
+## First fix, and why it was wrong
 
-Periodic auto-calibration loop in analyst-scheduler:
+The first calibration set each topic's cutoff to the 40th percentile of its last 7 days of scores, clamped to [0.08, 0.50].
+That passes 60% of every topic, whatever the items are.
+On a narrow topic fed by general news feeds the relevant items are a small high tail.
+India Pakistan Border Tension had a median of 0.193 and only about ten on-topic items above 0.35, so the percentile cutoff came out near 0.17 and passed mostly junk.
+Scores alone cannot tell a narrow topic on broad feeds from a good feed where most items are relevant.
+A percentile is wrong for the first, and a pure outlier rule is wrong for the second.
 
-1. Compute `PERCENTILE_CONT(target_pct)` of `topic_relevance_score` per topic (last 7 days)
-2. Clamp to `[floor, ceiling]` (default [0.08, 0.50])
-3. UPDATE `topics.topic_relevance_threshold` per topic
-4. Skip topics with < min_items scored items (default 20)
-5. Skip update if threshold changed by < 0.005 (avoid churn)
+## Fix: stand out from the topic's own background
 
-```sql
-SELECT t.id, t.name, t.topic_relevance_threshold,
-       PERCENTILE_CONT($1) WITHIN GROUP (ORDER BY ci.topic_relevance_score) AS target,
-       COUNT(*) AS item_count
-FROM topics t JOIN content_items ci ON ci.topic_id = t.id
-WHERE ci.embedding IS NOT NULL AND ci.topic_relevance_score IS NOT NULL
-  AND ci.created_at > NOW() - INTERVAL '7 days'
-GROUP BY t.id HAVING COUNT(*) >= $2
+`relevance.compute_calibrated_threshold`, run by the analyst-scheduler on startup and every 6 hours:
+
+```
+background = median(scores)                 # last 7 days, embedded, not low_quality
+spread     = 1.4826 * MAD(scores)           # robust standard deviation
+standout   = background + k * spread        # k = RELEVANCE_CALIBRATION_NOISE_K, default 3.0
+cutoff     = max(floor, min(default, standout))
 ```
 
-Runs on startup (immediate convergence) + every 6 hours.
-
-The `topics.topic_relevance_threshold` column and `resolve_threshold()` already
-existed but were never populated — the auto-calibration just fills them.
-
-## Key Design Decisions
-
-- **P40 (keep top 60%):** Leiden needs enough items to form communities. 60% survival
-  rate gives ~60 items/day for a topic scraping 100 items/day.
-- **Floor 0.08:** Prevents accepting pure noise even for very broad topics.
-- **Ceiling 0.50:** Prevents filtering everything for narrow topics.
-- **7-day window:** Score distributions shift slowly; 7 days is stable enough.
-- **Global default (0.35) unchanged:** Fallback for topics with < 20 scored items.
+- The global default (`TOPIC_RELEVANCE_THRESHOLD`, 0.35) is the cap, so calibration only ever lowers the cutoff.
+- Narrow topic on broad feeds: standout is above the default, so the default holds.
+- Good feed: the background itself is high, so the default holds and the good items pass.
+- Vague topic with all scores low: the cutoff drops to its standout, and only the tail passes.
+- A topic with fewer than `RELEVANCE_CALIBRATION_MIN_ITEMS` items, or a zero spread, is skipped with a logged reason and keeps its stored cutoff.
+- A change under 0.005 is not written, to avoid churn.
 
 ## Quality Gate Enforcement
 

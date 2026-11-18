@@ -308,13 +308,16 @@ class AnalystSettings(BaseSettings):
     # Global default is fallback for topics with < min_items scored content.
     topic_relevance_threshold: float = 0.35
 
-    # Auto-calibration of per-topic relevance thresholds
-    # Runs periodically, computes percentile of score distribution per topic,
-    # and sets topics.topic_relevance_threshold so ~60% of content survives.
+    # Auto-calibration of per-topic relevance thresholds.
+    # Runs periodically. Per topic, over the last 7 days of scores, an item
+    # stands out at median + noise_k * 1.4826 * MAD, and that is the cutoff,
+    # capped at topic_relevance_threshold and floored at floor. So it only
+    # ever lowers the cutoff, and only for a topic whose whole background is
+    # low. It never passes a fixed share of a topic.
     relevance_calibration_interval_s: int = 21600  # 6 hours
-    relevance_calibration_target_pct: float = 0.40  # percentile cutoff (keep top 60%)
+    # Robust standard deviations above the background an item must reach.
+    relevance_calibration_noise_k: float = Field(default=3.0, gt=0)
     relevance_calibration_floor: float = 0.08  # never accept pure noise
-    relevance_calibration_ceiling: float = 0.50  # never filter everything
     relevance_calibration_min_items: int = 20  # skip topics with too few scored items
 
     # Near-duplicate detection (semantic dedup)

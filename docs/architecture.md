@@ -1172,9 +1172,13 @@ It catches items whose insert succeeded but whose enqueue failed.
 
 The relevance threshold is **per topic and auto-calibrated**:
 - The analyst-scheduler runs `relevance_calibration_loop` every 6 hours
-- For each topic, computes **PERCENTILE_CONT(0.25)** of the `topic_relevance_score` distribution
-- Clamps to [floor=0.08, ceiling=0.50], skips topics with < 20 scored items
-- Writes to `topics.topic_relevance_threshold` column
+- For each topic, takes the last 7 days of `topic_relevance_score`, leaving out `low_quality` items
+- An item stands out from the topic's background at `median + k * 1.4826 * MAD`, with `k = RELEVANCE_CALIBRATION_NOISE_K` (default 3.0)
+- The cutoff is that value, capped at the global default and floored at `RELEVANCE_CALIBRATION_FLOOR` (0.08), so calibration only ever lowers it
+- A narrow topic fed by general news keeps the default, because its relevant items are a small tail above a large off-topic background
+- A topic whose scores are all low gets a lower cutoff, and only items that stand out from that background pass
+- Skips, with a logged reason, a topic with < 20 scored items or a zero spread; the stored cutoff stays
+- Writes to `topics.topic_relevance_threshold` column (code: `services/analyst/anveshak/analyst/relevance.py`)
 - Topics without enough data fall back to the global default: `TOPIC_RELEVANCE_THRESHOLD=0.35`
 
 **Display filters**, set by the analyst in the frontend filter bar and applied at query time:
