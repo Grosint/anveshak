@@ -176,16 +176,39 @@ _CUSTOM_LOCATIONS: dict[str, tuple[float, float]] = {}
 
 
 def _build_indices() -> None:
+    cities_by_country: dict[str, list[Mapping[str, Any]]] = {}
     for _key, city in _gc.get_cities().items():
         name_lower = city["name"].lower()
         existing = _CITIES_BY_NAME.get(name_lower)
         if existing is None or city.get("population", 0) > existing.get("population", 0):
             _CITIES_BY_NAME[name_lower] = city
+        cities_by_country.setdefault(city["countrycode"], []).append(city)
 
     for _key, country in _gc.get_countries().items():
-        name_lower = country["name"].lower()
-        capital = country.get("capital", "")
-        _COUNTRIES_BY_NAME[name_lower] = {"name": country["name"], "capital": capital}
+        capital = _capital_of(country, cities_by_country.get(country["iso"], []))
+        if capital is None:
+            log.debug("geocoding.country_no_capital", name=country["name"])
+            continue
+        _COUNTRIES_BY_NAME[country["name"].lower()] = capital
+
+
+def _capital_of(
+    country: Mapping[str, Any], cities: list[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    """The country's capital, looked for among the country's own cities.
+
+    By name across the world, Panama's "Panama City" was the one in Florida:
+    geonamescache names Panama's capital "Panamá" and keeps "Panama City" as
+    an alternate name. A country whose capital is not listed is placed at its
+    most populous city.
+    """
+    capital = str(country.get("capital") or "").lower()
+    if capital:
+        for city in cities:
+            names = [city["name"], *(city.get("alternatenames") or [])]
+            if capital in (str(name).lower() for name in names):
+                return city
+    return max(cities, key=lambda city: city.get("population", 0), default=None)
 
 
 def _load_custom_locations() -> None:
@@ -355,22 +378,21 @@ def _resolve_coordinates(
 ) -> tuple[float, float, str, float] | None:
     """Try to resolve normalized text to (lat, lon, source, confidence).
 
-    Priority: custom overlay (1.0) → geonamescache cities (0.9) → countries (0.7).
+    Priority: custom overlay (1.0), then a country at its capital (0.7), then a
+    city (0.9).
     """
     if normalized in _CUSTOM_LOCATIONS:
         lat, lon = _CUSTOM_LOCATIONS[normalized]
         return lat, lon, "custom_overlay", 1.0
 
+    # A country before a city: a news story naming Liberia means the country,
+    # and the city lookup alone put it in Costa Rica.
+    if normalized in _COUNTRIES_BY_NAME:
+        capital = _COUNTRIES_BY_NAME[normalized]
+        return float(capital["latitude"]), float(capital["longitude"]), "geonamescache", 0.7
+
     if normalized in _CITIES_BY_NAME:
         city = _CITIES_BY_NAME[normalized]
         return float(city["latitude"]), float(city["longitude"]), "geonamescache", 0.9
-
-    if normalized in _COUNTRIES_BY_NAME:
-        capital = _COUNTRIES_BY_NAME[normalized].get("capital", "")
-        capital_key = capital.lower()
-        if capital_key in _CITIES_BY_NAME:
-            city = _CITIES_BY_NAME[capital_key]
-            return float(city["latitude"]), float(city["longitude"]), "geonamescache", 0.7
-        log.debug("geocoding.country_no_capital", name=normalized, capital=capital)
 
     return None

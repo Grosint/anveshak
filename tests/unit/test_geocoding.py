@@ -160,6 +160,35 @@ class TestGeocodeEntities:
 
         assert geocode_entities([], []) == []
 
+    # A country name was looked up as a city first, and its capital by name
+    # across the world. Found on live data 2026-11-18: Panama was put in
+    # Florida and Liberia in Costa Rica. Each expected point is the capital's,
+    # to within a degree.
+    @pytest.mark.parametrize(
+        ("name", "lat", "lon"),
+        [
+            ("Panama", 8.99, -79.52),  # not Panama City, Florida
+            ("Liberia", 6.30, -10.80),  # not Liberia, Costa Rica
+            ("Jordan", 31.95, 35.93),  # not Jordan, Hong Kong
+            ("Mexico", 19.43, -99.13),  # not Mexico, Philippines
+            ("Lebanon", 33.89, 35.50),  # not Lebanon, United States
+            ("Kuwait", 29.37, 47.98),
+            ("Pakistan", 33.72, 73.04),
+        ],
+    )
+    def test_a_country_is_placed_at_its_own_capital(self, name, lat, lon):
+        from anveshak.analyst.geocoding import geocode_entities
+
+        [entry] = geocode_entities([name], ["GPE"])
+        assert abs(entry["latitude"] - lat) < 1.0, entry
+        assert abs(entry["longitude"] - lon) < 1.0, entry
+
+    def test_a_city_that_is_not_a_country_name_is_still_a_city(self):
+        from anveshak.analyst.geocoding import geocode_entities
+
+        [entry] = geocode_entities(["Monrovia"], ["GPE"])
+        assert abs(entry["latitude"] - 6.30) < 1.0, entry
+
 
 class TestGeocodeInPipeline:
     """Geocoding wired into analyse_content after NER."""

@@ -98,6 +98,8 @@ class TestGeocodeCache:
         from anveshak.analyst.geocoding_cache import _cache_key
 
         key = _cache_key("mumbai", "GPE")
+        # v1 answers put a country in a namesake town; they must not be read.
+        assert key == "anveshak:geocode:v2:GPE:mumbai"
         assert "geocode:" in key
         assert "mumbai" in key
         assert "GPE" in key

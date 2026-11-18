@@ -83,6 +83,7 @@ def test_control_worker_runs_every_other_analyst_job() -> None:
         "cron:update_source_credibility",
         "cron:backfill_all_topics",
         "cron:detect_candidate_topics_job",
+        "cron:backfill_geocoding",
     }
 
 

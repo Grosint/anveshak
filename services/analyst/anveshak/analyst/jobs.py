@@ -1184,6 +1184,10 @@ class ControlWorkerSettings:
         # run, because the persistence gate counts detection passes and a
         # per-run cadence would let a spike clear it within one busy hour.
         arq.cron(detect_candidate_topics_job, minute={7}),
+        # Geocodes location names that have no coordinates yet: a geocode that
+        # failed open during analysis, or one a migration cleared. Hourly,
+        # since with nothing to do a run is one query.
+        arq.cron(backfill_geocoding, minute={23}),
     ]
     on_startup = on_control_startup
     on_shutdown = on_shutdown

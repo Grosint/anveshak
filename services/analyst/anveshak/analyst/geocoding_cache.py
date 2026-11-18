@@ -18,7 +18,11 @@ from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-_KEY_PREFIX = "anveshak:geocode"
+# The version names the resolution rules the cached answer came from. Bump it
+# when geocoding.py resolves a name differently, so no worker reads an answer
+# the old rules gave: v2 places a country at its own capital, where v1 put
+# Panama in Florida. Old keys carry a TTL and expire unread.
+_KEY_PREFIX = "anveshak:geocode:v2"
 
 
 def _cache_key(entity_text_normalized: str, entity_type: str) -> str:

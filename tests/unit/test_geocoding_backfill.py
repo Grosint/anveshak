@@ -67,3 +67,12 @@ class TestBackfillGeocodingJob:
             for f in ControlWorkerSettings.functions
         ]
         assert "backfill_geocoding" in func_names
+
+    async def test_scheduled_by_cron(self):
+        """Nothing else enqueues the first run: the job only re-enqueued itself
+        after a full batch, so a place left ungeocoded, or a geocode cleared by
+        a migration, stayed off the map until someone ran it by hand."""
+        from anveshak.analyst.jobs import ControlWorkerSettings
+
+        cron_names = [c.coroutine.__name__ for c in ControlWorkerSettings.cron_jobs]
+        assert "backfill_geocoding" in cron_names
