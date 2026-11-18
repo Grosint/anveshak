@@ -150,14 +150,17 @@ _LOCATION_TYPES_SQL = ", ".join(f"'{t}'" for t in LOCATION_ENTITY_TYPES)
 # stopped racing itself, holds the same entity many times over, so the
 # mentions are reduced to distinct items before the topic check. A name the
 # backfill could not resolve is stored at 0,0 and is left out, as the
-# location map leaves it out.
+# location map leaves it out. The geocoder keys a place by its lowercased
+# name, so the place is named by the form its mentions most often take,
+# "Khasab" rather than the key "khasab"; idx_entities_location_text includes
+# entity_text, so reading it keeps the scan index-only.
 SQL_INTELLIGENCE_LOCATIONS = f"""
-    SELECT gl.entity_text_normalized AS location_name,
+    SELECT mode() WITHIN GROUP (ORDER BY mention.entity_text) AS location_name,
            gl.latitude, gl.longitude,
            COUNT(DISTINCT ci.id) AS content_count
     FROM geocoded_locations gl
     CROSS JOIN LATERAL (
-        SELECT DISTINCT ee.content_item_id
+        SELECT DISTINCT ee.content_item_id, ee.entity_text
         FROM extracted_entities ee
         WHERE LOWER(ee.entity_text) = LOWER(gl.entity_text_normalized)
           AND ee.entity_type IN ({_LOCATION_TYPES_SQL})

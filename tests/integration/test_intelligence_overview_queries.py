@@ -273,6 +273,28 @@ class TestOverviewLocations:
         assert found[pune]["content_count"] == 2
         assert (found[delhi]["latitude"], found[delhi]["longitude"]) == (28.61, 77.21)
 
+    async def test_a_place_is_named_as_the_articles_write_it(
+        self, db_pool, make_topic, make_source, make_geocoded
+    ):
+        """The geocoder keys a place by its lowercased name, and the overview
+        showed that key: khasab, panama. It shows the commonest written form."""
+        from anveshak.api.db.provenance import get_topic_intelligence
+
+        suffix = uuid.uuid4().hex[:8]
+        key = f"khasab-{suffix}"
+        await make_geocoded(key, "GPE", 26.18, 56.25)
+        topic_id = await make_topic(name="Overview Locations Casing Test")
+        source_id = await make_source(name="Casing Source")
+        written = f"Khasab-{suffix}"
+        await _seed_item(db_pool, topic_id, source_id, [("GPE", written)])
+        await _seed_item(db_pool, topic_id, source_id, [("GPE", written)])
+        await _seed_item(db_pool, topic_id, source_id, [("LOC", key.upper())])
+
+        intel = await get_topic_intelligence(db_pool, topic_id, boilerplate_min_items=10)
+
+        names = [loc["location_name"] for loc in intel["locations"]]
+        assert names == [written]
+
     async def test_ties_are_ordered_by_name(self, db_pool, make_topic, make_source, make_geocoded):
         from anveshak.api.db.provenance import SQL_INTELLIGENCE_LOCATIONS
 
