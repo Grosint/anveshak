@@ -25,6 +25,15 @@ from anveshak.scraper.fetch import FetchedArticle
 # An explicit asyncio mark also lands on the sync ones and emits a PytestWarning.
 pytestmark = pytest.mark.unit
 
+# The rest of a fetched article. The writers store a page body only past
+# scraper_page_body_min_chars, so a one-line body is refused before the
+# behaviour a test is about.
+_ARTICLE_TAIL = (
+    "Officials said the investigation would continue through the week, and that "
+    "statements from witnesses at the scene had been recorded by the local police. "
+    "A detailed report is expected to be submitted to the district administration."
+)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -88,7 +97,8 @@ class TestScrapeTopicEnqueuesAnalyse:
         from anveshak.scraper.jobs import scrape_topic
 
         mock_fetch_url.return_value = FetchedArticle(
-            text="Article content long enough to process in the pipeline.", html=None
+            text="Article content long enough to process in the pipeline. " + _ARTICLE_TAIL,
+            html=None,
         )
 
         source = _make_source()
@@ -127,7 +137,7 @@ class TestScrapeTopicEnqueuesAnalyse:
         from anveshak.scraper.jobs import scrape_topic
 
         mock_fetch_url.return_value = FetchedArticle(
-            text="Duplicate content already in DB.", html=None
+            text="Duplicate content already in DB. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_source()
@@ -164,7 +174,7 @@ class TestScrapeTopicEnqueuesAnalyse:
         from anveshak.scraper.jobs import scrape_topic
 
         mock_fetch_url.return_value = FetchedArticle(
-            text="Content that triggers an enqueue failure scenario.", html=None
+            text="Content that triggers an enqueue failure scenario. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_source()
@@ -254,7 +264,7 @@ class TestDarkwebEnqueuesAnalyse:
         mock_crawler.return_value.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_fetch_tor.return_value = FetchedArticle(
-            text="Dark web content extracted from onion site.", html=None
+            text="Dark web content extracted from onion site. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_source(url="http://example.onion/page")

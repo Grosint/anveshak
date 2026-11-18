@@ -37,9 +37,10 @@ What one item gets:
   and alerts may cite it. Both are override verdicts, which
   scripts/reclassify_quality.py leaves alone.
 - An item whose page is refused as a body is left as it is: not rewritten,
-  not deleted, not re-verdicted. Refused means the page declares a wall in its
-  markup, or for an RSS item fails the gate the poll applies (judge_fetched_body),
-  or for an RSS item still in its feed, the poll fell back to the feed summary
+  not deleted, not re-verdicted. Refused means the page fails the gate its
+  writer applies before storing: judge_fetched_body for an RSS item,
+  judge_page_body with scraper_page_body_min_chars for a web page. Or, for an
+  RSS item still in its feed, the poll fell back to the feed summary
   for any reason but a paywall. A fetch that failed today says nothing about
   the body stored on an earlier day. A summary kept for a paywall replaces the
   stored body only when that body is the teaser the poll once stored as the
@@ -257,13 +258,15 @@ async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
 async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     """Fetch one item's URL, in a browser of its own, and judge the body.
 
-    The same gates the jobs apply: robots.txt, the per-domain gap, a wall the
-    page declares in its markup, and for an RSS item the minimum length and
-    paywall test a fetched page has to pass.
+    The same gates the jobs apply: robots.txt, the per-domain gap, and the gate
+    a writer applies before storing a page (judge_page_body), with the bar of
+    the writer that stored the row. A page with no text at all is not refused
+    but returned empty, so the row is judged unfetchable.
     """
+    from anveshak.scraper.body_gate import judge_page_body
     from anveshak.scraper.fetch import check_robots_allowed, fetch_article
     from anveshak.scraper.rss import judge_fetched_body
-    from anveshak.scraper.walls import document_wall
+    from anveshak.scraper.settings import settings
 
     url = row["url"]
     await limiter.wait(url)
@@ -272,12 +275,10 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     article = await fetch_article(url)
     if row["platform"] == "rss":
         body, reason = judge_fetched_body(article, url, 0)
-        if reason is not None and reason != FALLBACK_FETCH_FAILED:
-            return _Body(text=None, title=article.title, refused=reason)
-    elif document_wall(article.html) is not None:
-        return _Body(text=None, title=article.title, refused=FALLBACK_PAYWALL)
     else:
-        body = (article.text or "").strip() or None
+        body, reason = judge_page_body(article, url, min_chars=settings.scraper_page_body_min_chars)
+    if reason is not None and reason != FALLBACK_FETCH_FAILED:
+        return _Body(text=None, title=article.title, refused=reason)
     return _Body(
         text=body,
         title=article.title,

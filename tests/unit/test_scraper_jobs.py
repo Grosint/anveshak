@@ -77,6 +77,16 @@ class TestExtractMediaUrls:
 # ---------------------------------------------------------------------------
 
 
+# The rest of a fetched article. The writers store a page body only past
+# scraper_page_body_min_chars, so a one-line body is refused before the
+# behaviour a test is about.
+_ARTICLE_TAIL = (
+    "Officials said the investigation would continue through the week, and that "
+    "statements from witnesses at the scene had been recorded by the local police. "
+    "A detailed report is expected to be submitted to the district administration."
+)
+
+
 def _make_fake_record(mapping: dict):
     """Create a dict-like object that supports record['key'] access."""
     rec = MagicMock()
@@ -136,7 +146,7 @@ class TestScrapeTopic:
     async def test_each_article_is_fetched_in_a_browser_of_its_own(self, mock_fetch_url):
         """fetch_article opens a browser per call, so no meter carries between pages."""
         mock_fetch_url.return_value = FetchedArticle(
-            text="Fallback article content for testing purposes.", html=None
+            text="Fallback article content for testing purposes. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_fake_record(
@@ -173,7 +183,9 @@ class TestScrapeTopic:
     async def test_dedup_via_content_hash(self, mock_fetch_url):
         """ON CONFLICT DO NOTHING → counter not incremented on duplicate."""
 
-        mock_fetch_url.return_value = FetchedArticle(text="Duplicate article content.", html=None)
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Duplicate article content. " + _ARTICLE_TAIL, html=None
+        )
 
         source = _make_fake_record(
             {
@@ -221,7 +233,13 @@ class TestLanguageDetection:
         """Language should be detected from text, not hardcoded to 'en'."""
 
         mock_fetch_url.return_value = FetchedArticle(
-            text="Ceci est un article en français avec suffisamment de texte.", html=None
+            text=(
+                "Ceci est un article en français avec suffisamment de texte. "
+                "Les enquêteurs ont entendu plusieurs témoins sur place, et un rapport "
+                "détaillé doit être remis à la préfecture avant la fin de la semaine. "
+                "La mairie a annoncé une réunion publique pour informer les habitants."
+            ),
+            html=None,
         )
         mock_detect.return_value = "fr"
 
@@ -257,6 +275,7 @@ class TestLanguageDetection:
             mock_settings.scraper_request_timeout_s = 30
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = False
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
 
             await scrape_topic(ctx, "topic-1")
@@ -293,7 +312,8 @@ class TestSourcePageNotStored:
 
         # Article link fetch returns content
         mock_fetch_article.return_value = FetchedArticle(
-            text="Real article content about defence operations in the region.", html=None
+            text="Real article content about defence operations in the region. " + _ARTICLE_TAIL,
+            html=None,
         )
 
         source = _make_fake_record(
@@ -328,6 +348,7 @@ class TestSourcePageNotStored:
             mock_settings.scraper_default_delay_s = 0
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = True
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
             mock_settings.scraper_url_seen_enabled = True
             mock_settings.scraper_url_seen_ttl_s = 86400
@@ -356,7 +377,7 @@ class TestSourcePageNotStored:
     ):
         """When follow_links=False, source URL IS the content (existing behavior)."""
         mock_fetch_url.return_value = FetchedArticle(
-            text="Direct article content for testing.", html=None
+            text="Direct article content for testing. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_fake_record(
@@ -391,6 +412,7 @@ class TestSourcePageNotStored:
             mock_settings.scraper_request_timeout_s = 30
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = False
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
 
             result = await scrape_topic(ctx, "topic-1")
@@ -441,6 +463,7 @@ class TestUrlSeenTracking:
             mock_settings.scraper_default_delay_s = 0
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = True
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
             mock_settings.scraper_url_seen_enabled = True
             mock_settings.scraper_url_seen_ttl_s = 86400
@@ -471,7 +494,7 @@ class TestUrlSeenTracking:
         mock_fetch_html.return_value = "<html><a href='/new'>A</a></html>"
         mock_extract.return_value = ["https://example.com/new"]
         mock_fetch_article.return_value = FetchedArticle(
-            text="Fresh article about military exercises in the region.", html=None
+            text="Fresh article about military exercises in the region. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_fake_record(
@@ -506,6 +529,7 @@ class TestUrlSeenTracking:
             mock_settings.scraper_default_delay_s = 0
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = True
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
             mock_settings.scraper_url_seen_enabled = True
             mock_settings.scraper_url_seen_ttl_s = 86400
@@ -536,7 +560,7 @@ class TestRateDelay:
         """asyncio.sleep called with scraper_default_delay_s after successful fetch."""
 
         mock_fetch_url.return_value = FetchedArticle(
-            text="Article content sufficient for testing delay.", html=None
+            text="Article content sufficient for testing delay. " + _ARTICLE_TAIL, html=None
         )
 
         source = _make_fake_record(
@@ -571,6 +595,7 @@ class TestRateDelay:
             mock_settings.scraper_request_timeout_s = 30
             mock_settings.media_download_enabled = False
             mock_settings.scraper_follow_links = False
+            mock_settings.scraper_page_body_min_chars = 200
             mock_settings.respect_robots_txt = True
 
             result = await scrape_topic(ctx, "topic-1")
@@ -617,12 +642,16 @@ async def _scrape_direct_article(article: FetchedArticle) -> list:
         mock_settings.scraper_default_delay_s = 0
         mock_settings.media_download_enabled = False
         mock_settings.scraper_follow_links = False
+        mock_settings.scraper_page_body_min_chars = 200
         await scrape_topic(ctx, "topic-1")
     return mock_conn.fetchrow.call_args_list
 
 
 class TestTitleFromPage:
-    BODY = "_Sections_\nPolice probe into the Kaziranga collision found a removed limiter."
+    BODY = (
+        "_Sections_\nPolice probe into the Kaziranga collision found a removed limiter.\n"
+        + _ARTICLE_TAIL
+    )
 
     @pytest.mark.unit
     @pytest.mark.asyncio
@@ -642,7 +671,7 @@ class TestTitleFromPage:
 
 
 class TestBodyExtensionLabel:
-    BODY = "Police probe into the Kaziranga collision found a removed limiter."
+    BODY = "Police probe into the Kaziranga collision found a removed limiter.\n" + _ARTICLE_TAIL
 
     @pytest.mark.unit
     @pytest.mark.asyncio

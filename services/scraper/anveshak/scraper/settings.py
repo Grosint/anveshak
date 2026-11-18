@@ -27,6 +27,10 @@ class ScraperSettings(BaseSettings):
     darkweb_concurrency: int = 2  # lower than web to avoid Tor circuit exhaustion
     darkweb_follow_links: bool = False  # safety — no recursive crawling on .onion
     darkweb_media_download: bool = False  # Phase 1: no media download from .onion sites
+    # Shortest onion page body stored, in characters. Lower than the web bar,
+    # because a forum post or a market listing is short and still the item.
+    # The darkweb writers judge length only; see body_gate.judge_page_body.
+    darkweb_page_body_min_chars: int = 100
 
     # Phase 4: media download settings
     media_storage_root: Path = Path("/app/media")  # shared volume with vision service
@@ -47,6 +51,10 @@ class ScraperSettings(BaseSettings):
     # stored before body_source was recorded has to clear to count as a full
     # body for the skip in docs/adr/0013.
     rss_full_text_min_chars: int = 200
+    # Shortest page body the web crawl stores, in characters. Its own setting,
+    # not rss_full_text_min_chars: a crawled page has no feed body to beat, and
+    # the two bars may need to move apart.
+    scraper_page_body_min_chars: int = 200
     # Shortest feed body taken as the whole article. A shorter one is a teaser,
     # so the page is fetched. Distinct from rss_full_text_min_chars: outlets put
     # 200 to 260 characters of teaser in a feed, which clears the fetched-body

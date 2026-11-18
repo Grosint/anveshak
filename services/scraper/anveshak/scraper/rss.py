@@ -44,9 +44,9 @@ from typing import Any, Final, Literal, Optional, Protocol
 import structlog
 from anveshak.net.safe_fetch import fetch_bytes
 from anveshak.net.url_safety import validate_external_url_resolved
-from anveshak.quality import is_paywall_page
 from bs4 import BeautifulSoup
 
+from .body_gate import REFUSED_NO_TEXT, REFUSED_PAYWALL, REFUSED_TOO_SHORT, judge_page_body
 from .clean import usable_title
 from .fetch import (
     BROWSER_UA,
@@ -66,7 +66,6 @@ from .publication_time import (
 )
 from .rate_limiter import DomainRateLimiter
 from .settings import settings
-from .walls import document_wall
 
 log = structlog.get_logger(__name__)
 
@@ -371,12 +370,11 @@ async def _fetch_article(
         return FetchedArticle(text=None, html=None)
 
 
-# Why a fetched page body was refused and the feed body kept, as logged.
-# fetch_failed means no page text at all: a fetch that raised, a URL refused
-# by the address guard or robots.txt, or an extraction that found no text.
-FALLBACK_FETCH_FAILED = "fetch_failed"
-FALLBACK_TOO_SHORT = "too_short"
-FALLBACK_PAYWALL = "paywall"
+# Why a fetched page body was refused and the feed body kept, as logged: the
+# shared gate's reasons (body_gate), and one of the feed's own.
+FALLBACK_FETCH_FAILED = REFUSED_NO_TEXT
+FALLBACK_TOO_SHORT = REFUSED_TOO_SHORT
+FALLBACK_PAYWALL = REFUSED_PAYWALL
 FALLBACK_NOT_LONGER_THAN_FEED = "not_longer_than_feed"
 
 
@@ -385,29 +383,14 @@ def judge_fetched_body(
 ) -> tuple[Optional[str], Optional[str]]:
     """Return (body, None) when the fetched body is usable, else (None, reason).
 
-    Usable means it clears rss_full_text_min_chars, is not a paywall, and is
-    longer than the feed_chars of body the feed already gave. A page whose
-    extraction kept only its standfirst is no better than the feed's teaser.
-
-    A paywall is either wording in the text, or a wall the document declares
-    in its markup (walls.document_wall). The second is a teaser of the
-    article's own first paragraphs, longer than the feed summary and with no
-    paywall wording, so nothing else here would refuse it.
+    Usable means it passes the gate every writer applies (judge_page_body)
+    with rss_full_text_min_chars as the bar, and is longer than the feed_chars
+    of body the feed already gave. A page whose extraction kept only its
+    standfirst is no better than the feed's teaser.
     """
-    text = (article.text or "").strip()
-    if not text:
-        return None, FALLBACK_FETCH_FAILED
-    wall = document_wall(article.html)
-    if wall is not None:
-        log.warning("rss.paywall_detected", url=url, marker=wall.css_class, outlet=wall.outlet)
-        return None, FALLBACK_PAYWALL
-    if len(text) < settings.rss_full_text_min_chars:
-        return None, FALLBACK_TOO_SHORT
-    # A paywall interstitial is longer than the threshold and is not the article,
-    # so it is refused here rather than stored as one.
-    if is_paywall_page(text):
-        log.warning("rss.paywall_detected", url=url)
-        return None, FALLBACK_PAYWALL
+    text, reason = judge_page_body(article, url, min_chars=settings.rss_full_text_min_chars)
+    if text is None:
+        return None, reason
     if len(text) <= feed_chars:
         return None, FALLBACK_NOT_LONGER_THAN_FEED
     return text, None

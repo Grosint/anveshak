@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import uuid
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ from arq import cron
 from arq.connections import RedisSettings
 from prometheus_client import start_http_server
 
+from .body_gate import judge_page_body
 from .derive import derive_content
 from .fetch import (
     FetchedArticle,
@@ -62,6 +64,21 @@ from .rss import BODY_SOURCE_LABEL, RssItem, StoredEntry, StoredLookup, iter_rss
 from .settings import settings
 
 log = structlog.get_logger(__name__)
+
+
+def _gated(
+    article: FetchedArticle, url: str, *, writer: str, min_chars: int, paywall: bool = True
+) -> Optional[FetchedArticle]:
+    """The article with its body as the gate passed it, or None when refused.
+
+    A refusal is logged with its reason, and the caller stores nothing.
+    """
+    body, reason = judge_page_body(article, url, min_chars=min_chars, paywall=paywall)
+    if body is None:
+        log.info("scraper.body_refused", url=url, reason=reason, writer=writer)
+        return None
+    return dataclasses.replace(article, text=body)
+
 
 # ---------------------------------------------------------------------------
 # SQL — module-level constants (testable, consistent with patterns.md)
@@ -380,9 +397,15 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                 fetch_article(link_url),
                                 timeout=settings.scraper_request_timeout_s,
                             )
-                            if link_article.text:
+                            accepted = _gated(
+                                link_article,
+                                link_url,
+                                writer="web",
+                                min_chars=settings.scraper_page_body_min_chars,
+                            )
+                            if accepted is not None:
                                 content_item_id = await _insert_content(
-                                    link_article,
+                                    accepted,
                                     link_url,
                                     source_id,
                                     cred_score,
@@ -411,11 +434,17 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                         timeout=settings.scraper_request_timeout_s,
                     )
                     scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                    if not article.text:
+                    accepted = _gated(
+                        article,
+                        url,
+                        writer="web",
+                        min_chars=settings.scraper_page_body_min_chars,
+                    )
+                    if accepted is None:
                         return
 
                     content_item_id = await _insert_content(
-                        article,
+                        accepted,
                         url,
                         source_id,
                         cred_score,
@@ -674,6 +703,25 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         log.debug("darkweb.no_sources", topic_id=topic_id)
         return 0
 
+    # The paywall checks have never been run against stored onion pages, and
+    # forum boilerplate ("login to view") may read as a paywall. Until they
+    # are measured, an onion body is judged on its length only.
+    log.info(
+        "feature.disabled",
+        feature="darkweb_paywall_gate",
+        reason="paywall checks not yet measured against onion pages; length only",
+        topic_id=topic_id,
+    )
+
+    def _gated_onion(article: FetchedArticle, url: str) -> Optional[FetchedArticle]:
+        return _gated(
+            article,
+            url,
+            writer="darkweb",
+            min_chars=settings.darkweb_page_body_min_chars,
+            paywall=False,
+        )
+
     semaphore = asyncio.Semaphore(settings.darkweb_concurrency)
     counter: dict[str, int] = {"inserted": 0}
 
@@ -747,10 +795,11 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     timeout=settings.darkweb_request_timeout_s,
                 )
                 scraper_darkweb_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                if not article.text:
+                accepted = _gated_onion(article, url)
+                if accepted is None:
                     return
                 await _insert_darkweb_content(
-                    article,
+                    accepted,
                     url,
                     source_id,
                     cred_score,
@@ -783,9 +832,10 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     article = await fetch_article_over_httpx(
                         url, proxy_url=settings.darkweb_tor_proxy_url
                     )
-                    if article.text:
+                    accepted = _gated_onion(article, url)
+                    if accepted is not None:
                         await _insert_darkweb_content(
-                            article,
+                            accepted,
                             url,
                             source["id"],
                             float(source["credibility_score"]),

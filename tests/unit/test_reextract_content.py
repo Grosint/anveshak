@@ -240,3 +240,15 @@ def test_a_paywall_summary_is_refused_when_the_teaser_cannot_be_read() -> None:
 
     assert outcome == rx.REFUSED
     pool.acquire.assert_not_called()
+
+
+def test_a_web_page_under_the_web_bar_leaves_the_stored_row_unchanged() -> None:
+    """The web rows are judged by the same gate the crawl applies before storing."""
+    from anveshak.scraper.fetch import FetchedArticle
+
+    run, pool = _run()
+
+    outcome, _ = _process(_row("web"), run, FetchedArticle(text="Home Menu Login", html=None))
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()
