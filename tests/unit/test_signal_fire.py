@@ -97,6 +97,23 @@ class TestFireSignal:
         assert evidence["cluster_id"] == "c1"
         assert evidence["independent_source_count"] == 5
 
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.signal_engine.analyst_signals_fired_total")
+    async def test_description_counts_sources_not_platforms(self, mock_metric):
+        """The count is of independent sources. Three RSS feeds are one platform,
+        and the first live signal on 2026-11-18 called them three platforms."""
+        from datetime import UTC, datetime
+
+        from anveshak.analyst.signal_engine import fire_signal
+
+        conn = AsyncMock()
+        conn.fetchrow.return_value = None
+
+        await fire_signal(conn, "t1", "c1", "Test cluster", 3, datetime.now(UTC))
+
+        description = conn.execute.call_args[0][5]
+        assert description == "Cluster 'Test cluster' confirmed by 3 independent sources"
+
 
 # ---------------------------------------------------------------------------
 # check_signals

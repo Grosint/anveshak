@@ -167,8 +167,7 @@ async def fire_signal(
 
     signal_id = str(uuid.uuid4())
     description = (
-        f"Cluster '{cluster_label}' confirmed by "
-        f"{independent_source_count} independent source platforms"
+        f"Cluster '{cluster_label}' confirmed by " f"{independent_source_count} independent sources"
     )
     evidence = {
         "cluster_id": cluster_id,
