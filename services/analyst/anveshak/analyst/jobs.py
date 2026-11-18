@@ -1101,6 +1101,17 @@ async def on_control_startup(ctx: dict) -> None:
     await _start_worker(
         ctx, queue_name=ControlWorkerSettings.queue_name, service="analyst-control-worker"
     )
+    # A migration may have cleared geocodes for re-resolution (007 did). The
+    # hourly cron would refill them; this does it now. The fixed id keeps a
+    # restarting worker from queueing copies.
+    try:
+        await ctx["redis"].enqueue_job(
+            "backfill_geocoding",
+            _job_id="backfill_geocoding:startup",
+            _queue_name=ANALYST_CONTROL_QUEUE,
+        )
+    except Exception:
+        log.warning("geocoding_backfill.startup_enqueue_failed", exc_info=True)
 
 
 async def on_shutdown(ctx: dict) -> None:

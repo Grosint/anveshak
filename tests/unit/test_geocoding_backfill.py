@@ -76,3 +76,24 @@ class TestBackfillGeocodingJob:
 
         cron_names = [c.coroutine.__name__ for c in ControlWorkerSettings.cron_jobs]
         assert "backfill_geocoding" in cron_names
+
+    async def test_enqueued_once_when_the_control_worker_starts(self):
+        """A deploy whose migration clears geocodes refills them at once rather
+        than at the next hourly cron. The fixed job id keeps a restarting
+        worker from queueing copies."""
+        from anveshak.analyst import jobs
+
+        redis = AsyncMock()
+        ctx = {"redis": redis}
+        with (
+            patch("anveshak.db.create_db_pool", AsyncMock(return_value=MagicMock())),
+            patch.object(jobs, "load_encoder"),
+            patch.object(jobs, "_start_worker", AsyncMock()),
+        ):
+            await jobs.on_control_startup(ctx)
+
+        redis.enqueue_job.assert_awaited_once_with(
+            "backfill_geocoding",
+            _job_id="backfill_geocoding:startup",
+            _queue_name=jobs.ANALYST_CONTROL_QUEUE,
+        )
