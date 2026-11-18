@@ -36,6 +36,16 @@ What one item gets:
   marked low_quality with gate duplicate rather than deleted, since trackers
   and alerts may cite it. Both are override verdicts, which
   scripts/reclassify_quality.py leaves alone.
+- An item whose page is refused as a body is left as it is: not rewritten,
+  not deleted, not re-verdicted. Refused means the page declares a wall in its
+  markup, or for an RSS item fails the gate the poll applies (judge_fetched_body),
+  or for an RSS item still in its feed, the poll fell back to the feed summary
+  for any reason but a paywall. A fetch that failed today says nothing about
+  the body stored on an earlier day. A summary kept for a paywall does replace
+  the stored body, which is the teaser the poll once stored as the article.
+- Each fetched item gets a browser of its own, as the poll's fetches do. One
+  browser shared across the run carried The Hindu's per-session meter from one
+  page to the next, and walled every article after the second.
 - An item that fails for any other reason is counted as an error and left as
   it is, and the run goes on.
 - credibility_score is not touched, so no credibility_audit_log rows are due.
@@ -62,7 +72,13 @@ from anveshak.quality import override_verdict
 from anveshak.quality_db import apply_verdict
 from anveshak.scraper.derive import DerivedContent, derive_content
 from anveshak.scraper.fetch import BODY_EXTENSION_LABEL, BodyExtension, body_extension_labels
-from anveshak.scraper.rss import BODY_SOURCE_LABEL, BODY_SOURCE_PAGE
+from anveshak.scraper.rss import (
+    BODY_SOURCE_LABEL,
+    BODY_SOURCE_PAGE,
+    FALLBACK_FETCH_FAILED,
+    FALLBACK_PAYWALL,
+    BodySource,
+)
 
 PLATFORMS = ("web", "rss")
 SUMMARY_MARKER = "=== reextract summary ==="
@@ -77,6 +93,7 @@ UNCHANGED = "unchanged"
 KEPT_SUMMARY = "kept_summary"
 UNFETCHABLE = "unfetchable"
 DUPLICATE = "duplicate"
+REFUSED = "refused"
 ERROR = "error"
 
 SQL_SELECT_ITEMS = """
@@ -179,28 +196,71 @@ async def _feed_items(feed_url: str, limiter: Any) -> dict[str, Any]:
     return {item.url: item for item in await fetch_rss_items(feed_url, limiter=limiter)}
 
 
-async def _fetch_body(
-    row: asyncpg.Record, crawler: Any, run_cfg: Any, limiter: Any
-) -> tuple[str | None, str | None, BodyExtension | None]:
-    """Fetch one item's URL and return (body, title, body_extension), or Nones.
+@dataclass(frozen=True)
+class _Body:
+    """What one item's URL yields today, and where the body came from.
 
-    The same gates the jobs apply: robots.txt, the per-domain gap, and for an RSS
-    item the minimum length and paywall test a feed body has to pass.
-    body_extension is FetchedArticle.body_extension for a returned body.
+    text is None when nothing was fetched. refused is the reason the body was
+    refused, in which case the stored row is left as it is.
     """
-    from anveshak.scraper.fetch import check_robots_allowed, fetch_article_with_crawler
-    from anveshak.scraper.rss import body_from_article
+
+    text: str | None
+    title: str | None
+    body_source: BodySource = BODY_SOURCE_PAGE
+    body_extension: BodyExtension | None = None
+    refused: str | None = None
+
+    def labels(self) -> dict[str, str]:
+        """The labels a rewritten row takes from this body, merged into its own."""
+        return {BODY_SOURCE_LABEL: self.body_source, **body_extension_labels(self.body_extension)}
+
+
+def _feed_body(item: Any) -> _Body:
+    """The body the poll computed for an item still in its feed.
+
+    A feed summary the poll fell back to for any reason but a paywall is
+    refused: the page did not load this time, which says nothing about the
+    body stored before.
+    """
+    if item.body_is_feed_fallback and item.fallback_reason != FALLBACK_PAYWALL:
+        return _Body(text=None, title=item.title, refused=item.fallback_reason)
+    return _Body(
+        text=item.raw_text,
+        title=item.title,
+        body_source=item.body_source,
+        body_extension=item.body_extension,
+    )
+
+
+async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
+    """Fetch one item's URL, in a browser of its own, and judge the body.
+
+    The same gates the jobs apply: robots.txt, the per-domain gap, a wall the
+    page declares in its markup, and for an RSS item the minimum length and
+    paywall test a fetched page has to pass.
+    """
+    from anveshak.scraper.fetch import check_robots_allowed, fetch_article
+    from anveshak.scraper.rss import judge_fetched_body
+    from anveshak.scraper.walls import document_wall
 
     url = row["url"]
     await limiter.wait(url)
     if not await check_robots_allowed(url):
-        return None, None, None
-    article = await fetch_article_with_crawler(url, crawler, run_cfg)
+        return _Body(text=None, title=None)
+    article = await fetch_article(url)
     if row["platform"] == "rss":
-        body = body_from_article(article, url)
+        body, reason = judge_fetched_body(article, url, 0)
+        if reason is not None and reason != FALLBACK_FETCH_FAILED:
+            return _Body(text=None, title=article.title, refused=reason)
+    elif document_wall(article.html) is not None:
+        return _Body(text=None, title=article.title, refused=FALLBACK_PAYWALL)
     else:
         body = (article.text or "").strip() or None
-    return body, article.title, article.body_extension if body else None
+    return _Body(
+        text=body,
+        title=article.title,
+        body_extension=article.body_extension if body else None,
+    )
 
 
 async def _write_replacement(
@@ -208,12 +268,14 @@ async def _write_replacement(
     item_id: str,
     derived: DerivedContent,
     redis: Any,
-    body_extension: BodyExtension | None = None,
+    *,
+    labels: dict[str, str],
 ) -> str:
     """Rewrite one row, clear what was derived from its old text, store its verdict.
 
     The verdict goes through apply_verdict after the text commits, so an
-    analysis it enqueues reads the new text.
+    analysis it enqueues reads the new text. labels are merged into the row's
+    own, after any body_extension it carried is dropped.
     """
     try:
         async with pool.acquire() as conn, conn.transaction():
@@ -228,10 +290,7 @@ async def _write_replacement(
                 derived.clean_hash,
                 derived.title,
                 derived.language,
-                {
-                    BODY_SOURCE_LABEL: BODY_SOURCE_PAGE,
-                    **body_extension_labels(body_extension),
-                },
+                labels,
                 BODY_EXTENSION_LABEL,
             )
     except asyncpg.UniqueViolationError:
@@ -263,7 +322,6 @@ async def reextract(
     limit: int,
     dry_run: bool,
 ) -> dict:
-    from anveshak.scraper.fetch import create_shared_crawler
     from anveshak.scraper.rate_limiter import DomainRateLimiter
     from anveshak.scraper.settings import settings
     from arq import create_pool
@@ -297,30 +355,27 @@ async def reextract(
                 _progress(f"feed failed, its items will be fetched one by one: {exc}")
                 feeds[feed_url] = {}
 
-        async with create_shared_crawler() as (crawler, run_cfg):
-            run = _Run(
-                pool=pool,
-                redis=redis,
-                crawler=crawler,
-                run_cfg=run_cfg,
-                limiter=limiter,
-                feeds=feeds,
-                rss_min_chars=settings.rss_full_text_min_chars,
-                dry_run=dry_run,
-                samples=samples,
-            )
-            for index, row in enumerate(rows, start=1):
-                try:
-                    outcome = await _process_row(row, run)
-                except Exception as exc:
-                    _progress(f"error on {row['url']}: {exc}")
-                    outcome = ERROR
-                if outcome not in (UNCHANGED, KEPT_SUMMARY, ERROR):
-                    touched_topics.add(row["topic_id"])
-                outcomes[outcome] += 1
-                per_source[row["source_name"]][outcome] += 1
-                if index % PROGRESS_EVERY == 0:
-                    _progress(f"{index}/{len(rows)} {dict(outcomes)}")
+        run = _Run(
+            pool=pool,
+            redis=redis,
+            limiter=limiter,
+            feeds=feeds,
+            rss_min_chars=settings.rss_full_text_min_chars,
+            dry_run=dry_run,
+            samples=samples,
+        )
+        for index, row in enumerate(rows, start=1):
+            try:
+                outcome = await _process_row(row, run)
+            except Exception as exc:
+                _progress(f"error on {row['url']}: {exc}")
+                outcome = ERROR
+            if outcome not in (UNCHANGED, KEPT_SUMMARY, REFUSED, ERROR):
+                touched_topics.add(row["topic_id"])
+            outcomes[outcome] += 1
+            per_source[row["source_name"]][outcome] += 1
+            if index % PROGRESS_EVERY == 0:
+                _progress(f"{index}/{len(rows)} {dict(outcomes)}")
     finally:
         # Even a run that stopped part-way has rewritten rows whose topics still
         # carry centroids computed from the old text.
@@ -347,8 +402,6 @@ class _Run:
 
     pool: asyncpg.Pool
     redis: Any
-    crawler: Any
-    run_cfg: Any
     limiter: Any
     feeds: dict[str, dict[str, Any]]
     rss_min_chars: int
@@ -361,16 +414,18 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
     item_id = row["id"]
     feed_item = run.feeds.get(row["url_or_handle"], {}).get(row["url"])
     if feed_item is not None:
-        body, title, extension = feed_item.raw_text, feed_item.title, feed_item.body_extension
+        body = _feed_body(feed_item)
     else:
-        body, title, extension = await _fetch_body(row, run.crawler, run.run_cfg, run.limiter)
+        body = await _fetch_body(row, run.limiter)
+    if body.refused is not None:
+        return REFUSED
 
     outcome, derived = plan_item(
         platform=row["platform"],
         stored_hash=row["content_hash"],
         stored_raw_chars=int(row["raw_chars"] or 0),
-        body=body,
-        declared_title=title,
+        body=body.text,
+        declared_title=body.title,
         rss_min_chars=run.rss_min_chars,
     )
 
@@ -385,7 +440,9 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
             taken = await conn.fetchval(SQL_HASH_TAKEN, derived.content_hash, item_id)
         outcome = DUPLICATE if taken else REPLACED
     else:
-        outcome = await _write_replacement(run.pool, item_id, derived, run.redis, extension)
+        outcome = await _write_replacement(
+            run.pool, item_id, derived, run.redis, labels=body.labels()
+        )
 
     if outcome == REPLACED and len(run.samples) < SUMMARY_SAMPLE_SIZE:
         run.samples.append(

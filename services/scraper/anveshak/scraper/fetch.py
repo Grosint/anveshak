@@ -9,7 +9,7 @@ the guarded httpx path is the fallback when the browser yields nothing.
 Crawl4AI's raw_markdown is never stored. It is the whole page as text, and its
 menus and footers are what made embeddings encode site layout instead of story.
 
-Browser reuse: create_shared_crawler() returns a context manager that spawns
+Browser reuse: create_crawler() returns a context manager that spawns
 one Chromium instance and reuses it for all URLs in a scrape_topic job.
 """
 
@@ -422,7 +422,7 @@ async def check_robots_allowed(url: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Shared browser context manager — one Chromium per job, not per URL
+# Browser context manager
 # ---------------------------------------------------------------------------
 
 # Below this many characters an extractor has not found an article. Live
@@ -459,13 +459,17 @@ def _article_run_config(*, page_timeout_ms: int) -> Any:
 
 
 @asynccontextmanager
-async def create_shared_crawler():
-    """Create a single AsyncWebCrawler instance for reuse across multiple URLs.
+async def create_crawler():
+    """Create one AsyncWebCrawler and the run config its article fetches use.
+
+    The browser keeps cookies and storage from one page to the next, and an
+    outlet's per-session meter counts them: The Hindu walls every free article
+    after the second read in one session. So a caller fetching articles opens
+    one crawler per article, as fetch_article does, rather than reusing one.
 
     Usage:
-        async with create_shared_crawler() as (crawler, run_cfg):
-            first = await fetch_article_with_crawler(url1, crawler, run_cfg)
-            second = await fetch_article_with_crawler(url2, crawler, run_cfg)
+        async with create_crawler() as (crawler, run_cfg):
+            article = await fetch_article_with_crawler(url, crawler, run_cfg)
     """
     from crawl4ai import AsyncWebCrawler
 
@@ -806,7 +810,11 @@ async def _extract_from_browser(
 
 
 async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None) -> FetchedArticle:
-    """Fetch an article using an existing shared crawler instance.
+    """Fetch an article with a crawler the caller opened.
+
+    The crawler's cookies and storage carry over to whatever it fetches next,
+    so an article fetch outside a test gets a crawler of its own; see
+    create_crawler.
 
     The address is judged here, before the browser is handed it. The route guard
     judges it too, and that is the point: the route guard is conditional on a
@@ -841,11 +849,12 @@ async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None
 async def fetch_article(url: str) -> FetchedArticle:
     """Fetch an article standalone, returning its body, title and document.
 
-    Same path as fetch_article_with_crawler, with a browser of its own. When no
-    browser can be started, the guarded httpx path is the whole fetch.
+    Same path as fetch_article_with_crawler, with a browser of its own, so no
+    cookie or storage from another page reaches this one. When no browser can
+    be started, the guarded httpx path is the whole fetch.
     """
     try:
-        async with create_shared_crawler() as (crawler, run_cfg):
+        async with create_crawler() as (crawler, run_cfg):
             return await fetch_article_with_crawler(url, crawler, run_cfg)
     except Exception as exc:
         log.warning("scraper.crawl4ai_error", url=url, error=str(exc))

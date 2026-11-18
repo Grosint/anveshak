@@ -76,20 +76,17 @@ def _make_source(source_id="src-1", url="https://example.com/article", cred=80.0
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("scrape_direct_article_mode")
 class TestScrapeTopicEnqueuesAnalyse:
     @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_enqueues_analyse_content_on_new_insert(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """scrape_topic must call redis.enqueue_job('analyse_content', id)
         for every newly inserted content item."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_fetch_url.return_value = FetchedArticle(
             text="Article content long enough to process in the pipeline.", html=None
         )
@@ -122,17 +119,13 @@ class TestScrapeTopicEnqueuesAnalyse:
         )
 
     @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_does_not_enqueue_on_dedup_hit(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """When ON CONFLICT DO NOTHING fires (dedup), no enqueue should happen."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_fetch_url.return_value = FetchedArticle(
             text="Duplicate content already in DB.", html=None
         )
@@ -163,17 +156,13 @@ class TestScrapeTopicEnqueuesAnalyse:
             )
 
     @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
     async def test_enqueue_failure_does_not_crash_scraper(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """If enqueue_job raises, the scraper should not crash — log and continue."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_fetch_url.return_value = FetchedArticle(
             text="Content that triggers an enqueue failure scenario.", html=None
         )
@@ -260,7 +249,7 @@ class TestDarkwebEnqueuesAnalyse:
         """scrape_darkweb_topic must enqueue analyse_content for each new item."""
         from anveshak.scraper.jobs import scrape_darkweb_topic
 
-        # scrape_darkweb_topic opens create_tor_crawler, not create_shared_crawler.
+        # scrape_darkweb_topic opens create_tor_crawler, not create_crawler.
         # Patching the wrong name let the job fall through to a real browser launch.
         mock_crawler.return_value.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)

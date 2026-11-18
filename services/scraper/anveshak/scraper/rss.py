@@ -66,6 +66,7 @@ from .publication_time import (
 )
 from .rate_limiter import DomainRateLimiter
 from .settings import settings
+from .walls import document_wall
 
 log = structlog.get_logger(__name__)
 
@@ -121,6 +122,11 @@ class RssItem:
     # is already stored for the same URL, rather than storing a second, shorter
     # copy of the same story.
     body_is_feed_fallback: bool = False
+    # Why the fetched page was refused when body_is_feed_fallback is set: one
+    # of the FALLBACK_* reasons. None for every other item. Not stored; a
+    # caller rewriting a stored row reads it to tell a page that is walled from
+    # a fetch that failed this time.
+    fallback_reason: Optional[str] = None
     # Where raw_text came from: BODY_SOURCE_PAGE when it is the fetched page,
     # BODY_SOURCE_FEED when it is what the feed carried, whether the feed body
     # was long enough or the fetch fell back to it. Stored in the labels, so the
@@ -374,7 +380,7 @@ FALLBACK_PAYWALL = "paywall"
 FALLBACK_NOT_LONGER_THAN_FEED = "not_longer_than_feed"
 
 
-def _judge_fetched_body(
+def judge_fetched_body(
     article: FetchedArticle, url: str, feed_chars: int
 ) -> tuple[Optional[str], Optional[str]]:
     """Return (body, None) when the fetched body is usable, else (None, reason).
@@ -382,10 +388,19 @@ def _judge_fetched_body(
     Usable means it clears rss_full_text_min_chars, is not a paywall, and is
     longer than the feed_chars of body the feed already gave. A page whose
     extraction kept only its standfirst is no better than the feed's teaser.
+
+    A paywall is either wording in the text, or a wall the document declares
+    in its markup (walls.document_wall). The second is a teaser of the
+    article's own first paragraphs, longer than the feed summary and with no
+    paywall wording, so nothing else here would refuse it.
     """
     text = (article.text or "").strip()
     if not text:
         return None, FALLBACK_FETCH_FAILED
+    wall = document_wall(article.html)
+    if wall is not None:
+        log.warning("rss.paywall_detected", url=url, marker=wall.css_class, outlet=wall.outlet)
+        return None, FALLBACK_PAYWALL
     if len(text) < settings.rss_full_text_min_chars:
         return None, FALLBACK_TOO_SHORT
     # A paywall interstitial is longer than the threshold and is not the article,
@@ -404,7 +419,7 @@ def body_from_article(article: FetchedArticle, url: str, *, feed_chars: int = 0)
     feed_chars is the length of the body the feed gave for the same entry, which
     the fetched body has to beat. 0 for a caller with no feed body to compare.
     """
-    return _judge_fetched_body(article, url, feed_chars)[0]
+    return judge_fetched_body(article, url, feed_chars)[0]
 
 
 def _date_from_article(
@@ -517,6 +532,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     title = item.title
     published_at, signal = item.published_at, item.published_at_signal
     fallback = False
+    fallback_reason: Optional[str] = None
     source = BODY_SOURCE_FEED
     extension: Optional[BodyExtension] = None
 
@@ -540,13 +556,14 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             )
             return []
         if needs_body:
-            fetched, reason = _judge_fetched_body(article, item.url, len(item.raw_text))
+            fetched, reason = judge_fetched_body(article, item.url, len(item.raw_text))
             if fetched is not None:
                 body = fetched
                 source = BODY_SOURCE_PAGE
                 extension = article.body_extension
             else:
                 fallback = True
+                fallback_reason = reason
                 log.info(
                     "rss.body_feed_fallback",
                     url=item.url,
@@ -573,6 +590,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             published_at=published_at,
             published_at_signal=signal,
             body_is_feed_fallback=fallback,
+            fallback_reason=fallback_reason,
             body_source=source,
             body_extension=extension,
         )

@@ -132,3 +132,23 @@ def serve_error():
 def serve_handler():
     """Serve a per-request handler, for a test asserting on the hops themselves."""
     return _serve_over_mock_transport
+
+
+@pytest.fixture
+def scrape_direct_article_mode():
+    """scrape_topic in direct-article mode, with robots.txt allowing every URL.
+
+    The source URL is the article, so no source page is fetched over the
+    network for links.
+    """
+    with (
+        patch("anveshak.scraper.jobs.settings.scraper_follow_links", False),
+        patch("anveshak.scraper.jobs.settings.scraper_default_delay_s", 0),
+        patch("anveshak.scraper.jobs.settings.media_download_enabled", False),
+        patch(
+            "anveshak.scraper.jobs.check_robots_allowed",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+    ):
+        yield

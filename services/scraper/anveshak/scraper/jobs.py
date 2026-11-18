@@ -37,12 +37,10 @@ from .fetch import (
     BodyExtension,
     body_extension_labels,
     check_robots_allowed,
-    create_shared_crawler,
     create_tor_crawler,
     extract_article_links,
     fetch_article,
     fetch_article_via_tor,
-    fetch_article_with_crawler,
     fetch_html,
 )
 from .health import run_all_health_checks
@@ -347,7 +345,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
 
     domain_limiter = DomainRateLimiter()
 
-    async def _process(source: asyncpg.Record, crawler, run_cfg) -> None:
+    async def _process(source: asyncpg.Record) -> None:
         async with semaphore:
             url: str = source["url_or_handle"]
             source_id: str = source["id"]
@@ -381,7 +379,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                             # Per-domain rate limiting
                             await domain_limiter.wait(link_url)
                             link_article = await asyncio.wait_for(
-                                fetch_article_with_crawler(link_url, crawler, run_cfg),
+                                fetch_article(link_url),
                                 timeout=settings.scraper_request_timeout_s,
                             )
                             if link_article.text:
@@ -413,7 +411,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
 
                     _t0 = _time.monotonic()
                     article = await asyncio.wait_for(
-                        fetch_article_with_crawler(url, crawler, run_cfg),
+                        fetch_article(url),
                         timeout=settings.scraper_request_timeout_s,
                     )
                     scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
@@ -450,36 +448,12 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
                 log.warning("scraper.source_failed", url=url, error=str(exc))
 
-    # Shared browser instance — one Chromium for the entire job
-    try:
-        async with create_shared_crawler() as (crawler, run_cfg):
-            await asyncio.gather(*[_process(s, crawler, run_cfg) for s in sources])
-    except Exception as exc:
-        log.error("scraper.browser_launch_failed", error=str(exc))
-
-        # Fallback: process without shared browser (uses trafilatura only)
-        async def _process_fallback(source: asyncpg.Record) -> None:
-            async with semaphore:
-                url = source["url_or_handle"]
-                try:
-                    if not await check_robots_allowed(url):
-                        return
-                    article = await fetch_article(url)
-                    if article.text:
-                        await _insert_content(
-                            article.text,
-                            url,
-                            source["id"],
-                            float(source["credibility_score"]),
-                            title=article.title,
-                            body_extension=article.body_extension,
-                        )
-                        if settings.scraper_default_delay_s > 0:
-                            await asyncio.sleep(settings.scraper_default_delay_s)
-                except Exception as exc:
-                    log.warning("scraper.fallback_failed", url=url, error=str(exc))
-
-        await asyncio.gather(*[_process_fallback(s) for s in sources])
+    # Each article is fetched in a browser of its own, never one shared across
+    # the job. A browser keeps cookies and storage from one page to the next,
+    # and a per-session meter, The Hindu's among them, walls every article after
+    # the first few. fetch_article falls back to the guarded httpx path when no
+    # browser can be started.
+    await asyncio.gather(*[_process(s) for s in sources])
 
     log.info(
         "scraper.job_done",

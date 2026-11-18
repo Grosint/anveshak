@@ -120,65 +120,57 @@ async def test_rss(name: str, url: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Web tests - uses real create_shared_crawler() + fetch_article_with_crawler()
+# Web tests - uses real fetch_article(), one browser per article as in production
 # ---------------------------------------------------------------------------
 
 
 async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
-    """Test all web sources sharing one Crawl4AI browser instance (same as production)."""
-    from anveshak.scraper.fetch import create_shared_crawler, fetch_article_with_crawler
+    """Test all web sources, each in a Crawl4AI browser of its own (same as production)."""
+    from anveshak.scraper.fetch import fetch_article
 
     results = []
-    try:
-        async with create_shared_crawler() as (crawler, run_cfg):
-            for name, url in sources:
-                _progress(f"web: {name}")
-                t0 = time.monotonic()
-                try:
-                    text = (await fetch_article_with_crawler(url, crawler, run_cfg)).text
-                    elapsed = time.monotonic() - t0
-                    if text and len(text.strip()) >= 200:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                True,
-                                len(text),
-                                "Crawl4AI extracted",
-                                elapsed,
-                            )
-                        )
-                    elif text:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                False,
-                                len(text),
-                                f"Too short ({len(text)} chars, need 200+)",
-                                elapsed,
-                            )
-                        )
-                    else:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                False,
-                                0,
-                                "No text extracted",
-                                elapsed,
-                            )
-                        )
-                except Exception as exc:
-                    elapsed = time.monotonic() - t0
-                    results.append(_result("web", name, False, 0, str(exc)[:120], elapsed))
-    except Exception as exc:
-        # Browser failed to start — mark all as failed
-        for name, url in sources:
-            results.append(
-                _result("web", name, False, 0, f"Browser init failed: {str(exc)[:80]}", 0)
-            )
+    for name, url in sources:
+        _progress(f"web: {name}")
+        t0 = time.monotonic()
+        try:
+            text = (await fetch_article(url)).text
+            elapsed = time.monotonic() - t0
+            if text and len(text.strip()) >= 200:
+                results.append(
+                    _result(
+                        "web",
+                        name,
+                        True,
+                        len(text),
+                        "Crawl4AI extracted",
+                        elapsed,
+                    )
+                )
+            elif text:
+                results.append(
+                    _result(
+                        "web",
+                        name,
+                        False,
+                        len(text),
+                        f"Too short ({len(text)} chars, need 200+)",
+                        elapsed,
+                    )
+                )
+            else:
+                results.append(
+                    _result(
+                        "web",
+                        name,
+                        False,
+                        0,
+                        "No text extracted",
+                        elapsed,
+                    )
+                )
+        except Exception as exc:
+            elapsed = time.monotonic() - t0
+            results.append(_result("web", name, False, 0, str(exc)[:120], elapsed))
     return results
 
 

@@ -37,6 +37,11 @@ def _script():
     return module
 
 
+def _page_labels(rx, extension=None) -> dict[str, str]:
+    """The labels a body fetched from the page gives the rewritten row."""
+    return rx._Body(text=None, title=None, body_extension=extension).labels()
+
+
 async def _item_with_entity(db_pool, make_topic, make_source, text: str) -> str:
     topic_id = await make_topic(name=f"Test Topic reextract {uuid.uuid4().hex[:6]}")
     item = await insert_content_item(
@@ -59,7 +64,10 @@ async def test_replacement_stores_the_new_verdict_and_enqueues(db_pool, make_top
     derived = derive_content(f"{BODY} {uuid.uuid4().hex}")
     arq = AsyncMock()
 
-    assert await rx._write_replacement(db_pool, item, derived, arq) == rx.REPLACED
+    assert (
+        await rx._write_replacement(db_pool, item, derived, arq, labels=_page_labels(rx))
+        == rx.REPLACED
+    )
 
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -91,7 +99,9 @@ async def test_replacement_records_and_clears_a_jsonld_extension(db_pool, make_t
 
     extended = derive_content(f"{BODY} {uuid.uuid4().hex}")
     assert (
-        await rx._write_replacement(db_pool, item, extended, AsyncMock(), "jsonld_free")
+        await rx._write_replacement(
+            db_pool, item, extended, AsyncMock(), labels=_page_labels(rx, "jsonld_free")
+        )
         == rx.REPLACED
     )
     async with db_pool.acquire() as conn:
@@ -99,7 +109,12 @@ async def test_replacement_records_and_clears_a_jsonld_extension(db_pool, make_t
     assert labels["body_extension"] == "jsonld_free"
 
     as_rendered = derive_content(f"{BODY} {uuid.uuid4().hex}")
-    assert await rx._write_replacement(db_pool, item, as_rendered, AsyncMock()) == rx.REPLACED
+    assert (
+        await rx._write_replacement(
+            db_pool, item, as_rendered, AsyncMock(), labels=_page_labels(rx)
+        )
+        == rx.REPLACED
+    )
     async with db_pool.acquire() as conn:
         labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
     assert "body_extension" not in labels
@@ -118,7 +133,10 @@ async def test_duplicate_is_an_override_that_clears_derived_data(db_pool, make_t
     )
     item = await _item_with_entity(db_pool, make_topic, make_source, f"old page {uuid.uuid4()}")
 
-    assert await rx._write_replacement(db_pool, item, derived, AsyncMock()) == rx.DUPLICATE
+    assert (
+        await rx._write_replacement(db_pool, item, derived, AsyncMock(), labels=_page_labels(rx))
+        == rx.DUPLICATE
+    )
 
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(

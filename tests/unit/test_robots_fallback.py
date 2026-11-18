@@ -27,7 +27,7 @@ class TestRobotsTxtFallbackEnforcement:
                 new_callable=AsyncMock,
                 return_value=True,
             ),
-            patch("anveshak.scraper.fetch.create_shared_crawler") as mock_crawler_ctx,
+            patch("anveshak.scraper.fetch.create_crawler") as mock_crawler_ctx,
             patch(
                 "anveshak.scraper.fetch.fetch_article_over_httpx", new_callable=AsyncMock
             ) as mock_traf,
