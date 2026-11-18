@@ -98,6 +98,11 @@ COPY services/reporter/templates/ templates/
 # container start without the mount.
 COPY infra/configs/audiences/report_actions.yaml /workspace/infra/configs/audiences/report_actions.yaml
 
+# Geocoder custom locations overlay. anveshak.geo resolves it first, so a
+# report's map pins the curated defence places; without it they resolve by
+# name or not at all.
+COPY infra/configs/geocoder/custom_locations.json /workspace/infra/configs/geocoder/custom_locations.json
+
 # Output directory (volume-mounted in compose)
 RUN mkdir -p /app/reports
 
