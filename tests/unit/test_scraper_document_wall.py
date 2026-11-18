@@ -113,3 +113,23 @@ class TestRssGate:
         assert items[0].raw_text == page.text
         assert items[0].body_source == "page"
         assert len(items[0].raw_text) > 3000
+
+
+class TestScanBound:
+    def test_a_body_past_the_scan_bound_is_not_read(self):
+        from anveshak.scraper import walls
+
+        head = "<html><head>" + "<meta name='x'>" * (walls._MAX_SCAN_CHARS // 15 + 1)
+        html = head + '<body class="art articlepaywall">'
+        log = MagicMock()
+
+        with patch.object(walls, "log", new=log):
+            assert document_wall(html) is None
+
+        assert [c.args[0] for c in log.info.call_args_list] == ["scraper.document_wall_unreadable"]
+
+    def test_a_body_inside_the_scan_bound_is_read(self):
+        from anveshak.scraper import walls
+
+        head = "<html><head>" + "<meta name='x'>" * (walls._MAX_SCAN_CHARS // 30)
+        assert document_wall(head + '<body class="articlepaywall">' + "<p>x" * 10**5) is not None

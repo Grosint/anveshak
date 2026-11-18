@@ -539,7 +539,10 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             )
             return []
         if needs_body:
-            fetched, reason = judge_fetched_body(article, item.url, len(item.raw_text))
+            # Off the event loop: the gate parses the page's adversarial markup.
+            fetched, reason = await asyncio.to_thread(
+                judge_fetched_body, article, item.url, len(item.raw_text)
+            )
             if fetched is not None:
                 body = fetched
                 source = BODY_SOURCE_PAGE

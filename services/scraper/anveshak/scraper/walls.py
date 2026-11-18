@@ -45,6 +45,14 @@ DOCUMENT_WALLS: tuple[DocumentWall, ...] = (
 )
 
 
+# The document is read up to this many characters for its <body> start tag.
+# Rendered pages open <body> by 530 KB at most (Indian Express, 2026-11-18),
+# The Hindu by 100 KB. A page that opens it later is read as declaring no
+# wall, and says so in the log: parsing is pure Python, and a hostile page
+# could otherwise hold the caller for seconds per megabyte.
+_MAX_SCAN_CHARS = 1_048_576
+
+
 class _BodyOpenedError(Exception):
     """Raised once <body> opens: no document element is left to read."""
 
@@ -69,18 +77,26 @@ def document_wall(html: Optional[str]) -> Optional[DocumentWall]:
     """Return the wall the document declares, or None for a page that declares none.
 
     The page is adversarial input, so a parser failure reads as no declaration
-    and is logged, rather than raised.
+    and is logged, rather than raised. So does a <body> start tag past the
+    first _MAX_SCAN_CHARS characters.
     """
     if not html:
         return None
     parser = _DocumentClasses()
     try:
-        parser.feed(html)
+        parser.feed(html[:_MAX_SCAN_CHARS])
         parser.close()
     except _BodyOpenedError:
         pass
     except Exception as exc:
         log.info("scraper.document_wall_unreadable", error=type(exc).__name__)
+    else:
+        if len(html) > _MAX_SCAN_CHARS and "body" not in parser.classes:
+            log.info(
+                "scraper.document_wall_unreadable",
+                reason="no <body> start tag within the scan bound",
+                limit=_MAX_SCAN_CHARS,
+            )
     for wall in DOCUMENT_WALLS:
         if wall.css_class in parser.classes.get(wall.element, frozenset()):
             return wall

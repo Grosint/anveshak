@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import uuid
 from datetime import UTC, datetime
+from functools import partial
 from html.parser import HTMLParser
 from typing import Optional
 from urllib.parse import urljoin, urlparse
@@ -66,14 +67,18 @@ from .settings import settings
 log = structlog.get_logger(__name__)
 
 
-def _gated(
+async def _gated(
     article: FetchedArticle, url: str, *, writer: str, min_chars: int, paywall: bool = True
 ) -> Optional[FetchedArticle]:
     """The article with its body as the gate passed it, or None when refused.
 
-    A refusal is logged with its reason, and the caller stores nothing.
+    A refusal is logged with its reason, and the caller stores nothing. The
+    gate parses the page's markup, which is adversarial, so it runs off the
+    event loop.
     """
-    body, reason = judge_page_body(article, url, min_chars=min_chars, paywall=paywall)
+    body, reason = await asyncio.to_thread(
+        partial(judge_page_body, article, url, min_chars=min_chars, paywall=paywall)
+    )
     if body is None:
         log.info("scraper.body_refused", url=url, reason=reason, writer=writer)
         return None
@@ -397,7 +402,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                 fetch_article(link_url),
                                 timeout=settings.scraper_request_timeout_s,
                             )
-                            accepted = _gated(
+                            accepted = await _gated(
                                 link_article,
                                 link_url,
                                 writer="web",
@@ -434,7 +439,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                         timeout=settings.scraper_request_timeout_s,
                     )
                     scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                    accepted = _gated(
+                    accepted = await _gated(
                         article,
                         url,
                         writer="web",
@@ -713,8 +718,8 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         topic_id=topic_id,
     )
 
-    def _gated_onion(article: FetchedArticle, url: str) -> Optional[FetchedArticle]:
-        return _gated(
+    async def _gated_onion(article: FetchedArticle, url: str) -> Optional[FetchedArticle]:
+        return await _gated(
             article,
             url,
             writer="darkweb",
@@ -795,7 +800,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     timeout=settings.darkweb_request_timeout_s,
                 )
                 scraper_darkweb_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                accepted = _gated_onion(article, url)
+                accepted = await _gated_onion(article, url)
                 if accepted is None:
                     return
                 await _insert_darkweb_content(
@@ -832,7 +837,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     article = await fetch_article_over_httpx(
                         url, proxy_url=settings.darkweb_tor_proxy_url
                     )
-                    accepted = _gated_onion(article, url)
+                    accepted = await _gated_onion(article, url)
                     if accepted is not None:
                         await _insert_darkweb_content(
                             accepted,

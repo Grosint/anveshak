@@ -944,10 +944,13 @@ async def _body_text(html: Optional[str], url: str) -> Optional[str]:
     except Exception as exc:
         log.warning("backfill.extract_failed", url=url, error=str(exc))
         return None
-    body, reason = judge_page_body(
-        FetchedArticle(text=text, html=html),
-        url,
-        min_chars=settings.archive_backfill_body_min_chars,
+    body, reason = await _in_executor(
+        partial(
+            judge_page_body,
+            FetchedArticle(text=text, html=html),
+            url,
+            min_chars=settings.archive_backfill_body_min_chars,
+        )
     )
     if body is None:
         log.info("backfill.body_refused", url=url, reason=reason)
