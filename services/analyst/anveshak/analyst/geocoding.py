@@ -1,19 +1,16 @@
 """Geocoding utilities for the analyst pipeline.
 
 Pure-function text normalization + geocode lookup.
-Uses geonamescache (bundled offline data — no network calls).
+Coordinates come from anveshak.geo, the resolver every service shares.
 """
 
 from __future__ import annotations
 
-import json
 import unicodedata
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-import geonamescache
 import structlog
+from anveshak.geo import resolve_place
 
 log = structlog.get_logger(__name__)
 
@@ -163,86 +160,6 @@ def normalize_entity_text(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Geonamescache indices (loaded once at import)
-# ---------------------------------------------------------------------------
-_gc = geonamescache.GeonamesCache()
-
-# Mapping, not dict: geonamescache yields TypedDicts, which are read-compatible
-# with Mapping but not assignable to dict[str, Any]. Every read below is a
-# lookup, so the covariant type is the accurate one.
-_CITIES_BY_NAME: dict[str, Mapping[str, Any]] = {}
-_COUNTRIES_BY_NAME: dict[str, Mapping[str, Any]] = {}
-_CUSTOM_LOCATIONS: dict[str, tuple[float, float]] = {}
-
-
-def _build_indices() -> None:
-    cities_by_country: dict[str, list[Mapping[str, Any]]] = {}
-    for _key, city in _gc.get_cities().items():
-        name_lower = city["name"].lower()
-        existing = _CITIES_BY_NAME.get(name_lower)
-        if existing is None or city.get("population", 0) > existing.get("population", 0):
-            _CITIES_BY_NAME[name_lower] = city
-        cities_by_country.setdefault(city["countrycode"], []).append(city)
-
-    for _key, country in _gc.get_countries().items():
-        capital = _capital_of(country, cities_by_country.get(country["iso"], []))
-        if capital is None:
-            log.debug("geocoding.country_no_capital", name=country["name"])
-            continue
-        _COUNTRIES_BY_NAME[country["name"].lower()] = capital
-
-
-def _capital_of(
-    country: Mapping[str, Any], cities: list[Mapping[str, Any]]
-) -> Mapping[str, Any] | None:
-    """The country's capital, looked for among the country's own cities.
-
-    By name across the world, Panama's "Panama City" was the one in Florida:
-    geonamescache names Panama's capital "Panamá" and keeps "Panama City" as
-    an alternate name. A country whose capital is not listed is placed at its
-    most populous city.
-    """
-    capital = str(country.get("capital") or "").lower()
-    if capital:
-        for city in cities:
-            names = [city["name"], *(city.get("alternatenames") or [])]
-            if capital in (str(name).lower() for name in names):
-                return city
-    return max(cities, key=lambda city: city.get("population", 0), default=None)
-
-
-def _load_custom_locations() -> None:
-    # Find project root by uv.lock marker. AGENTS.md and pyproject.toml both
-    # appear in subdirectories, so neither is safe as a root marker.
-    project_root = Path(__file__).resolve().parent
-    while project_root != project_root.parent:
-        if (project_root / "uv.lock").exists():
-            break
-        project_root = project_root.parent
-
-    candidates = [
-        Path("/app/infra/configs/geocoder/custom_locations.json"),
-        Path("/workspace/infra/configs/geocoder/custom_locations.json"),
-        project_root / "infra" / "configs" / "geocoder" / "custom_locations.json",
-    ]
-    for path in candidates:
-        if path.is_file():
-            try:
-                data = json.loads(path.read_text())
-                for name, coords in data.items():
-                    _CUSTOM_LOCATIONS[name.lower()] = (float(coords[0]), float(coords[1]))
-                log.info("geocoding.custom_locations_loaded", count=len(data), path=str(path))
-                return
-            except Exception as exc:
-                log.warning("geocoding.custom_locations_error", path=str(path), error=str(exc))
-    log.debug("geocoding.no_custom_locations_file")
-
-
-_build_indices()
-_load_custom_locations()
-
-
-# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -353,46 +270,20 @@ def geocode_entities(
         if not normalized:
             continue
 
-        coords = _resolve_coordinates(normalized)
-        if coords is None:
+        place = resolve_place(normalized)
+        if place is None:
             log.debug("geocoding.unresolved", entity_text=text, normalized=normalized)
             continue
 
-        lat, lon, source, confidence = coords
         results.append(
             {
                 "entity_text_normalized": normalized,
                 "entity_type": etype,
-                "latitude": lat,
-                "longitude": lon,
-                "geocode_confidence": confidence,
-                "geocode_source": source,
+                "latitude": place.latitude,
+                "longitude": place.longitude,
+                "geocode_confidence": place.confidence,
+                "geocode_source": place.source,
             }
         )
 
     return results
-
-
-def _resolve_coordinates(
-    normalized: str,
-) -> tuple[float, float, str, float] | None:
-    """Try to resolve normalized text to (lat, lon, source, confidence).
-
-    Priority: custom overlay (1.0), then a country at its capital (0.7), then a
-    city (0.9).
-    """
-    if normalized in _CUSTOM_LOCATIONS:
-        lat, lon = _CUSTOM_LOCATIONS[normalized]
-        return lat, lon, "custom_overlay", 1.0
-
-    # A country before a city: a news story naming Liberia means the country,
-    # and the city lookup alone put it in Costa Rica.
-    if normalized in _COUNTRIES_BY_NAME:
-        capital = _COUNTRIES_BY_NAME[normalized]
-        return float(capital["latitude"]), float(capital["longitude"]), "geonamescache", 0.7
-
-    if normalized in _CITIES_BY_NAME:
-        city = _CITIES_BY_NAME[normalized]
-        return float(city["latitude"]), float(city["longitude"]), "geonamescache", 0.9
-
-    return None

@@ -6920,7 +6920,7 @@
     },
     "/api/v1/topics/{topic_id}/location-map": {
       "get": {
-        "description": "Location heatmap — geocoded GPE/LOC/FACILITY entities from NER.\n\nReturns GeoJSON FeatureCollection with mention_count in properties.\nUses offline geonamescache + custom defence overlay for geocoding.",
+        "description": "Location heatmap — geocoded GPE/LOC/FACILITY entities from NER.\n\nReturns GeoJSON FeatureCollection with mention_count in properties.\nGeocodes through anveshak.geo: offline geonamescache plus the curated overlay.",
         "operationId": "get_location_map_api_v1_topics__topic_id__location_map_get",
         "parameters": [
           {

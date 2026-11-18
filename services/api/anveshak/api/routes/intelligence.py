@@ -5,15 +5,12 @@ CPU-feasible intelligence features built on existing NER output and embeddings.
 
 from __future__ import annotations
 
-import json
 import re as _re
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-import geonamescache
 import structlog
 from anveshak.db import DBConnection
+from anveshak.geo import resolve_place
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from ..auth.rbac import require_role
@@ -23,37 +20,6 @@ from ..db.pool import get_db
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["intelligence"])
-
-# ---------------------------------------------------------------------------
-# Lightweight geocoder (reuses same geonamescache + custom overlay as reporter)
-# ---------------------------------------------------------------------------
-_gc = geonamescache.GeonamesCache()
-# Mapping, not dict: geonamescache yields TypedDicts, read-compatible with
-# Mapping but not assignable to dict[str, Any]. Every use below is a lookup.
-_CITIES: dict[str, Mapping[str, Any]] = {}
-_COUNTRIES: dict[str, Mapping[str, Any]] = {}
-_CUSTOM_LOCS: dict[str, tuple[float, float]] = {}
-
-for _k, _city in _gc.get_cities().items():
-    _n = _city["name"].lower()
-    if _n not in _CITIES or _city.get("population", 0) > _CITIES[_n].get("population", 0):
-        _CITIES[_n] = _city
-
-for _k, _country in _gc.get_countries().items():
-    _COUNTRIES[_country["name"].lower()] = _country
-
-_custom_path = (
-    Path(__file__).resolve().parents[5] / "infra" / "configs" / "geocoder" / "custom_locations.json"
-)
-if not _custom_path.is_file():
-    _custom_path = Path("/workspace/infra/configs/geocoder/custom_locations.json")
-if _custom_path.is_file():
-    try:
-        for _name, _coords in json.loads(_custom_path.read_text()).items():
-            _CUSTOM_LOCS[_name.lower()] = (float(_coords[0]), float(_coords[1]))
-    except Exception:
-        pass
-
 
 # Common aliases → canonical name (lowercase keys, lowercase values)
 _ALIASES: dict[str, str] = {
@@ -143,23 +109,15 @@ def _geocode(names: list[str]) -> dict[str, tuple[float, float]]:
 
     Applies alias normalization (US → United States, the Gulf → Gulf),
     noise filtering (HTML artifacts, person names, too-short strings),
-    and multi-tier lookup (custom → cities → countries).
+    and anveshak.geo's resolution, shared with the analyst and reporter.
     """
     result: dict[str, tuple[float, float]] = {}
     for name in names:
         if _is_noise(name):
             continue
-        key = _normalize_location(name)
-        if key in _CUSTOM_LOCS:
-            result[name] = _CUSTOM_LOCS[key]
-        elif key in _CITIES:
-            c = _CITIES[key]
-            result[name] = (float(c["latitude"]), float(c["longitude"]))
-        elif key in _COUNTRIES:
-            capital = _COUNTRIES[key].get("capital", "").lower()
-            if capital in _CITIES:
-                c = _CITIES[capital]
-                result[name] = (float(c["latitude"]), float(c["longitude"]))
+        place = resolve_place(_normalize_location(name))
+        if place is not None:
+            result[name] = (place.latitude, place.longitude)
     return result
 
 
@@ -608,7 +566,7 @@ async def get_location_map(
     """Location heatmap — geocoded GPE/LOC/FACILITY entities from NER.
 
     Returns GeoJSON FeatureCollection with mention_count in properties.
-    Uses offline geonamescache + custom defence overlay for geocoding.
+    Geocodes through anveshak.geo: offline geonamescache plus the curated overlay.
     """
     await topics_db.verify_topic_access(db, topic_id, user)
     rows = await db.fetch(SQL_TOPIC_LOCATION_MAP, topic_id, min_mentions, limit)

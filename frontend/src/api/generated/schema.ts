@@ -1710,7 +1710,7 @@ export interface paths {
          * @description Location heatmap — geocoded GPE/LOC/FACILITY entities from NER.
          *
          *     Returns GeoJSON FeatureCollection with mention_count in properties.
-         *     Uses offline geonamescache + custom defence overlay for geocoding.
+         *     Geocodes through anveshak.geo: offline geonamescache plus the curated overlay.
          */
         get: operations["get_location_map_api_v1_topics__topic_id__location_map_get"];
         put?: never;

@@ -139,23 +139,23 @@ class TestCustomLocationsOverlay:
 
     def test_custom_location_takes_priority_over_geonamescache(self):
         """Custom overlay has higher priority than geonamescache cities."""
-        from anveshak.reporter.geocoder import _CUSTOM_LOCATIONS, geocode_locations
+        from anveshak.geo import _indices
+        from anveshak.reporter.geocoder import geocode_locations
 
-        # Pick a location from custom overlay
-        if _CUSTOM_LOCATIONS:
-            name = list(_CUSTOM_LOCATIONS.keys())[0]
-            expected_coords = _CUSTOM_LOCATIONS[name]
-            result = geocode_locations([name])
-            assert name in result
-            assert result[name] == expected_coords
+        overlay = _indices().overlay
+        assert overlay, "Custom locations overlay not loaded"
+        name = next(iter(overlay))
+        result = geocode_locations([name])
+        assert result[name] == overlay[name]
 
     def test_custom_overlay_loaded(self):
-        """The custom locations overlay must be loaded at module init."""
-        from anveshak.reporter.geocoder import _CUSTOM_LOCATIONS
+        """The custom locations overlay the reporter resolves through is loaded."""
+        from anveshak.geo import _indices
 
-        assert len(_CUSTOM_LOCATIONS) > 0, "Custom locations overlay not loaded"
-        assert "lac" in _CUSTOM_LOCATIONS  # stored lowercase
-        assert "pangong tso" in _CUSTOM_LOCATIONS
+        overlay = _indices().overlay
+        assert len(overlay) > 0, "Custom locations overlay not loaded"
+        assert "lac" in overlay  # stored lowercase
+        assert "pangong tso" in overlay
 
     def test_extract_locations_finds_custom_overlay_names(self):
         """extract_locations_from_text finds names from custom overlay."""
@@ -190,3 +190,14 @@ class TestExtractLocationsFromText:
 
         result = extract_locations_from_text("")
         assert result == []
+
+
+class TestReportPinsCountriesAtTheirCapitals:
+    """A report's GeoJSON is frozen with the report (rule 4), so a wrong pin
+    stays wrong. The reporter's own copy of the rules put Panama in Florida."""
+
+    def test_panama_is_pinned_in_panama(self):
+        from anveshak.reporter.geocoder import geocode_locations
+
+        lat, lon = geocode_locations(["Panama"])["Panama"]
+        assert abs(lat - 8.99) < 1.0 and abs(lon + 79.52) < 1.0
