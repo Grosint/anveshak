@@ -52,7 +52,7 @@ function TopicCard({
           <p className="text-xs text-text-muted">
             {topic.content_count ?? 0} items
             {' · '}
-            Threshold: {topic.signal_threshold} platforms
+            Threshold: {topic.signal_threshold} sources
             {' · '}
             Min cred: {topic.credibility_min}
           </p>

@@ -213,7 +213,7 @@ export function CreateTopicModal({ open, onClose, onSubmit }: CreateTopicModalPr
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label htmlFor="signal-threshold" className="block text-xs font-medium text-text-secondary mb-1.5">
-              Signal threshold (platforms)
+              Signal threshold (independent sources)
             </label>
             <input
               id="signal-threshold"

@@ -55,6 +55,20 @@ describe('SignalCard behaviour that must not regress', () => {
     expect(screen.getByText(/r\/india/)).toBeInTheDocument()
   })
 
+  // The engine counts independent sources: three RSS feeds are three sources
+  // on one platform, and the card called them platforms.
+  it('counts independent sources, not platforms', () => {
+    renderCard({
+      sources: [
+        { source_name: 'The Hindu', platform: 'rss', credibility_score: 50 },
+        { source_name: 'NDTV', platform: 'rss', credibility_score: 50 },
+        { source_name: 'India Express', platform: 'rss', credibility_score: 50 },
+      ],
+    })
+    expect(screen.getByText('3 sources:')).toBeInTheDocument()
+    expect(screen.queryByText(/platforms/)).not.toBeInTheDocument()
+  })
+
   it('shows the item count', () => {
     renderCard()
     expect(screen.getByText('12')).toBeInTheDocument()
