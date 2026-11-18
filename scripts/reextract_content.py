@@ -61,6 +61,7 @@ from anveshak.db import create_db_pool
 from anveshak.quality import override_verdict
 from anveshak.quality_db import apply_verdict
 from anveshak.scraper.derive import DerivedContent, derive_content
+from anveshak.scraper.fetch import BODY_EXTENSION_LABEL, BodyExtension, body_extension_labels
 from anveshak.scraper.rss import BODY_SOURCE_LABEL, BODY_SOURCE_PAGE
 
 PLATFORMS = ("web", "rss")
@@ -120,8 +121,10 @@ SQL_UPDATE_TEXT = """
         stance = NULL,
         hostility = NULL,
         -- The new body is the fetched page, which the RSS skip reads from the
-        -- labels (ADR 0013). Merged, so every other label is kept.
-        labels = labels || $8,
+        -- labels (ADR 0013). Merged, so every other label is kept, except
+        -- body_extension, which describes the old body and is set again only
+        -- when the new body has one.
+        labels = (labels - $9::text) || $8,
         updated_at = NOW()
     WHERE id = $1
 """
@@ -178,11 +181,12 @@ async def _feed_items(feed_url: str, limiter: Any) -> dict[str, Any]:
 
 async def _fetch_body(
     row: asyncpg.Record, crawler: Any, run_cfg: Any, limiter: Any
-) -> tuple[str | None, str | None]:
-    """Fetch one item's URL and return (body, title), or (None, None).
+) -> tuple[str | None, str | None, BodyExtension | None]:
+    """Fetch one item's URL and return (body, title, body_extension), or Nones.
 
     The same gates the jobs apply: robots.txt, the per-domain gap, and for an RSS
     item the minimum length and paywall test a feed body has to pass.
+    body_extension is FetchedArticle.body_extension for a returned body.
     """
     from anveshak.scraper.fetch import check_robots_allowed, fetch_article_with_crawler
     from anveshak.scraper.rss import body_from_article
@@ -190,17 +194,21 @@ async def _fetch_body(
     url = row["url"]
     await limiter.wait(url)
     if not await check_robots_allowed(url):
-        return None, None
+        return None, None, None
     article = await fetch_article_with_crawler(url, crawler, run_cfg)
     if row["platform"] == "rss":
         body = body_from_article(article, url)
     else:
         body = (article.text or "").strip() or None
-    return body, article.title
+    return body, article.title, article.body_extension if body else None
 
 
 async def _write_replacement(
-    pool: asyncpg.Pool, item_id: str, derived: DerivedContent, redis: Any
+    pool: asyncpg.Pool,
+    item_id: str,
+    derived: DerivedContent,
+    redis: Any,
+    body_extension: BodyExtension | None = None,
 ) -> str:
     """Rewrite one row, clear what was derived from its old text, store its verdict.
 
@@ -220,7 +228,11 @@ async def _write_replacement(
                 derived.clean_hash,
                 derived.title,
                 derived.language,
-                {BODY_SOURCE_LABEL: BODY_SOURCE_PAGE},
+                {
+                    BODY_SOURCE_LABEL: BODY_SOURCE_PAGE,
+                    **body_extension_labels(body_extension),
+                },
+                BODY_EXTENSION_LABEL,
             )
     except asyncpg.UniqueViolationError:
         async with pool.acquire() as conn:
@@ -349,9 +361,9 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
     item_id = row["id"]
     feed_item = run.feeds.get(row["url_or_handle"], {}).get(row["url"])
     if feed_item is not None:
-        body, title = feed_item.raw_text, feed_item.title
+        body, title, extension = feed_item.raw_text, feed_item.title, feed_item.body_extension
     else:
-        body, title = await _fetch_body(row, run.crawler, run.run_cfg, run.limiter)
+        body, title, extension = await _fetch_body(row, run.crawler, run.run_cfg, run.limiter)
 
     outcome, derived = plan_item(
         platform=row["platform"],
@@ -373,7 +385,7 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
             taken = await conn.fetchval(SQL_HASH_TAKEN, derived.content_hash, item_id)
         outcome = DUPLICATE if taken else REPLACED
     else:
-        outcome = await _write_replacement(run.pool, item_id, derived, run.redis)
+        outcome = await _write_replacement(run.pool, item_id, derived, run.redis, extension)
 
     if outcome == REPLACED and len(run.samples) < SUMMARY_SAMPLE_SIZE:
         run.samples.append(

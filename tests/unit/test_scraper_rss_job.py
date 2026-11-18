@@ -510,6 +510,33 @@ class TestItemsStoredAsRead:
         assert labels["classification"] == "OPEN"
         assert labels["publication_time_signal"] == "feed_published"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("extension", "expected"), [("jsonld_free", "jsonld_free"), (None, None)]
+    )
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_labels_record_a_body_completed_from_jsonld(
+        self, mock_iter, _enqueue, extension, expected
+    ):
+        """body_source stays "page": the JSON-LD is part of the page."""
+        from dataclasses import replace
+
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        item = replace(
+            _rss_item("A body.", "https://a.com/1"), body_source="page", body_extension=extension
+        )
+        mock_iter.side_effect = _yields([item])
+        inner_conn = self._inserting_conn()
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
+
+        labels = inner_conn.fetchrow.call_args.args[13]
+        assert labels.get("body_extension") == expected
+        assert ("body_extension" in labels) is (expected is not None)
+        assert labels["body_source"] == "page"
+
 
 # ---------------------------------------------------------------------------
 # Stored, unchanged entries are skipped: the job hands the stream its lookup

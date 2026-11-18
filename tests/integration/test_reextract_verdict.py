@@ -84,6 +84,29 @@ async def test_replacement_stores_the_new_verdict_and_enqueues(db_pool, make_top
     assert row["labels"]["classification"] == TEST_LABELS["classification"]
 
 
+async def test_replacement_records_and_clears_a_jsonld_extension(db_pool, make_topic, make_source):
+    """body_extension describes the body it was stored with, never an older one."""
+    rx = _script()
+    item = await _item_with_entity(db_pool, make_topic, make_source, f"old page {uuid.uuid4()}")
+
+    extended = derive_content(f"{BODY} {uuid.uuid4().hex}")
+    assert (
+        await rx._write_replacement(db_pool, item, extended, AsyncMock(), "jsonld_free")
+        == rx.REPLACED
+    )
+    async with db_pool.acquire() as conn:
+        labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
+    assert labels["body_extension"] == "jsonld_free"
+
+    as_rendered = derive_content(f"{BODY} {uuid.uuid4().hex}")
+    assert await rx._write_replacement(db_pool, item, as_rendered, AsyncMock()) == rx.REPLACED
+    async with db_pool.acquire() as conn:
+        labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
+    assert "body_extension" not in labels
+    assert labels["body_source"] == "page"
+    assert labels["classification"] == TEST_LABELS["classification"]
+
+
 async def test_duplicate_is_an_override_that_clears_derived_data(db_pool, make_topic, make_source):
     rx = _script()
     text = f"{BODY} {uuid.uuid4().hex}"

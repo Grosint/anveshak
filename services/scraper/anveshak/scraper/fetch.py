@@ -20,7 +20,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Final, Literal, Optional
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -33,7 +33,8 @@ from anveshak.net.url_safety import (
     validate_external_url,
 )
 
-from .metrics import Extractor, scraper_extractor_used_total
+from .jsonld import collapse_spaces, free_article_body
+from .metrics import Extractor, scraper_body_extended_total, scraper_extractor_used_total
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -499,10 +500,22 @@ class ExtractedArticle:
 
     Either may be None. A body under the article threshold is still returned,
     and the caller decides whether to try the next extractor.
+
+    extended_from_jsonld is True when the end of text is the page's free
+    JSON-LD articleBody rather than what the rendered page showed.
     """
 
     text: Optional[str]
     title: Optional[str]
+    extended_from_jsonld: bool = False
+
+
+# Where part of a stored body came from other than the rendered page, recorded
+# in the item's labels under this key beside body_source. Absent when the whole
+# body is what the page showed.
+BodyExtension = Literal["jsonld_free"]
+BODY_EXTENSION_LABEL: Final = "body_extension"
+BODY_EXTENSION_JSONLD_FREE: Final[BodyExtension] = "jsonld_free"
 
 
 @dataclass(frozen=True)
@@ -522,11 +535,26 @@ class FetchedArticle:
     title is the headline the page declares in its metadata, or None. It is
     preferred over a title guessed from the first line of the body, because the
     first line of a scraped page is as often a menu label as a headline.
+
+    extended_from_jsonld is True when the end of text came from the page's
+    free JSON-LD articleBody, so the writer can record that in the labels.
     """
 
     text: Optional[str]
     html: Optional[str]
     title: Optional[str] = None
+    extended_from_jsonld: bool = False
+
+    @property
+    def body_extension(self) -> Optional[BodyExtension]:
+        """The body_extension label value for text, or None when it needs none."""
+        return BODY_EXTENSION_JSONLD_FREE if self.extended_from_jsonld else None
+
+
+def body_extension_labels(extension: Optional[BodyExtension]) -> dict[str, str]:
+    """The body_extension label for a body completed from outside the rendered
+    page, or no label at all for a body that is what the page showed."""
+    return {BODY_EXTENSION_LABEL: extension} if extension is not None else {}
 
 
 def _strip_site_name(title: str, sitename: Optional[str]) -> str:
@@ -540,12 +568,135 @@ def _strip_site_name(title: str, sitename: Optional[str]) -> str:
     return title
 
 
+# The opening of the extracted text, up to this many characters, has to be in
+# the JSON-LD body, and to start within the first _MAX_JSONLD_LEAD_CHARS of it,
+# which leaves room for a dateline such as "Kathmandu" before the first line.
+_JSONLD_OPENING_CHARS = 120
+_MAX_JSONLD_LEAD_CHARS = 300
+# Each further paragraph has to start within this many characters of where the
+# last one ended. Text the page never showed, between two that it did, is a
+# caption or an embed the DOM dropped, not up to a page of the article.
+_MAX_JSONLD_GAP_CHARS = 200
+# How many paragraphs at the end of the extracted text may be missing from the
+# JSON-LD body. They are an ad caption or a sign-up line above the wall, not
+# article text by the publisher's own account, and are dropped.
+_MAX_JSONLD_DROPPED_PARAGRAPHS = 2
+# The extracted text that matched has to be at least this long. A dateline or
+# a one-line standfirst is too little to show that body is this article.
+_MIN_JSONLD_MATCHED_CHARS = 200
+# A body that adds less than this is the article already, with a different
+# trailer; the extracted text is kept as it is.
+_MIN_JSONLD_GAIN_CHARS = 200
+
+JSONLD_NOT_THE_OPENING = "extracted opening not near the start of the JSON-LD body"
+JSONLD_NOT_IN_ORDER = "extracted paragraphs do not run on through the JSON-LD body"
+JSONLD_TOO_LITTLE_MATCHED = "too little extracted text to match against"
+JSONLD_NOTHING_TO_ADD = "JSON-LD body adds too little"
+
+
+def _continue_from_jsonld(text: str, body: str) -> tuple[Optional[str], Optional[str]]:
+    """(text completed from body, None), or (None, the reason body was not used)."""
+    paragraphs = [collapse_spaces(line) for line in text.split("\n")]
+    paragraphs = [p for p in paragraphs if p]
+    normalised_body = collapse_spaces(body)
+    if not paragraphs or not normalised_body:
+        return None, JSONLD_NOT_THE_OPENING
+
+    opening = paragraphs[0][:_JSONLD_OPENING_CHARS]
+    cursor = normalised_body.find(opening, 0, _MAX_JSONLD_LEAD_CHARS + len(opening))
+    # The opening starts at a word, not inside one: "India" is not in "Indiana".
+    if cursor < 0 or (cursor > 0 and normalised_body[cursor - 1].isalnum()):
+        return None, JSONLD_NOT_THE_OPENING
+
+    matched = 0
+    matched_chars = 0
+    for paragraph in paragraphs:
+        window_end = cursor + _MAX_JSONLD_GAP_CHARS + len(paragraph)
+        position = normalised_body.find(paragraph, cursor, window_end)
+        if position < 0:
+            break
+        cursor = position + len(paragraph)
+        matched += 1
+        matched_chars += len(paragraph)
+    if matched == 0 or len(paragraphs) - matched > _MAX_JSONLD_DROPPED_PARAGRAPHS:
+        return None, JSONLD_NOT_IN_ORDER
+    if matched_chars < _MIN_JSONLD_MATCHED_CHARS:
+        return None, JSONLD_TOO_LITTLE_MATCHED
+
+    remainder = normalised_body[cursor:].strip()
+    if len(remainder) < _MIN_JSONLD_GAIN_CHARS:
+        return None, JSONLD_NOTHING_TO_ADD
+    return "\n".join(paragraphs[:matched]) + "\n" + remainder, None
+
+
+def extend_from_jsonld(text: str, body: str) -> Optional[str]:
+    """Return text completed with the rest of body, or None to keep text as it is.
+
+    body is the page's free JSON-LD articleBody, and is used only where it
+    continues text:
+
+    - text's opening is near the start of body, starting at a word;
+    - text's paragraphs occur in body in the same order, each close after the
+      last, and at least _MIN_JSONLD_MATCHED_CHARS of text matched;
+    - matching stops at the first paragraph body does not have, and at most
+      _MAX_JSONLD_DROPPED_PARAGRAPHS paragraphs may be left from there, which
+      are dropped;
+    - what body has after the last matched paragraph is at least
+      _MIN_JSONLD_GAIN_CHARS long, and is appended.
+
+    The kept paragraphs keep their breaks, with their whitespace collapsed. The
+    appended part is the publisher's single-spaced text, since the JSON-LD
+    carries no breaks.
+    """
+    return _continue_from_jsonld(text, body)[0]
+
+
+def _completed_from_jsonld(html: str, url: str, text: str) -> Optional[str]:
+    """text completed from the page's free JSON-LD body, or None, with the outcome logged.
+
+    Optional enrichment, so it fails open: any error keeps the text extracted.
+    """
+    try:
+        body = free_article_body(html, url)
+        if body is None:
+            return None
+        extended, reason = _continue_from_jsonld(text, body)
+    except Exception as exc:
+        log.warning("scraper.jsonld_extension_failed", url=url, error=str(exc)[:500])
+        return None
+    if extended is None:
+        if len(body) >= len(collapse_spaces(text)) + _MIN_JSONLD_GAIN_CHARS:
+            # A page that used to extend and stopped shows up here.
+            log.info(
+                "scraper.jsonld_body_not_used",
+                url=url,
+                reason=reason,
+                extracted_chars=len(text),
+                jsonld_chars=len(body),
+            )
+        return None
+    log.info(
+        "scraper.body_extended_from_jsonld",
+        url=url,
+        extracted_chars=len(text),
+        final_chars=len(extended),
+    )
+    scraper_body_extended_total.inc()
+    return extended
+
+
 def extract_article(html: str, url: str) -> ExtractedArticle:
     """Read the story and its headline out of an HTML document.
 
     favor_precision drops the trailers outlets append to the body, such as
     NDTV's "Track Latest News Live on NDTV.com". The document is adversarial
     input, so a parser failure is a missing article rather than an exception.
+
+    trafilatura skips hidden elements, so where a page's script hid the rest
+    of the article behind a registration wall, the text stops at the wall.
+    When the page declares the article free in its JSON-LD, the rest is read
+    from the articleBody there (extend_from_jsonld). A page that declares it
+    paid, or says nothing, keeps what the rendered page showed.
     """
     if not html:
         return ExtractedArticle(text=None, title=None)
@@ -569,7 +720,11 @@ def extract_article(html: str, url: str) -> ExtractedArticle:
     title: Optional[str] = None
     if metadata is not None and metadata.title:
         title = _strip_site_name(metadata.title.strip(), metadata.sitename) or None
-    return ExtractedArticle(text=(text or "").strip() or None, title=title)
+    text = (text or "").strip() or None
+    extended = _completed_from_jsonld(html, url, text) if text else None
+    if extended is not None:
+        return ExtractedArticle(text=extended, title=title, extended_from_jsonld=True)
+    return ExtractedArticle(text=text, title=title)
 
 
 async def _extract_off_loop(html: str, url: str) -> ExtractedArticle:
@@ -632,7 +787,12 @@ async def _extract_from_browser(
     extracted = await _extract_off_loop(html or "", url)
     if extracted.text and len(extracted.text) >= _MIN_ARTICLE_CHARS:
         scraper_extractor_used_total.labels(extractor=Extractor.TRAFILATURA).inc()
-        return FetchedArticle(text=extracted.text, html=html, title=extracted.title)
+        return FetchedArticle(
+            text=extracted.text,
+            html=html,
+            title=extracted.title,
+            extended_from_jsonld=extracted.extended_from_jsonld,
+        )
 
     reason = "no html in browser result" if html is None else "trafilatura found no article"
     pruned = _pruned_markdown(result)
@@ -831,7 +991,12 @@ async def fetch_article_over_httpx(url: str, *, proxy_url: Optional[str] = None)
     extracted = await _extract_off_loop(html, url)
     extractor = Extractor.HTTPX_TRAFILATURA if extracted.text else Extractor.NONE
     scraper_extractor_used_total.labels(extractor=extractor).inc()
-    return FetchedArticle(text=extracted.text, html=html or None, title=extracted.title)
+    return FetchedArticle(
+        text=extracted.text,
+        html=html or None,
+        title=extracted.title,
+        extended_from_jsonld=extracted.extended_from_jsonld,
+    )
 
 
 # ---------------------------------------------------------------------------

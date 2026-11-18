@@ -50,6 +50,7 @@ from bs4 import BeautifulSoup
 from .clean import usable_title
 from .fetch import (
     BROWSER_UA,
+    BodyExtension,
     FetchedArticle,
     check_robots_allowed,
     fetch_article,
@@ -125,6 +126,11 @@ class RssItem:
     # was long enough or the fetch fell back to it. Stored in the labels, so the
     # skip in ADR 0013 can tell a stored teaser from a short real article.
     body_source: BodySource = BODY_SOURCE_FEED
+    # Set when part of a page body came from somewhere other than the rendered
+    # page: BODY_EXTENSION_JSONLD_FREE when its end is the page's free JSON-LD
+    # articleBody. Stored in the labels beside body_source; None for a body
+    # that is what the page showed, and for every feed body.
+    body_extension: Optional[BodyExtension] = None
     # The latest time the feed gives for the entry, the later of published and
     # updated. Only the change stamp a poll compares with what it stored, never
     # the Publication Time. None when the feed gives no date.
@@ -512,6 +518,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     published_at, signal = item.published_at, item.published_at_signal
     fallback = False
     source = BODY_SOURCE_FEED
+    extension: Optional[BodyExtension] = None
 
     needs_body, needs_date = _entry_needs_fetch(item)
     # A live page is fetched even when the feed gave a body and a date, since
@@ -537,6 +544,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             if fetched is not None:
                 body = fetched
                 source = BODY_SOURCE_PAGE
+                extension = article.body_extension
             else:
                 fallback = True
                 log.info(
@@ -566,6 +574,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             published_at_signal=signal,
             body_is_feed_fallback=fallback,
             body_source=source,
+            body_extension=extension,
         )
     ]
 

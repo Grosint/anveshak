@@ -118,3 +118,14 @@ scraper_extractor_used_total = Counter(
     ["extractor"],  # an Extractor value
     registry=REGISTRY,
 )
+
+
+# Fetched article bodies completed from the page's own free JSON-LD, because
+# the rendered page hid part of the article (Indian Express's registration
+# wall). A fall to zero on a deployment that used to extend means an outlet
+# changed its markup or its JSON-LD.
+scraper_body_extended_total = Counter(
+    "scraper_body_extended_total",
+    "Fetched article bodies completed from the page's free JSON-LD articleBody",
+    registry=REGISTRY,
+)

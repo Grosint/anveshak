@@ -16,7 +16,6 @@ bound it hit.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,16 +23,19 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import structlog
-from bs4 import BeautifulSoup
+
+from .jsonld import (
+    MAX_JSONLD_NESTING,
+    clean_string,
+    jsonld_payloads,
+    node_types,
+)
 
 log = structlog.get_logger(__name__)
 
 # A live page with more posts than this is truncated to the first ones listed,
 # which outlets order newest first.
 _MAX_POSTS = 200
-_MAX_JSONLD_SCRIPTS = 32
-_MAX_JSONLD_SCRIPT_CHARS = 4 * 1024 * 1024
-_MAX_JSONLD_NESTING = 16
 _MAX_POST_BODY_CHARS = 64 * 1024
 _MAX_HEADLINE_CHARS = 1024
 _MAX_POST_URL_CHARS = 2048
@@ -122,44 +124,9 @@ class LiveBlog:
     posts: tuple[LivePost, ...]
 
 
-def _types(node: dict[str, Any]) -> set[str]:
-    declared = node.get("@type")
-    values = declared if isinstance(declared, list) else [declared]
-    return {v.lower() for v in values if isinstance(v, str)}
-
-
-def _jsonld_payloads(html: str, page_url: str) -> list[Any]:
-    soup = BeautifulSoup(html, "lxml")
-    scripts = soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)})
-    if len(scripts) > _MAX_JSONLD_SCRIPTS:
-        log.info("liveblog.jsonld_script_cap_reached", url=page_url, limit=_MAX_JSONLD_SCRIPTS)
-        scripts = scripts[:_MAX_JSONLD_SCRIPTS]
-    payloads: list[Any] = []
-    for script in scripts:
-        text = (script.string or script.get_text() or "").strip()
-        if not text:
-            continue
-        if len(text) > _MAX_JSONLD_SCRIPT_CHARS:
-            log.info(
-                "liveblog.jsonld_script_too_large",
-                url=page_url,
-                size=len(text),
-                limit=_MAX_JSONLD_SCRIPT_CHARS,
-            )
-            continue
-        try:
-            payloads.append(json.loads(text))
-        except (ValueError, RecursionError):
-            # A payload nested deeply enough exhausts the parser's recursion
-            # well inside the size cap, and RecursionError is not a ValueError.
-            # Uncaught, one hostile page would fail its whole feed every poll.
-            log.info("liveblog.jsonld_unparseable", url=page_url)
-    return payloads
-
-
 def _find_live_blogs(node: Any, found: list[dict[str, Any]], page_url: str, depth: int = 0) -> None:
-    if depth > _MAX_JSONLD_NESTING:
-        log.info("liveblog.jsonld_too_deep", url=page_url, limit=_MAX_JSONLD_NESTING)
+    if depth > MAX_JSONLD_NESTING:
+        log.info("liveblog.too_deep", url=page_url, limit=MAX_JSONLD_NESTING)
         return
     if isinstance(node, list):
         for item in node:
@@ -167,19 +134,12 @@ def _find_live_blogs(node: Any, found: list[dict[str, Any]], page_url: str, dept
         return
     if not isinstance(node, dict):
         return
-    if _LIVE_BLOG_TYPE in _types(node):
+    if _LIVE_BLOG_TYPE in node_types(node):
         found.append(node)
         return
     for value in node.values():
         if isinstance(value, (dict, list)):
             _find_live_blogs(value, found, page_url, depth + 1)
-
-
-def _clean(value: Any, limit: int) -> str:
-    if not isinstance(value, str):
-        return ""
-    # A non-breaking space is padding, not a word.
-    return " ".join(value[:limit].replace("\xa0", " ").split())
 
 
 def _strip_embed_code(body: str, page_url: str, post_url: str) -> str:
@@ -249,10 +209,10 @@ def _post_url(value: Any, page_url: str) -> Optional[str]:
 
 
 def _parse_post(node: Any, page_url: str) -> Optional[LivePost]:
-    if not isinstance(node, dict) or not (_types(node) & _POST_TYPES):
+    if not isinstance(node, dict) or not (node_types(node) & _POST_TYPES):
         return None
     url = _post_url(node.get("@id"), page_url) or _post_url(node.get("url"), page_url)
-    body = _clean(node.get("articleBody"), _MAX_POST_BODY_CHARS)
+    body = clean_string(node.get("articleBody"), _MAX_POST_BODY_CHARS)
     if url is None or not body:
         return None
     body = _strip_embed_code(body, page_url, url)
@@ -260,7 +220,7 @@ def _parse_post(node: Any, page_url: str) -> Optional[LivePost]:
         return None
     return LivePost(
         url=url,
-        title=_clean(node.get("headline"), _MAX_HEADLINE_CHARS),
+        title=clean_string(node.get("headline"), _MAX_HEADLINE_CHARS),
         body=body,
         published_at=_parse_published(node.get("datePublished")),
     )
@@ -287,7 +247,7 @@ def parse_live_blog(html: str, page_url: str) -> Optional[LiveBlog]:
     if not html:
         return None
     live_blogs: list[dict[str, Any]] = []
-    for payload in _jsonld_payloads(html, page_url):
+    for payload in jsonld_payloads(html, page_url):
         _find_live_blogs(payload, live_blogs, page_url)
     if not live_blogs:
         return None

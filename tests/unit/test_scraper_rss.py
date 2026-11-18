@@ -419,10 +419,44 @@ def test_a_teaser_past_the_fetched_body_minimum_still_fetches_the_page():
     items, fetch, _ = _resolve_entry(_TEASER, FetchedArticle(text=_PAGE_BODY, html=None))
 
     fetch.assert_awaited_once()
+    assert fetch.await_args is not None
     assert fetch.await_args.kwargs["document_only"] is False
     assert [i.raw_text for i in items] == [_PAGE_BODY.strip()]
     assert items[0].body_source == "page"
     assert items[0].body_is_feed_fallback is False
+
+
+@pytest.mark.unit
+def test_a_page_body_completed_from_jsonld_says_so():
+    """An analyst must be able to tell which items were completed from JSON-LD."""
+    from anveshak.scraper.fetch import FetchedArticle
+
+    page = FetchedArticle(text=_PAGE_BODY, html=None, extended_from_jsonld=True)
+    items, _, _ = _resolve_entry(_TEASER, page)
+
+    assert items[0].body_source == "page"
+    assert items[0].body_extension == "jsonld_free"
+
+
+@pytest.mark.unit
+def test_a_page_body_as_rendered_has_no_extension():
+    from anveshak.scraper.fetch import FetchedArticle
+
+    items, _, _ = _resolve_entry(_TEASER, FetchedArticle(text=_PAGE_BODY, html=None))
+
+    assert items[0].body_extension is None
+
+
+@pytest.mark.unit
+def test_a_feed_fallback_never_claims_an_extension():
+    """The extended page body was refused, so the stored feed body was not extended."""
+    from anveshak.scraper.fetch import FetchedArticle
+
+    page = FetchedArticle(text="Too short.", html=None, extended_from_jsonld=True)
+    items, _, _ = _resolve_entry(_TEASER, page)
+
+    assert items[0].body_source == "feed"
+    assert items[0].body_extension is None
 
 
 @pytest.mark.unit

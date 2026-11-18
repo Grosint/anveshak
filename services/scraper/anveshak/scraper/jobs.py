@@ -34,6 +34,8 @@ from prometheus_client import start_http_server
 
 from .derive import derive_content
 from .fetch import (
+    BodyExtension,
+    body_extension_labels,
     check_robots_allowed,
     create_shared_crawler,
     create_tor_crawler,
@@ -288,11 +290,14 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
         source_id: str,
         credibility_score: float,
         title: Optional[str] = None,
+        body_extension: Optional[BodyExtension] = None,
     ) -> Optional[str]:
         """Insert a content item, return content_item_id or None if dedup hit.
 
         title is the headline the page declared. A title guessed from the first
         line of the body is the fallback, because that line is often a menu.
+        body_extension records where part of the body came from other than the
+        rendered page, as FetchedArticle.body_extension reports it.
         """
         derived = derive_content(raw_text, title)
         now = datetime.now(UTC)
@@ -311,7 +316,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                _LABELS,
+                {**_LABELS, **body_extension_labels(body_extension)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -386,6 +391,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                     source_id,
                                     cred_score,
                                     title=link_article.title,
+                                    body_extension=link_article.body_extension,
                                 )
                                 await _mark_url_seen(redis, link_url)
                                 if content_item_id and settings.media_download_enabled:
@@ -415,7 +421,12 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                         return
 
                     content_item_id = await _insert_content(
-                        article.text, url, source_id, cred_score, title=article.title
+                        article.text,
+                        url,
+                        source_id,
+                        cred_score,
+                        title=article.title,
+                        body_extension=article.body_extension,
                     )
 
                     # Politeness delay between fetches (criteria 1.11)
@@ -461,6 +472,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                             source["id"],
                             float(source["credibility_score"]),
                             title=article.title,
+                            body_extension=article.body_extension,
                         )
                         if settings.scraper_default_delay_s > 0:
                             await asyncio.sleep(settings.scraper_default_delay_s)
@@ -528,6 +540,7 @@ async def _store_rss_item(
             _content_labels(
                 **publication_time_signal_labels(item.published_at_signal),
                 **{BODY_SOURCE_LABEL: item.body_source},
+                **body_extension_labels(item.body_extension),
             ),
             derived.verdict.quality,
             derived.verdict.gate,
@@ -702,11 +715,12 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         source_id: str,
         credibility_score: float,
         title: Optional[str] = None,
+        body_extension: Optional[BodyExtension] = None,
     ) -> Optional[str]:
         """Insert a dark web content item with RESTRICTED labels.
 
         title is the headline the page declared, with a guess from the body as
-        the fallback.
+        the fallback. body_extension is as for a web page.
         """
         derived = derive_content(raw_text, title)
         now = datetime.now(UTC)
@@ -725,7 +739,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                _DARKWEB_LABELS,
+                {**_DARKWEB_LABELS, **body_extension_labels(body_extension)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -770,7 +784,12 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 if not article.text:
                     return
                 await _insert_darkweb_content(
-                    article.text, url, source_id, cred_score, title=article.title
+                    article.text,
+                    url,
+                    source_id,
+                    cred_score,
+                    title=article.title,
+                    body_extension=article.body_extension,
                 )
             except asyncio.TimeoutError:
                 scraper_fetch_errors_total.labels(error_type="DarkwebTimeoutError").inc()
@@ -807,6 +826,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                             source["id"],
                             float(source["credibility_score"]),
                             title=article.title,
+                            body_extension=article.body_extension,
                         )
                 except Exception as exc:
                     log.warning("darkweb.fallback_failed", url=url, error=str(exc))
