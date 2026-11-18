@@ -581,7 +581,7 @@ class TestOriginFor:
 class TestOverrideVerdict:
     """A verdict decided by a script that knows what the text cannot show."""
 
-    @pytest.mark.parametrize("gate", ["unfetchable", "duplicate"])
+    @pytest.mark.parametrize("gate", ["unfetchable", "duplicate", "paywall"])
     def test_override_is_low_quality_under_its_own_ruleset(self, gate: str):
         verdict = override_verdict(gate)  # type: ignore[arg-type]
         assert (verdict.quality, verdict.gate, verdict.ruleset) == (

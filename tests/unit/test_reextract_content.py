@@ -35,12 +35,9 @@ BODY = "Police probe into the Kaziranga collision found the speed limiter had be
 
 def _plan(**overrides):
     args = dict(
-        platform="web",
         stored_hash="old",
-        stored_raw_chars=9000,
         body=BODY,
         declared_title="Kaziranga crash",
-        rss_min_chars=200,
     )
     args.update(overrides)
     return rx.plan_item(**args)
@@ -55,19 +52,6 @@ def test_new_text_is_replaced_with_derived_fields() -> None:
 def test_same_hash_is_unchanged() -> None:
     outcome, derived = _plan(stored_hash=derive_content(BODY).content_hash)
     assert (outcome, derived) == (rx.UNCHANGED, None)
-
-
-def test_web_item_without_a_body_is_unfetchable() -> None:
-    assert _plan(body=None) == (rx.UNFETCHABLE, None)
-
-
-def test_rss_item_holding_its_feed_summary_is_kept() -> None:
-    # The poll keeps a feed summary when the page fetch fails or is a paywall.
-    assert _plan(platform="rss", body=None, stored_raw_chars=173) == (rx.KEPT_SUMMARY, None)
-
-
-def test_rss_item_holding_page_clutter_is_unfetchable() -> None:
-    assert _plan(platform="rss", body=None, stored_raw_chars=9000) == (rx.UNFETCHABLE, None)
 
 
 @pytest.mark.parametrize(
@@ -103,7 +87,7 @@ def _row(platform: str, **overrides):
     return row
 
 
-def _run(feeds=None):
+def _run(feeds=None, *, dry_run: bool = False):
     from unittest.mock import MagicMock
 
     pool = MagicMock()
@@ -113,8 +97,7 @@ def _run(feeds=None):
             redis=AsyncMock(),
             limiter=AsyncMock(),
             feeds=feeds or {},
-            rss_min_chars=200,
-            dry_run=False,
+            dry_run=dry_run,
         ),
         pool,
     )
@@ -254,4 +237,74 @@ def test_a_paywall_summary_is_refused_when_the_page_is_free_today() -> None:
     outcome, _ = _process(row, run, _rendered_page("hindu_free.html"))
 
     assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()
+
+
+@pytest.mark.parametrize("platform", ["web", "rss"])
+def test_a_fetch_that_failed_leaves_the_stored_row_unchanged(platform) -> None:
+    """A page that did not load today says nothing about the body stored before."""
+    from anveshak.scraper.fetch import FetchedArticle
+
+    run, pool = _run()
+
+    outcome, _ = _process(_row(platform), run, FetchedArticle(text=None, html=None))
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()
+
+
+def test_a_url_robots_txt_now_disallows_leaves_the_stored_row_unchanged() -> None:
+    import asyncio
+
+    from anveshak.scraper import fetch as fetch_module
+
+    run, pool = _run()
+    with (
+        patch.object(fetch_module, "check_robots_allowed", new=AsyncMock(return_value=False)),
+        patch.object(fetch_module, "fetch_article", new=AsyncMock()) as fetch,
+    ):
+        outcome = asyncio.run(rx._process_row(_row("web"), run))
+
+    assert outcome == rx.REFUSED
+    fetch.assert_not_awaited()
+    pool.acquire.assert_not_called()
+
+
+def _verdicts():
+    recorded = []
+
+    async def apply_verdict(conn, item_id, verdict, *, arq_pool):
+        recorded.append((item_id, verdict))
+
+    return recorded, apply_verdict
+
+
+@pytest.mark.parametrize("platform", ["web", "rss"])
+def test_a_stored_teaser_of_a_walled_page_is_marked_low_quality(platform) -> None:
+    """The poll stored the teaser as the article, and the feed no longer has its summary."""
+    from anveshak.quality import override_verdict
+
+    teaser = _rendered_page("hindu_premium.html")
+    assert teaser.text is not None
+    run, _ = _run()
+    recorded, apply_verdict = _verdicts()
+
+    with patch.object(rx, "apply_verdict", new=apply_verdict):
+        outcome, _ = _process(_row(platform, raw_chars=len(teaser.text)), run, teaser)
+
+    assert outcome == rx.WALLED
+    assert recorded == [("item-1", override_verdict("paywall"))]
+
+
+def test_a_dry_run_marks_nothing() -> None:
+    teaser = _rendered_page("hindu_premium.html")
+    assert teaser.text is not None
+    run, pool = _run(dry_run=True)
+    recorded, apply_verdict = _verdicts()
+
+    with patch.object(rx, "apply_verdict", new=apply_verdict):
+        outcome, _ = _process(_row("rss", raw_chars=len(teaser.text)), run, teaser)
+
+    assert outcome == rx.WALLED
+    assert recorded == []
     pool.acquire.assert_not_called()

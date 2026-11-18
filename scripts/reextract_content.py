@@ -27,24 +27,25 @@ What one item gets:
   items created in the last hour.
 - The new verdict is stored through anveshak.quality_db.apply_verdict, the one
   way a stored verdict changes (ADR 0011), after the text is committed.
-- An item whose URL no longer yields an article keeps its row and is marked
-  low_quality with gate unfetchable, which takes the clutter version out of
-  clustering and clears what was derived from it. The one exception is an RSS
-  item still holding its feed summary: the poll would have kept that summary,
-  so it is left as it is.
 - An item whose new text matches another row's is that row's duplicate. It is
   marked low_quality with gate duplicate rather than deleted, since trackers
-  and alerts may cite it. Both are override verdicts, which
-  scripts/reclassify_quality.py leaves alone.
+  and alerts may cite it.
 - An item whose page is refused as a body is left as it is: not rewritten,
   not deleted, not re-verdicted. Refused means the page fails the gate its
   writer applies before storing: judge_fetched_body for an RSS item,
-  judge_page_body with scraper_page_body_min_chars for a web page. Or, for an
-  RSS item still in its feed, the poll fell back to the feed summary
-  for any reason but a paywall. A fetch that failed today says nothing about
-  the body stored on an earlier day. A summary kept for a paywall replaces the
-  stored body only when that body is the teaser the poll once stored as the
-  article; one stored whole while the article was still free is kept.
+  judge_page_body with scraper_page_body_min_chars for a web page. A fetch
+  that failed, a page with no text, and a URL robots.txt now disallows are
+  refused too: a page that did not load today says nothing about the body
+  stored before. So is an RSS item still in its feed whose page the poll
+  refused for any reason but a paywall.
+- A summary the poll kept for a paywall replaces the stored body only when
+  that body is the teaser the poll once stored as the article, and the page is
+  walled today too; one stored whole while the article was still free is kept.
+- An item whose page is walled and whose stored body is that page's teaser,
+  with no feed summary to replace it, is marked low_quality with gate paywall.
+  The teaser reads as a short article, so the rules alone would keep it good.
+- Duplicate and paywall are override verdicts, which
+  scripts/reclassify_quality.py leaves alone.
 - Each fetched item gets a browser of its own, as the poll's fetches do. One
   browser shared across the run carried The Hindu's per-session meter from one
   page to the next, and walled every article after the second.
@@ -108,8 +109,7 @@ NOT_WALLED_NOW: Final[TeaserRefusal] = "page_not_walled_now"
 # Outcomes for one item.
 REPLACED = "replaced"
 UNCHANGED = "unchanged"
-KEPT_SUMMARY = "kept_summary"
-UNFETCHABLE = "unfetchable"
+WALLED = "walled"
 DUPLICATE = "duplicate"
 REFUSED = "refused"
 ERROR = "error"
@@ -185,22 +185,11 @@ def escape_like(value: str) -> str:
 
 def plan_item(
     *,
-    platform: str,
     stored_hash: str,
-    stored_raw_chars: int,
-    body: str | None,
+    body: str,
     declared_title: str | None,
-    rss_min_chars: int,
 ) -> tuple[str, DerivedContent | None]:
-    """Decide what one item becomes. Returns the outcome and, to replace, the new fields.
-
-    A missing body marks the row unfetchable, except for an RSS item still
-    holding its feed summary, which the poll would have kept.
-    """
-    if not body:
-        if platform == "rss" and stored_raw_chars < rss_min_chars:
-            return KEPT_SUMMARY, None
-        return UNFETCHABLE, None
+    """Decide what one item becomes. Returns the outcome and, to replace, the new fields."""
     derived = derive_content(body, declared_title)
     if derived.content_hash == stored_hash:
         return UNCHANGED, None
@@ -227,10 +216,18 @@ class _Body:
     body_source: BodySource = BODY_SOURCE_PAGE
     body_extension: BodyExtension | None = None
     refused: FallbackReason | TeaserRefusal | None = None
+    # Set with refused paywall when the stored body is the teaser the walled
+    # page shows, so the row is marked low_quality rather than left as it is.
+    walled_teaser: bool = False
 
     def labels(self) -> dict[str, str]:
         """The labels a rewritten row takes from this body, merged into its own."""
         return {BODY_SOURCE_LABEL: self.body_source, **body_extension_labels(self.body_extension)}
+
+
+def _is_teaser(row: asyncpg.Record, teaser: str) -> bool:
+    """True when the stored body is no longer than the teaser a walled page shows."""
+    return int(row["raw_chars"] or 0) <= len(teaser) + TEASER_SLACK_CHARS
 
 
 async def _fetch_page(url: str, limiter: Any) -> FetchedArticle | None:
@@ -275,7 +272,7 @@ async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
         _, reason = judge_page_body(page, url, min_chars=settings.rss_full_text_min_chars)
         if reason != REFUSED_PAYWALL:
             return _Body(text=None, title=item.title, refused=NOT_WALLED_NOW)
-        if int(row["raw_chars"] or 0) > len(teaser) + TEASER_SLACK_CHARS:
+        if not _is_teaser(row, teaser):
             return _Body(text=None, title=item.title, refused=NOT_THE_TEASER)
     return _Body(
         text=item.raw_text,
@@ -289,9 +286,14 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     """Fetch one item's URL, in a browser of its own, and judge the body.
 
     The same gates the jobs apply: robots.txt, the per-domain gap, and the gate
-    a writer applies before storing a page (judge_page_body), with the bar of
-    the writer that stored the row. A page with no text at all is not refused
-    but returned empty, so the row is judged unfetchable.
+    a writer applies before storing a page, with the bar of the writer that
+    stored the row: judge_fetched_body for an RSS item, judge_page_body with
+    scraper_page_body_min_chars for a web page.
+
+    Every refusal leaves the row as it is, a fetch that failed included: a page
+    that did not load today says nothing about the body stored before. The one
+    exception is a walled page whose teaser is what the row holds, which is
+    marked for _process_row to mark low_quality.
     """
     from anveshak.scraper.rss import judge_fetched_body
     from anveshak.scraper.settings import settings
@@ -299,18 +301,20 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     url = row["url"]
     article = await _fetch_page(url, limiter)
     if article is None:
-        return _Body(text=None, title=None)
+        return _Body(text=None, title=None, refused=REFUSED_FETCH_FAILED)
     if row["platform"] == "rss":
         body, reason = judge_fetched_body(article, url, 0)
     else:
         body, reason = judge_page_body(article, url, min_chars=settings.scraper_page_body_min_chars)
-    if reason is not None and reason != REFUSED_FETCH_FAILED:
-        return _Body(text=None, title=article.title, refused=reason)
-    return _Body(
-        text=body,
-        title=article.title,
-        body_extension=article.body_extension if body else None,
-    )
+    if body is None:
+        teaser = (article.text or "").strip()
+        return _Body(
+            text=None,
+            title=article.title,
+            refused=reason or REFUSED_FETCH_FAILED,
+            walled_teaser=reason == REFUSED_PAYWALL and _is_teaser(row, teaser),
+        )
+    return _Body(text=body, title=article.title, body_extension=article.body_extension)
 
 
 async def _write_replacement(
@@ -373,7 +377,6 @@ async def reextract(
     dry_run: bool,
 ) -> dict:
     from anveshak.scraper.rate_limiter import DomainRateLimiter
-    from anveshak.scraper.settings import settings
     from arq import create_pool
     from arq.connections import RedisSettings
 
@@ -410,7 +413,6 @@ async def reextract(
             redis=redis,
             limiter=limiter,
             feeds=feeds,
-            rss_min_chars=settings.rss_full_text_min_chars,
             dry_run=dry_run,
             samples=samples,
         )
@@ -420,7 +422,7 @@ async def reextract(
             except Exception as exc:
                 _progress(f"error on {row['url']}: {exc}")
                 outcome = ERROR
-            if outcome not in (UNCHANGED, KEPT_SUMMARY, REFUSED, ERROR):
+            if outcome not in (UNCHANGED, REFUSED, ERROR):
                 touched_topics.add(row["topic_id"])
             outcomes[outcome] += 1
             per_source[row["source_name"]][outcome] += 1
@@ -454,7 +456,6 @@ class _Run:
     redis: Any
     limiter: Any
     feeds: dict[str, dict[str, Any]]
-    rss_min_chars: int
     dry_run: bool
     samples: list[dict] = field(default_factory=list)
 
@@ -467,21 +468,19 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
         body = await _feed_body(feed_item, row, run.limiter)
     else:
         body = await _fetch_body(row, run.limiter)
-    if body.refused is not None:
+    if body.walled_teaser:
+        if not run.dry_run:
+            async with run.pool.acquire() as conn:
+                await apply_verdict(conn, item_id, override_verdict("paywall"), arq_pool=run.redis)
+        return WALLED
+    if body.refused is not None or body.text is None:
         return REFUSED
 
     outcome, derived = plan_item(
-        platform=row["platform"],
         stored_hash=row["content_hash"],
-        stored_raw_chars=int(row["raw_chars"] or 0),
         body=body.text,
         declared_title=body.title,
-        rss_min_chars=run.rss_min_chars,
     )
-
-    if outcome == UNFETCHABLE and not run.dry_run:
-        async with run.pool.acquire() as conn:
-            await apply_verdict(conn, item_id, override_verdict("unfetchable"), arq_pool=run.redis)
     if outcome != REPLACED or derived is None:
         return outcome
 

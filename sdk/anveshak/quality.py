@@ -59,8 +59,10 @@ Gate = Literal[
 ]
 
 # Gates a script sets from what it knows and the text cannot show: a page
-# that no longer yields an article, or text identical to another row's.
-OverrideGate = Literal["unfetchable", "duplicate"]
+# that no longer yields an article, text identical to another row's, or a
+# stored body that is the teaser a walled page shows, which reads as a short
+# article and declares its wall only in the page's markup.
+OverrideGate = Literal["unfetchable", "duplicate", "paywall"]
 
 # The ruleset of an override. It has no version and no colon, so it is never
 # mistaken for a rules ruleset, and scripts/reclassify_quality.py leaves such
