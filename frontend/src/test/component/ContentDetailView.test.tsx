@@ -154,4 +154,19 @@ describe('ContentDetailView', () => {
     expect(await screen.findByText('Content')).toBeInTheDocument()
     expect(screen.queryByText('Media Analysis')).not.toBeInTheDocument()
   })
+
+  it('shows the whole article, however long, in its scrolling box', async () => {
+    // A completed Indian Express article runs past 5,000 characters. The view
+    // cut every text at 2,000 with no way to read on, so an analyst never saw
+    // the end of an article in the one place that shows it.
+    const ending = 'and a multipolar world.'
+    const article = 'The Ministers met in Tokyo for the 2+2 Dialogue. '.repeat(120) + ending
+    mockContentProvenance.mockResolvedValue(makeProvenance({ clean_text: article }))
+
+    renderComponent()
+
+    const text = await screen.findByText((_, el) => el?.textContent === article)
+    expect(text.textContent?.endsWith(ending)).toBe(true)
+    expect(text.textContent).not.toContain('…')
+  })
 })

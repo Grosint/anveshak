@@ -227,7 +227,9 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
       <div className="px-4 py-3">
         <h3 className="text-[10px] font-bold text-text-muted uppercase tracking-widest mb-2">Content</h3>
         <div className="text-[11px] text-text-secondary/80 leading-relaxed whitespace-pre-wrap max-h-[30vh] overflow-y-auto">
-          {displayText.length > 2000 ? displayText.slice(0, 2000) + '…' : displayText}
+          {/* The whole text: the box scrolls, so a long article is read in
+              place rather than cut off with no way to read on. */}
+          {displayText}
         </div>
       </div>
     </div>
