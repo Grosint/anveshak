@@ -224,7 +224,7 @@ export function CreateTopicModal({ open, onClose, onSubmit }: CreateTopicModalPr
               onChange={(e) => setThreshold(Number(e.target.value))}
               className="w-full bg-anveshak-bg border border-anveshak-border rounded px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-anveshak-accent"
             />
-            <p className="text-[10px] text-text-muted mt-1">Alert when cluster spans N independent platforms</p>
+            <p className="text-[10px] text-text-muted mt-1">Alert when a cluster is carried by N independent sources</p>
           </div>
           <div>
             <label htmlFor="cred-min" className="block text-xs font-medium text-text-secondary mb-1.5">
