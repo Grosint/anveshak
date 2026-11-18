@@ -13,7 +13,7 @@ body (rss.judge_fetched_body).
 
 from __future__ import annotations
 
-from typing import Final, Optional
+from typing import Final, Literal, Optional
 
 import structlog
 from anveshak.quality import is_paywall_page
@@ -26,9 +26,10 @@ log = structlog.get_logger(__name__)
 # Why a fetched page body was refused, as logged and as the RSS feed fallback
 # records it. no text means no page text at all: a fetch that raised, a URL
 # refused by the address guard or robots.txt, or an extraction that found none.
-REFUSED_NO_TEXT: Final = "fetch_failed"
-REFUSED_TOO_SHORT: Final = "too_short"
-REFUSED_PAYWALL: Final = "paywall"
+RefusalReason = Literal["fetch_failed", "too_short", "paywall"]
+REFUSED_NO_TEXT: Final[RefusalReason] = "fetch_failed"
+REFUSED_TOO_SHORT: Final[RefusalReason] = "too_short"
+REFUSED_PAYWALL: Final[RefusalReason] = "paywall"
 
 
 def judge_page_body(
@@ -37,7 +38,7 @@ def judge_page_body(
     *,
     min_chars: int,
     paywall: bool = True,
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[Optional[str], Optional[RefusalReason]]:
     """Return (body, None) when the fetched page is usable, else (None, reason).
 
     The body is the article's text, stripped. min_chars is the caller's own

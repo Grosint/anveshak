@@ -125,49 +125,26 @@ async def test_rss(name: str, url: str) -> dict:
 
 
 async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
-    """Test all web sources, each in a Crawl4AI browser of its own (same as production)."""
+    """Test all web sources as scrape_topic reads them: a browser per article, then the gate."""
+    from anveshak.scraper.body_gate import judge_page_body
     from anveshak.scraper.fetch import fetch_article
+    from anveshak.scraper.settings import settings
 
     results = []
     for name, url in sources:
         _progress(f"web: {name}")
         t0 = time.monotonic()
         try:
-            text = (await fetch_article(url)).text
+            article = await fetch_article(url)
+            body, reason = judge_page_body(
+                article, url, min_chars=settings.scraper_page_body_min_chars
+            )
             elapsed = time.monotonic() - t0
-            if text and len(text.strip()) >= 200:
-                results.append(
-                    _result(
-                        "web",
-                        name,
-                        True,
-                        len(text),
-                        "Crawl4AI extracted",
-                        elapsed,
-                    )
-                )
-            elif text:
-                results.append(
-                    _result(
-                        "web",
-                        name,
-                        False,
-                        len(text),
-                        f"Too short ({len(text)} chars, need 200+)",
-                        elapsed,
-                    )
-                )
+            if body is not None:
+                results.append(_result("web", name, True, len(body), "Stored as fetched", elapsed))
             else:
-                results.append(
-                    _result(
-                        "web",
-                        name,
-                        False,
-                        0,
-                        "No text extracted",
-                        elapsed,
-                    )
-                )
+                chars = len((article.text or "").strip())
+                results.append(_result("web", name, False, chars, f"Refused: {reason}", elapsed))
         except Exception as exc:
             elapsed = time.monotonic() - t0
             results.append(_result("web", name, False, 0, str(exc)[:120], elapsed))

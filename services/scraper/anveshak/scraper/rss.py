@@ -46,7 +46,13 @@ from anveshak.net.safe_fetch import fetch_bytes
 from anveshak.net.url_safety import validate_external_url_resolved
 from bs4 import BeautifulSoup
 
-from .body_gate import REFUSED_NO_TEXT, REFUSED_PAYWALL, REFUSED_TOO_SHORT, judge_page_body
+from .body_gate import (
+    REFUSED_NO_TEXT,
+    REFUSED_PAYWALL,
+    REFUSED_TOO_SHORT,
+    RefusalReason,
+    judge_page_body,
+)
 from .clean import usable_title
 from .fetch import (
     BROWSER_UA,
@@ -125,7 +131,7 @@ class RssItem:
     # of the FALLBACK_* reasons. None for every other item. Not stored; a
     # caller rewriting a stored row reads it to tell a page that is walled from
     # a fetch that failed this time.
-    fallback_reason: Optional[str] = None
+    fallback_reason: Optional[FallbackReason] = None
     # Where raw_text came from: BODY_SOURCE_PAGE when it is the fetched page,
     # BODY_SOURCE_FEED when it is what the feed carried, whether the feed body
     # was long enough or the fetch fell back to it. Stored in the labels, so the
@@ -372,15 +378,16 @@ async def _fetch_article(
 
 # Why a fetched page body was refused and the feed body kept, as logged: the
 # shared gate's reasons (body_gate), and one of the feed's own.
-FALLBACK_FETCH_FAILED = REFUSED_NO_TEXT
-FALLBACK_TOO_SHORT = REFUSED_TOO_SHORT
-FALLBACK_PAYWALL = REFUSED_PAYWALL
-FALLBACK_NOT_LONGER_THAN_FEED = "not_longer_than_feed"
+FallbackReason = Literal[RefusalReason, "not_longer_than_feed"]
+FALLBACK_FETCH_FAILED: Final[FallbackReason] = REFUSED_NO_TEXT
+FALLBACK_TOO_SHORT: Final[FallbackReason] = REFUSED_TOO_SHORT
+FALLBACK_PAYWALL: Final[FallbackReason] = REFUSED_PAYWALL
+FALLBACK_NOT_LONGER_THAN_FEED: Final[FallbackReason] = "not_longer_than_feed"
 
 
 def judge_fetched_body(
     article: FetchedArticle, url: str, feed_chars: int
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[Optional[str], Optional[FallbackReason]]:
     """Return (body, None) when the fetched body is usable, else (None, reason).
 
     Usable means it passes the gate every writer applies (judge_page_body)
@@ -515,7 +522,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     title = item.title
     published_at, signal = item.published_at, item.published_at_signal
     fallback = False
-    fallback_reason: Optional[str] = None
+    fallback_reason: Optional[FallbackReason] = None
     source = BODY_SOURCE_FEED
     extension: Optional[BodyExtension] = None
 
