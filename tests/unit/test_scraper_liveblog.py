@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -141,6 +142,95 @@ class TestParseLiveBlog:
         live = parse_live_blog(page, _EXAMPLE_PAGE)
         assert live is not None
         assert live.posts[0].published_at is None
+
+    # The Hindu builds articleBody from the post element's textContent, so a
+    # <style> or <script> inside the post lands in it. Post 463265 of the
+    # cyclone Akvan live page, read 2026-11-18, was an image alt text and an
+    # iframe-resize script and nothing else.
+    _HINDU_EMBED = (
+        "iframe.oembed{width:100%;border:none}function whenAvailable(e,i){var n=500;"
+        "window.setTimeout(function(){window[e]?i(window[e]):window.setTimeout("
+        "arguments.callee,n)},n)}whenAvailable(`iFrameResize`,function(){iFrameResize("
+        "{log:false,checkOrigin:false})});"
+    )
+
+    def test_post_that_is_only_embed_code_is_dropped(self):
+        page = _page(
+            {
+                "@type": "LiveBlogPosting",
+                "liveBlogUpdate": [
+                    _post("https://a.example/l#1", body="Akvan.jpg" + self._HINDU_EMBED),
+                    _post("https://a.example/l#2"),
+                ],
+            }
+        )
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
+        assert live is not None
+        assert [p.url for p in live.posts] == ["https://a.example/l#2"]
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            _HINDU_EMBED,
+            " div.card{color:red}",
+            " function track(){return 1}",
+            " window.dataLayer=window.dataLayer||[];",
+            " var slot = 3;",
+        ],
+    )
+    def test_embed_code_after_the_text_is_cut(self, code):
+        text = "The IMD issued a cyclone warning at 9 a.m. for coastal districts."
+        page = _page(
+            {
+                "@type": "LiveBlogPosting",
+                "liveBlogUpdate": [_post("https://a.example/l#1", body=text + code)],
+            }
+        )
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
+        assert live is not None
+        assert [p.body for p in live.posts] == [text]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The minister said the function of the panel (set up in 2024) is advisory.",
+            "Scores: India 245/6 {provisional}; Pakistan yet to bat.",
+            "Officials said var. names in the order were changed, window. shutters closed.",
+            "Data {note: provisional} from the census office.",
+            "The ratio is a==b in the filing, analysts said.",
+            "Let alone = the rest of the squad, the captain was rested.",
+            "Score: India{target: 246} after 50 overs, #live {next: 3pm}.",
+            "मंत्री ने कहा {अपडेट: जारी} और बैठक #लाइव रही.",
+        ],
+    )
+    def test_prose_that_mentions_code_words_is_kept(self, text):
+        page = _page(
+            {
+                "@type": "LiveBlogPosting",
+                "liveBlogUpdate": [_post("https://a.example/l#1", body=text)],
+            }
+        )
+        live = parse_live_blog(page, _EXAMPLE_PAGE)
+        assert live is not None
+        assert [p.body for p in live.posts] == [text]
+
+    # A selector pattern scanned over the body backtracked from every
+    # position: 14 to 17 s for one 64 KiB post of these, measured 2026-11-18,
+    # and the regex holds the GIL, so the scraper worker's loop froze with it.
+    @pytest.mark.parametrize(
+        "unit", ["a.", "a#", "-.", "div.", ".x{", "{width", "function(", "window."]
+    )
+    def test_adversarial_body_is_scanned_in_linear_time(self, unit):
+        body = unit * (64 * 1024 // len(unit))
+        page = _page(
+            {
+                "@type": "LiveBlogPosting",
+                "liveBlogUpdate": [_post("https://a.example/l#1", body=body)],
+            }
+        )
+        started = time.perf_counter()
+        parse_live_blog(page, _EXAMPLE_PAGE)
+        assert time.perf_counter() - started < 1.0
 
     def test_unparseable_jsonld_is_ignored(self):
         page = '<html><head><script type="application/ld+json">{not json</script></head></html>'

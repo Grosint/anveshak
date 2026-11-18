@@ -38,6 +38,63 @@ _MAX_POST_BODY_CHARS = 64 * 1024
 _MAX_HEADLINE_CHARS = 1024
 _MAX_POST_URL_CHARS = 2048
 
+# An outlet that builds articleBody from the post element's textContent puts
+# the text of any <style> or <script> inside the post into it: The Hindu's
+# embeds append an iframe-resize stylesheet and script. A body is cut where
+# the first such block starts.
+#
+# Every pattern scanned over the whole body is linear: the body is up to
+# _MAX_POST_BODY_CHARS of adversarial text, and a selector pattern scanned
+# over it can backtrack from every position. A stylesheet is found by its
+# declaration block instead, a brace then a known property, and its selector
+# is looked for only in the _SELECTOR_WINDOW characters before that brace.
+_CSS_PROPERTIES = (
+    "align-items|background(?:-color)?|border(?:-radius)?|bottom|color|display"
+    "|flex|float|font-(?:family|size|weight)|gap|height|left|line-height"
+    "|margin(?:-(?:top|bottom|left|right))?|max-(?:width|height)"
+    "|min-(?:width|height)|opacity|overflow|padding(?:-(?:top|bottom|left|right))?"
+    "|position|right|text-align|top|transform|visibility|width|z-index"
+)
+_EMBED_CODE = re.compile(
+    "|".join(
+        (
+            rf"(?P<css>\{{\s*+(?:{_CSS_PROPERTIES})\s*+:)",
+            # JavaScript: a function with its parameters and body, a write
+            # to or call on window, a declaration, an arrow function body. Not
+            # let, which English uses: "let alone = the rest".
+            r"\bfunction\s*+[\w$]*+\s*+\([^()]*+\)\s*+\{",
+            r"\bwindow\.[\w$]++\s*+[=(]",
+            r"\b(?:var|const)\s++[\w$]++\s*+=(?!=)",
+            r"=>\s*+\{",
+        )
+    )
+)
+_SELECTOR_WINDOW = 128
+# A selector that ends where the declaration block starts. An element name
+# needs no boundary before it, since The Hindu glues the selector onto the
+# image name before it ("Akvan.jpgiframe.oembed{"); a bare class or id
+# selector needs one, so the full stop ending a sentence is not taken as one.
+_HTML_TAGS = "article|blockquote|div|figure|iframe|img|section|span|table|video"
+_SELECTOR = re.compile(
+    rf"(?:(?:{_HTML_TAGS})(?:[.#][\w-]++)*+|(?<![\w.#-])(?:[.#][\w-]++)++)\s*+\Z"
+)
+
+
+def _embed_code_start(body: str) -> Optional[tuple[int, str]]:
+    """Where the first embedded stylesheet or script in body starts, and the
+    signature that matched there, or None."""
+    match = _EMBED_CODE.search(body)
+    if match is None:
+        return None
+    start = match.start()
+    if match.group("css") is not None:
+        window_start = max(0, start - _SELECTOR_WINDOW)
+        selector = _SELECTOR.search(body, window_start, start)
+        if selector is not None:
+            start = selector.start()
+    return start, match.group(0)
+
+
 _LIVE_BLOG_TYPE = "liveblogposting"
 _POST_TYPES = {"blogposting", "newsarticle", "article", "socialmediaposting"}
 
@@ -125,6 +182,32 @@ def _clean(value: Any, limit: int) -> str:
     return " ".join(value[:limit].replace("\xa0", " ").split())
 
 
+def _strip_embed_code(body: str, page_url: str, post_url: str) -> str:
+    """The post body before the first embedded stylesheet or script.
+
+    A post that is only an embed leaves at most a caption or an image file
+    name before the code. One word is not a post, so that remainder is
+    dropped and the post with it.
+    """
+    found = _embed_code_start(body)
+    if found is None:
+        return body
+    start, signature = found
+    kept = body[:start].strip()
+    if len(kept.split()) < 2:
+        kept = ""
+    log.info(
+        "liveblog.embed_code_cut",
+        url=page_url,
+        post=post_url,
+        signature=signature[:40],
+        post_dropped=not kept,
+        kept_chars=len(kept),
+        dropped_chars=len(body) - len(kept),
+    )
+    return kept
+
+
 def _parse_published(value: Any) -> Optional[datetime]:
     """An ISO 8601 datePublished with an explicit zone, in UTC, or None.
 
@@ -171,6 +254,9 @@ def _parse_post(node: Any, page_url: str) -> Optional[LivePost]:
     url = _post_url(node.get("@id"), page_url) or _post_url(node.get("url"), page_url)
     body = _clean(node.get("articleBody"), _MAX_POST_BODY_CHARS)
     if url is None or not body:
+        return None
+    body = _strip_embed_code(body, page_url, url)
+    if not body:
         return None
     return LivePost(
         url=url,
@@ -228,6 +314,9 @@ def parse_live_blog(html: str, page_url: str) -> Optional[LiveBlog]:
             url=page_url,
             listed=listed,
             kept=len(posts),
-            reason="post without an articleBody, an id on the page's host, or a repeat",
+            reason=(
+                "post without an articleBody, an id on the page's host, "
+                "text beside its embed code, or a repeat"
+            ),
         )
     return LiveBlog(posts=tuple(posts))
