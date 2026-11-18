@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from anveshak.quality_settings import QualitySettings
 from anveshak.scraper.body_gate import (
-    REFUSED_NO_TEXT,
+    REFUSED_FETCH_FAILED,
     REFUSED_PAYWALL,
     REFUSED_TOO_SHORT,
     judge_page_body,
@@ -50,7 +50,7 @@ class TestJudgePageBody:
     def test_no_text_is_refused_as_no_text(self, text):
         assert judge_page_body(FetchedArticle(text=text, html=None), _URL, min_chars=200) == (
             None,
-            REFUSED_NO_TEXT,
+            REFUSED_FETCH_FAILED,
         )
 
     def test_a_body_under_the_minimum_is_refused(self):

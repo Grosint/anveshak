@@ -27,7 +27,7 @@ log = structlog.get_logger(__name__)
 # records it. no text means no page text at all: a fetch that raised, a URL
 # refused by the address guard or robots.txt, or an extraction that found none.
 RefusalReason = Literal["fetch_failed", "too_short", "paywall"]
-REFUSED_NO_TEXT: Final[RefusalReason] = "fetch_failed"
+REFUSED_FETCH_FAILED: Final[RefusalReason] = "fetch_failed"
 REFUSED_TOO_SHORT: Final[RefusalReason] = "too_short"
 REFUSED_PAYWALL: Final[RefusalReason] = "paywall"
 
@@ -48,7 +48,7 @@ def judge_page_body(
     """
     text = (article.text or "").strip()
     if not text:
-        return None, REFUSED_NO_TEXT
+        return None, REFUSED_FETCH_FAILED
     if paywall:
         wall = document_wall(article.html)
         if wall is not None:

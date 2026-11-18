@@ -14,9 +14,8 @@ so it **replaces** the original RSS summary — making things worse, not better.
 ## Pattern
 
 **Validate fetched content before accepting it as enrichment.**
-Every writer of a fetched page body calls one gate, `body_gate.judge_page_body`
-(`services/scraper/anveshak/scraper/body_gate.py`); the RSS poll calls it through
-`rss.judge_fetched_body`, which adds that the page must beat the feed body.
+Every writer of a fetched page body calls one gate, `body_gate.judge_page_body` (`services/scraper/anveshak/scraper/body_gate.py`).
+The RSS poll calls it through `rss.judge_fetched_body`, which adds that the page must beat the feed body.
 
 ```python
 body, reason = judge_page_body(article, url, min_chars=settings.rss_full_text_min_chars)
@@ -25,8 +24,7 @@ if body is None:
     ...
 ```
 
-A refused paywall logs `scraper.paywall_detected` with a `marker`: `text` for
-wording in the extracted text, or the CSS class for a wall the document declares.
+A refused paywall logs `scraper.paywall_detected` with a `marker`: `text` for wording in the extracted text, or the CSS class for a wall the document declares.
 
 **`is_paywall_page()` uses indicator counting, not pattern matching:**
 - Define a list of paywall-specific phrases ("you are logged in", "active subscription",
@@ -49,15 +47,11 @@ before accepting a replacement for existing data.
 
 ## A teaser carries no paywall wording
 
-The Hindu serves a premium article to everyone as its first two paragraphs,
-and walls a free one the same way once a browser session has read two. The
-teaser is the article's own text, longer than the feed summary, with no paywall
-phrase in it, so `is_paywall_page` passes it. Only the markup says so:
-`<body class="art articlepaywall">`.
+The Hindu serves a premium article to everyone as its first two paragraphs, and walls a free one the same way once a browser session has read two.
+The teaser is the article's own text, longer than the feed summary, with no paywall phrase in it, so `is_paywall_page` passes it.
+Only the markup says so: `<body class="art articlepaywall">`.
 
-- Read the class from the `<body>` start tag (`walls.document_wall`), never as a
-  substring: the same class is named in a style sheet on every Hindu page.
-- `'articleType' : 'premium'` in the data layer is on free articles too, and
-  `isAccessibleForFree` is False on free ones, so neither marks a wall.
-- Fetch each article in a browser of its own (`fetch_article`). A shared browser
-  carries the meter's cookies, and walled every article after the second.
+- Read the class from the `<body>` start tag (`walls.document_wall`), never as a substring: the same class is named in a style sheet on every Hindu page.
+- `'articleType' : 'premium'` in the data layer is on free articles too, and `isAccessibleForFree` is False on free ones, so neither marks a wall.
+- Fetch each article in a browser of its own (`fetch_article`).
+  A shared browser carries the meter's cookies, and walled every article after the second.

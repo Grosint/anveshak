@@ -47,7 +47,7 @@ from anveshak.net.url_safety import validate_external_url_resolved
 from bs4 import BeautifulSoup
 
 from .body_gate import (
-    REFUSED_NO_TEXT,
+    REFUSED_FETCH_FAILED,
     REFUSED_PAYWALL,
     REFUSED_TOO_SHORT,
     RefusalReason,
@@ -379,7 +379,7 @@ async def _fetch_article(
 # Why a fetched page body was refused and the feed body kept, as logged: the
 # shared gate's reasons (body_gate), and one of the feed's own.
 FallbackReason = Literal[RefusalReason, "not_longer_than_feed"]
-FALLBACK_FETCH_FAILED: Final[FallbackReason] = REFUSED_NO_TEXT
+FALLBACK_FETCH_FAILED: Final[FallbackReason] = REFUSED_FETCH_FAILED
 FALLBACK_TOO_SHORT: Final[FallbackReason] = REFUSED_TOO_SHORT
 FALLBACK_PAYWALL: Final[FallbackReason] = REFUSED_PAYWALL
 FALLBACK_NOT_LONGER_THAN_FEED: Final[FallbackReason] = "not_longer_than_feed"

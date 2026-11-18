@@ -66,20 +66,25 @@ import os
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final, Literal
 
 import asyncpg
 from anveshak.db import create_db_pool
 from anveshak.quality import override_verdict
 from anveshak.quality_db import apply_verdict
+from anveshak.scraper.body_gate import REFUSED_FETCH_FAILED, REFUSED_PAYWALL, judge_page_body
 from anveshak.scraper.derive import DerivedContent, derive_content
-from anveshak.scraper.fetch import BODY_EXTENSION_LABEL, BodyExtension, body_extension_labels
+from anveshak.scraper.fetch import (
+    BODY_EXTENSION_LABEL,
+    BodyExtension,
+    FetchedArticle,
+    body_extension_labels,
+)
 from anveshak.scraper.rss import (
     BODY_SOURCE_LABEL,
     BODY_SOURCE_PAGE,
-    FALLBACK_FETCH_FAILED,
-    FALLBACK_PAYWALL,
     BodySource,
+    FallbackReason,
 )
 
 PLATFORMS = ("web", "rss")
@@ -93,9 +98,12 @@ PROGRESS_EVERY = 25
 # caption or a byline the extraction kept one day and dropped the next.
 TEASER_SLACK_CHARS = 200
 # Why a paywall summary was refused for a row.
-NOT_THE_TEASER = "stored_body_longer_than_teaser"
-TEASER_UNREADABLE = "teaser_unreadable"
-NOT_WALLED_NOW = "page_not_walled_now"
+TeaserRefusal = Literal[
+    "stored_body_longer_than_teaser", "teaser_unreadable", "page_not_walled_now"
+]
+NOT_THE_TEASER: Final[TeaserRefusal] = "stored_body_longer_than_teaser"
+TEASER_UNREADABLE: Final[TeaserRefusal] = "teaser_unreadable"
+NOT_WALLED_NOW: Final[TeaserRefusal] = "page_not_walled_now"
 
 # Outcomes for one item.
 REPLACED = "replaced"
@@ -218,11 +226,24 @@ class _Body:
     title: str | None
     body_source: BodySource = BODY_SOURCE_PAGE
     body_extension: BodyExtension | None = None
-    refused: str | None = None
+    refused: FallbackReason | TeaserRefusal | None = None
 
     def labels(self) -> dict[str, str]:
         """The labels a rewritten row takes from this body, merged into its own."""
         return {BODY_SOURCE_LABEL: self.body_source, **body_extension_labels(self.body_extension)}
+
+
+async def _fetch_page(url: str, limiter: Any) -> FetchedArticle | None:
+    """Fetch url as the jobs do: the per-domain gap, robots.txt, a browser of its own.
+
+    None when robots.txt disallows it.
+    """
+    from anveshak.scraper.fetch import check_robots_allowed, fetch_article
+
+    await limiter.wait(url)
+    if not await check_robots_allowed(url):
+        return None
+    return await fetch_article(url)
 
 
 async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
@@ -239,24 +260,21 @@ async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
     has to be walled today too: a wall the poll met may have been a meter, and
     a free page today says nothing about which body is stored.
     """
-    if item.body_is_feed_fallback and item.fallback_reason != FALLBACK_PAYWALL:
+    if item.body_is_feed_fallback and item.fallback_reason != REFUSED_PAYWALL:
         return _Body(text=None, title=item.title, refused=item.fallback_reason)
     if item.body_is_feed_fallback:
-        from anveshak.scraper.body_gate import judge_page_body
-        from anveshak.scraper.fetch import check_robots_allowed, fetch_article
         from anveshak.scraper.settings import settings
 
         url = row["url"]
-        await limiter.wait(url)
-        if not await check_robots_allowed(url):
-            return _Body(text=None, title=item.title, refused=FALLBACK_FETCH_FAILED)
-        page = await fetch_article(url)
-        if not (page.text or "").strip():
+        page = await _fetch_page(url, limiter)
+        if page is None:
+            return _Body(text=None, title=item.title, refused=REFUSED_FETCH_FAILED)
+        teaser = (page.text or "").strip()
+        if not teaser:
             return _Body(text=None, title=item.title, refused=TEASER_UNREADABLE)
         _, reason = judge_page_body(page, url, min_chars=settings.rss_full_text_min_chars)
-        if reason != FALLBACK_PAYWALL:
+        if reason != REFUSED_PAYWALL:
             return _Body(text=None, title=item.title, refused=NOT_WALLED_NOW)
-        teaser = (page.text or "").strip()
         if int(row["raw_chars"] or 0) > len(teaser) + TEASER_SLACK_CHARS:
             return _Body(text=None, title=item.title, refused=NOT_THE_TEASER)
     return _Body(
@@ -275,21 +293,18 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     the writer that stored the row. A page with no text at all is not refused
     but returned empty, so the row is judged unfetchable.
     """
-    from anveshak.scraper.body_gate import judge_page_body
-    from anveshak.scraper.fetch import check_robots_allowed, fetch_article
     from anveshak.scraper.rss import judge_fetched_body
     from anveshak.scraper.settings import settings
 
     url = row["url"]
-    await limiter.wait(url)
-    if not await check_robots_allowed(url):
+    article = await _fetch_page(url, limiter)
+    if article is None:
         return _Body(text=None, title=None)
-    article = await fetch_article(url)
     if row["platform"] == "rss":
         body, reason = judge_fetched_body(article, url, 0)
     else:
         body, reason = judge_page_body(article, url, min_chars=settings.scraper_page_body_min_chars)
-    if reason is not None and reason != FALLBACK_FETCH_FAILED:
+    if reason is not None and reason != REFUSED_FETCH_FAILED:
         return _Body(text=None, title=article.title, refused=reason)
     return _Body(
         text=body,

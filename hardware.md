@@ -500,15 +500,13 @@ OSM) by replacing `geocoder.py` logic. No settings.py change required.
 
 **Current implementation:**
 - Crawl4AI over Playwright Chromium, one browser per article (`fetch_article`).
-  A browser shared across articles carried outlet meter cookies: The Hindu walls
-  every free article after the second read in one session.
+  A browser shared across articles carried outlet meter cookies: The Hindu walls every free article after the second read in one session.
 - Memory: about 350-450 MB per running Chromium (compose note on `scrape-web-worker`).
   At most `SCRAPER_CONCURRENCY` (2) run at once, inside `SCRAPER_MEM_LIMIT` (3g).
-- Time: each article pays a browser start, bounded by `SCRAPER_BROWSER_LAUNCH_TIMEOUT_S`
-  (15) apart from the page's `SCRAPER_REQUEST_TIMEOUT_S` (30).
+- Time: each article pays a browser start, bounded by `SCRAPER_BROWSER_LAUNCH_TIMEOUT_S` (15) apart from the page's `SCRAPER_REQUEST_TIMEOUT_S` (30).
 
-**Upgrade path:** None needed for a GPU. On a larger node, raise
-`SCRAPER_CONCURRENCY` together with `SCRAPER_MEM_LIMIT`, about 450 MB per slot.
+**Upgrade path:** None needed for a GPU.
+On a larger node, raise `SCRAPER_CONCURRENCY` together with `SCRAPER_MEM_LIMIT`, about 450 MB per slot.
 
 **Config change:** `SCRAPER_CONCURRENCY`, `SCRAPER_MEM_LIMIT`.
 
