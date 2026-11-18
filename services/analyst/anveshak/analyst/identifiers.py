@@ -149,6 +149,19 @@ _RE_CRYPTO_TRC20 = re.compile(r"\b(T[a-zA-Z0-9]{33})\b")
 # SOCIAL HANDLES: @letter followed by 4-31 more alphanumeric/underscore chars
 _RE_SOCIAL_HANDLE = re.compile(r"(?<!\w)@([a-zA-Z][a-zA-Z0-9_]{4,31})(?!\w)")
 
+# The line an outlet's embedded tweet ends with, "— Name (@handle) Month D,
+# YYYY", and the line of tweet text above it. A handle in either is on X.
+# Without this, a news page quoting a tweet stored the police and ministers it
+# named as Telegram handles. Only one preceding line is taken: an embed puts
+# the tweet text there, and a wider reach would take the article's own text.
+_MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+_RE_X_EMBED = re.compile(
+    rf"(?m)(?:^[^\n]*\n)?^[ \t]*[—–-][ \t]*[^\n()]{{1,80}}\(@[A-Za-z0-9_]{{1,15}}\)"
+    rf"[ \t]+(?:{_MONTHS})[ \t]+\d{{1,2}},[ \t]+\d{{4}}"
+)
+# Platforms whose posts are on X, where every bare @handle is an X handle.
+_X_PLATFORMS = frozenset({"twitter", "x"})
+
 # URL: http(s) URLs
 _RE_URL = re.compile(
     r"(https?://[^\s<>\"']+)",
@@ -663,11 +676,16 @@ def _extract(text: str, platform: str) -> list[IdentifierMatch]:
 
     # --- SOCIAL HANDLES (@username) ---
     platform_lower = platform.lower() if platform else ""
+    x_embeds = [embed.span() for embed in _RE_X_EMBED.finditer(text)]
     for m in _RE_SOCIAL_HANDLE.finditer(text):
         raw_handle = m.group(1)
         norm = raw_handle.lower()
 
-        if platform_lower == "instagram":
+        if platform_lower in _X_PLATFORMS or any(
+            start <= m.start() < end for start, end in x_embeds
+        ):
+            _add("X_HANDLE", f"@{raw_handle}", norm, 0.9)
+        elif platform_lower == "instagram":
             confidence = 0.9
             _add("INSTAGRAM_HANDLE", f"@{raw_handle}", norm, confidence)
         else:

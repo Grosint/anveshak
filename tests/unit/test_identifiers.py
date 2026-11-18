@@ -74,9 +74,9 @@ class TestPhoneIN:
         results = extract_identifiers(text)
         phones = [r for r in results if r.identifier_type == "PHONE_IN"]
         if phones:
-            assert phones[0].confidence < 0.9, (
-                "Bare number without context should have lower confidence"
-            )
+            assert (
+                phones[0].confidence < 0.9
+            ), "Bare number without context should have lower confidence"
 
     def test_phone_near_context_word_higher_confidence(self):
         """Phone near 'call'/'WhatsApp' = higher confidence."""
@@ -495,6 +495,41 @@ class TestTelegramHandle:
         assert len(tg) == 0
 
 
+class TestXHandle:
+    """An @handle known to be on X is not a Telegram handle."""
+
+    # NDTV's Kulgam encounter story, read 2026-11-18: an embedded tweet keeps
+    # the tweet text and the "— Name (@handle) date" line under it.
+    NDTV_EMBED = (
+        'In a post on X, the police wrote, "Encounter started in Kulgam."\n'
+        "#Encounter started with terrorists and Joint party of JKP and SF in Kulgam. "
+        "@JmuKmrPolice\n"
+        "— Kashmir Zone Police (@KashmirPolice) November 17, 2026\n"
+        "Meanwhile, the police on Tuesday informed that a militant was killed."
+    )
+
+    def test_handles_in_an_embedded_tweet_are_x(self):
+        results = extract_identifiers(self.NDTV_EMBED, platform="rss")
+        assert sorted(_values(results, "X_HANDLE")) == ["jmukmrpolice", "kashmirpolice"]
+        assert _values(results, "TELEGRAM_HANDLE") == []
+
+    def test_handle_outside_the_embedded_tweet_keeps_the_default(self):
+        text = self.NDTV_EMBED + "\nJoin @fraud_alerts for the payout."
+        results = extract_identifiers(text, platform="rss")
+        assert _values(results, "TELEGRAM_HANDLE") == ["fraud_alerts"]
+
+    @pytest.mark.parametrize("platform", ["twitter", "x"])
+    def test_handle_in_a_post_on_x_is_x(self, platform):
+        results = extract_identifiers("Thanks @rajnathsingh for the visit", platform=platform)
+        assert _values(results, "X_HANDLE") == ["rajnathsingh"]
+        assert _values(results, "TELEGRAM_HANDLE") == []
+
+    def test_dash_line_without_a_tweet_date_is_not_an_embed(self):
+        text = "Join @fraud_alerts today\n— Admin (@fraud_alerts) for payouts"
+        results = extract_identifiers(text, platform="rss")
+        assert _values(results, "X_HANDLE") == []
+
+
 # ===========================================================================
 # INSTAGRAM_HANDLE
 # ===========================================================================
@@ -677,9 +712,9 @@ class TestURLDomain:
         text = "Join https://t.me/defencenews for updates"
         results = extract_identifiers(text)
         assert "t.me" not in _values(results, "URL_DOMAIN"), "t.me must NOT appear as URL_DOMAIN"
-        assert "defencenews" in _values(results, "TELEGRAM_HANDLE"), (
-            "Telegram URL path must be extracted as TELEGRAM_HANDLE"
-        )
+        assert "defencenews" in _values(
+            results, "TELEGRAM_HANDLE"
+        ), "Telegram URL path must be extracted as TELEGRAM_HANDLE"
 
     def test_normal_url_still_extracts_url_domain(self):
         """Non-social URLs must still extract as URL_DOMAIN with full path."""
@@ -705,9 +740,9 @@ class TestURLDomain:
         """https://facebook.com/scammerpage → FACEBOOK_HANDLE, not URL_DOMAIN."""
         text = "Check https://facebook.com/scammerpage for evidence"
         results = extract_identifiers(text)
-        assert "facebook.com" not in _values(results, "URL_DOMAIN"), (
-            "facebook.com must NOT appear as URL_DOMAIN"
-        )
+        assert "facebook.com" not in _values(
+            results, "URL_DOMAIN"
+        ), "facebook.com must NOT appear as URL_DOMAIN"
         assert "scammerpage" in _values(results, "FACEBOOK_HANDLE")
 
     def test_facebook_www_url_extracts_handle(self):
@@ -727,9 +762,9 @@ class TestURLDomain:
         for noise in ("share", "sharer", "login", "help", "settings", "marketplace"):
             text = f"https://facebook.com/{noise}"
             results = extract_identifiers(text)
-            assert noise not in _values(results, "FACEBOOK_HANDLE"), (
-                f"Facebook noise path '{noise}' should not be extracted as handle"
-            )
+            assert noise not in _values(
+                results, "FACEBOOK_HANDLE"
+            ), f"Facebook noise path '{noise}' should not be extracted as handle"
 
     def test_facebook_profile_subpath(self):
         """facebook.com/profile.php?id=123 → skip (no clean handle)."""
@@ -744,9 +779,9 @@ class TestURLDomain:
         """https://twitter.com/fraudster → X_HANDLE."""
         text = "Follow https://twitter.com/fraudster for updates"
         results = extract_identifiers(text)
-        assert "twitter.com" not in _values(results, "URL_DOMAIN"), (
-            "twitter.com must NOT appear as URL_DOMAIN"
-        )
+        assert "twitter.com" not in _values(
+            results, "URL_DOMAIN"
+        ), "twitter.com must NOT appear as URL_DOMAIN"
         assert "fraudster" in _values(results, "X_HANDLE")
 
     def test_x_com_url_extracts_handle(self):
@@ -760,9 +795,9 @@ class TestURLDomain:
         for noise in ("intent", "login", "explore", "search", "settings", "home"):
             text = f"https://x.com/{noise}"
             results = extract_identifiers(text)
-            assert noise not in _values(results, "X_HANDLE"), (
-                f"X noise path '{noise}' should not be extracted as handle"
-            )
+            assert noise not in _values(
+                results, "X_HANDLE"
+            ), f"X noise path '{noise}' should not be extracted as handle"
 
     def test_x_hashtag_path_skipped(self):
         """x.com/hashtag/whatever → no handle."""
@@ -776,9 +811,9 @@ class TestURLDomain:
         """https://instagram.com/fakeshop → INSTAGRAM_HANDLE."""
         text = "Buy from https://instagram.com/fakeshop"
         results = extract_identifiers(text)
-        assert "instagram.com" not in _values(results, "URL_DOMAIN"), (
-            "instagram.com must NOT appear as URL_DOMAIN"
-        )
+        assert "instagram.com" not in _values(
+            results, "URL_DOMAIN"
+        ), "instagram.com must NOT appear as URL_DOMAIN"
         assert "fakeshop" in _values(results, "INSTAGRAM_HANDLE")
 
     def test_instagram_www_url_extracts_handle(self):
@@ -792,9 +827,9 @@ class TestURLDomain:
         for noise in ("explore", "reels", "stories", "accounts", "about"):
             text = f"https://instagram.com/{noise}"
             results = extract_identifiers(text)
-            assert noise not in _values(results, "INSTAGRAM_HANDLE"), (
-                f"Instagram noise path '{noise}' should not be extracted as handle"
-            )
+            assert noise not in _values(
+                results, "INSTAGRAM_HANDLE"
+            ), f"Instagram noise path '{noise}' should not be extracted as handle"
 
     def test_instagram_post_path_skipped(self):
         """instagram.com/p/ABC123 → skip (p is noise, not a handle)."""
