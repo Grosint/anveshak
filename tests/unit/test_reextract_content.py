@@ -120,10 +120,10 @@ def _run(feeds=None):
     )
 
 
-def _walled_page():
+def _walled_page(name: str = "hindu_metered.html"):
     from anveshak.scraper.fetch import FetchedArticle, extract_article
 
-    html = (_FIXTURES / "hindu_metered.html").read_text(encoding="utf-8")
+    html = (_FIXTURES / name).read_text(encoding="utf-8")
     extracted = extract_article(html, _HINDU_URL)
     return FetchedArticle(text=extracted.text, html=html, title=extracted.title)
 
@@ -190,7 +190,10 @@ def test_a_feed_summary_kept_for_a_failed_fetch_never_replaces_the_stored_body()
 
 
 def test_a_feed_summary_kept_for_a_paywall_replaces_a_stored_teaser() -> None:
-    row = _row("rss", raw_chars=711)
+    """The poll once stored the teaser the walled page shows as the article."""
+    teaser = _walled_page("hindu_premium.html")
+    assert teaser.text is not None
+    row = _row("rss", raw_chars=len(teaser.text))
     run, _ = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
     written = []
 
@@ -199,7 +202,9 @@ def test_a_feed_summary_kept_for_a_paywall_replaces_a_stored_teaser() -> None:
         return rx.REPLACED
 
     with patch.object(rx, "_write_replacement", new=_write):
-        outcome, _ = _process(row, run, None)
+        outcome, fetch = _process(row, run, teaser)
+
+    fetch.assert_awaited_once_with(_HINDU_URL)
 
     assert outcome == rx.REPLACED
     assert written == [
@@ -208,3 +213,30 @@ def test_a_feed_summary_kept_for_a_paywall_replaces_a_stored_teaser() -> None:
             {"body_source": "feed"},
         )
     ]
+
+
+def test_a_whole_body_stored_while_the_article_was_free_is_kept() -> None:
+    """The Hindu put an article stored whole, 3982 characters, behind its wall later.
+
+    The feed summary the poll now falls back to is 77 characters. Only a
+    stored body no longer than the page's own teaser is replaced by it.
+    """
+    row = _row("rss", raw_chars=3982)
+    run, pool = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
+
+    outcome, _ = _process(row, run, _walled_page("hindu_premium.html"))
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()
+
+
+def test_a_paywall_summary_is_refused_when_the_teaser_cannot_be_read() -> None:
+    from anveshak.scraper.fetch import FetchedArticle
+
+    row = _row("rss", raw_chars=711)
+    run, pool = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
+
+    outcome, _ = _process(row, run, FetchedArticle(text=None, html=None))
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()

@@ -41,8 +41,9 @@ What one item gets:
   markup, or for an RSS item fails the gate the poll applies (judge_fetched_body),
   or for an RSS item still in its feed, the poll fell back to the feed summary
   for any reason but a paywall. A fetch that failed today says nothing about
-  the body stored on an earlier day. A summary kept for a paywall does replace
-  the stored body, which is the teaser the poll once stored as the article.
+  the body stored on an earlier day. A summary kept for a paywall replaces the
+  stored body only when that body is the teaser the poll once stored as the
+  article; one stored whole while the article was still free is kept.
 - Each fetched item gets a browser of its own, as the poll's fetches do. One
   browser shared across the run carried The Hindu's per-session meter from one
   page to the next, and walled every article after the second.
@@ -86,6 +87,13 @@ SUMMARY_MARKER = "=== reextract summary ==="
 SUMMARY_SAMPLE_SIZE = 12
 # Progress is printed every this many items.
 PROGRESS_EVERY = 25
+# A stored body at most this much longer than the teaser a walled page shows
+# today is that teaser, stored before the wall was recognised. Room for an ad
+# caption or a byline the extraction kept one day and dropped the next.
+TEASER_SLACK_CHARS = 200
+# Why a paywall summary was refused for a row.
+NOT_THE_TEASER = "stored_body_longer_than_teaser"
+TEASER_UNREADABLE = "teaser_unreadable"
 
 # Outcomes for one item.
 REPLACED = "replaced"
@@ -215,15 +223,29 @@ class _Body:
         return {BODY_SOURCE_LABEL: self.body_source, **body_extension_labels(self.body_extension)}
 
 
-def _feed_body(item: Any) -> _Body:
+async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
     """The body the poll computed for an item still in its feed.
 
     A feed summary the poll fell back to for any reason but a paywall is
     refused: the page did not load this time, which says nothing about the
     body stored before.
+
+    A summary kept for a paywall replaces only a stored teaser, never a body
+    stored whole while the article was free: The Hindu walls some articles
+    after publication. The stored body is the teaser when it is no longer than
+    the teaser the page shows today, read in a browser of its own.
     """
     if item.body_is_feed_fallback and item.fallback_reason != FALLBACK_PAYWALL:
         return _Body(text=None, title=item.title, refused=item.fallback_reason)
+    if item.body_is_feed_fallback:
+        from anveshak.scraper.fetch import fetch_article
+
+        await limiter.wait(row["url"])
+        teaser = ((await fetch_article(row["url"])).text or "").strip()
+        if not teaser:
+            return _Body(text=None, title=item.title, refused=TEASER_UNREADABLE)
+        if int(row["raw_chars"] or 0) > len(teaser) + TEASER_SLACK_CHARS:
+            return _Body(text=None, title=item.title, refused=NOT_THE_TEASER)
     return _Body(
         text=item.raw_text,
         title=item.title,
@@ -414,7 +436,7 @@ async def _process_row(row: asyncpg.Record, run: _Run) -> str:
     item_id = row["id"]
     feed_item = run.feeds.get(row["url_or_handle"], {}).get(row["url"])
     if feed_item is not None:
-        body = _feed_body(feed_item)
+        body = await _feed_body(feed_item, row, run.limiter)
     else:
         body = await _fetch_body(row, run.limiter)
     if body.refused is not None:
