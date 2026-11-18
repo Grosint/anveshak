@@ -156,11 +156,29 @@ _RE_SOCIAL_HANDLE = re.compile(r"(?<!\w)@([a-zA-Z][a-zA-Z0-9_]{4,31})(?!\w)")
 # the tweet text there, and a wider reach would take the article's own text.
 _MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
 _RE_X_EMBED = re.compile(
-    rf"(?m)(?:^[^\n]*\n)?^[ \t]*[—–-][ \t]*[^\n()]{{1,80}}\(@[A-Za-z0-9_]{{1,15}}\)"
+    rf"(?m)(?:^[^\n]*\n)?^[ \t]*[—–-][ \t]*[^\n()]{{1,80}}\(@(?P<author>[A-Za-z0-9_]{{1,15}})\)"
     rf"[ \t]+(?:{_MONTHS})[ \t]+\d{{1,2}},[ \t]+\d{{4}}"
 )
 # Platforms whose posts are on X, where every bare @handle is an X handle.
 _X_PLATFORMS = frozenset({"twitter", "x"})
+
+
+def _x_embed_handles(text: str, platform: str) -> set[str]:
+    """Lowercased handles the text's embedded tweets show to be on X.
+
+    A handle named in an embed is on X wherever else the text names it, so
+    the same account is never stored as both an X and a Telegram handle.
+    On Telegram only the quoted author counts, not the line above: a channel
+    could otherwise append a fake signature line and move its own handle out
+    of Telegram cross-domain matching.
+    """
+    handles: set[str] = set()
+    for embed in _RE_X_EMBED.finditer(text):
+        handles.add(embed.group("author").lower())
+        if platform != "telegram":
+            handles.update(h.lower() for h in _RE_SOCIAL_HANDLE.findall(embed.group(0)))
+    return handles
+
 
 # URL: http(s) URLs
 _RE_URL = re.compile(
@@ -676,14 +694,12 @@ def _extract(text: str, platform: str) -> list[IdentifierMatch]:
 
     # --- SOCIAL HANDLES (@username) ---
     platform_lower = platform.lower() if platform else ""
-    x_embeds = [embed.span() for embed in _RE_X_EMBED.finditer(text)]
+    x_handles = _x_embed_handles(text, platform_lower)
     for m in _RE_SOCIAL_HANDLE.finditer(text):
         raw_handle = m.group(1)
         norm = raw_handle.lower()
 
-        if platform_lower in _X_PLATFORMS or any(
-            start <= m.start() < end for start, end in x_embeds
-        ):
+        if platform_lower in _X_PLATFORMS or norm in x_handles:
             _add("X_HANDLE", f"@{raw_handle}", norm, 0.9)
         elif platform_lower == "instagram":
             confidence = 0.9

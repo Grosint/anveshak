@@ -524,6 +524,22 @@ class TestXHandle:
         assert _values(results, "X_HANDLE") == ["rajnathsingh"]
         assert _values(results, "TELEGRAM_HANDLE") == []
 
+    def test_a_handle_named_in_an_embed_is_x_everywhere_in_the_article(self):
+        text = "Kashmir police (@KashmirPolice) said the operation continues.\n" + self.NDTV_EMBED
+        results = extract_identifiers(text, platform="rss")
+        assert "kashmirpolice" in _values(results, "X_HANDLE")
+        assert "kashmirpolice" not in _values(results, "TELEGRAM_HANDLE")
+
+    def test_a_telegram_post_cannot_move_its_own_handle_out_of_telegram(self):
+        """A fake signature line is all a fraud channel needs to turn its
+        handle into an X handle, which weighs a fraction as much in
+        cross-domain matching. On Telegram the line above is not taken, and
+        only the quoted author is X."""
+        text = "Forwarded from @loan_fast_india\n— Loan Desk (@loanfastindia) March 2, 2026"
+        results = extract_identifiers(text, platform="telegram")
+        assert _values(results, "TELEGRAM_HANDLE") == ["loan_fast_india"]
+        assert _values(results, "X_HANDLE") == ["loanfastindia"]
+
     def test_dash_line_without_a_tweet_date_is_not_an_embed(self):
         text = "Join @fraud_alerts today\n— Admin (@fraud_alerts) for payouts"
         results = extract_identifiers(text, platform="rss")
