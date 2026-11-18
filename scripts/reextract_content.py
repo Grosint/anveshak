@@ -95,6 +95,7 @@ TEASER_SLACK_CHARS = 200
 # Why a paywall summary was refused for a row.
 NOT_THE_TEASER = "stored_body_longer_than_teaser"
 TEASER_UNREADABLE = "teaser_unreadable"
+NOT_WALLED_NOW = "page_not_walled_now"
 
 # Outcomes for one item.
 REPLACED = "replaced"
@@ -234,17 +235,28 @@ async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
     A summary kept for a paywall replaces only a stored teaser, never a body
     stored whole while the article was free: The Hindu walls some articles
     after publication. The stored body is the teaser when it is no longer than
-    the teaser the page shows today, read in a browser of its own.
+    the teaser the page shows today, read in a browser of its own. That page
+    has to be walled today too: a wall the poll met may have been a meter, and
+    a free page today says nothing about which body is stored.
     """
     if item.body_is_feed_fallback and item.fallback_reason != FALLBACK_PAYWALL:
         return _Body(text=None, title=item.title, refused=item.fallback_reason)
     if item.body_is_feed_fallback:
-        from anveshak.scraper.fetch import fetch_article
+        from anveshak.scraper.body_gate import judge_page_body
+        from anveshak.scraper.fetch import check_robots_allowed, fetch_article
+        from anveshak.scraper.settings import settings
 
-        await limiter.wait(row["url"])
-        teaser = ((await fetch_article(row["url"])).text or "").strip()
-        if not teaser:
+        url = row["url"]
+        await limiter.wait(url)
+        if not await check_robots_allowed(url):
+            return _Body(text=None, title=item.title, refused=FALLBACK_FETCH_FAILED)
+        page = await fetch_article(url)
+        if not (page.text or "").strip():
             return _Body(text=None, title=item.title, refused=TEASER_UNREADABLE)
+        _, reason = judge_page_body(page, url, min_chars=settings.rss_full_text_min_chars)
+        if reason != FALLBACK_PAYWALL:
+            return _Body(text=None, title=item.title, refused=NOT_WALLED_NOW)
+        teaser = (page.text or "").strip()
         if int(row["raw_chars"] or 0) > len(teaser) + TEASER_SLACK_CHARS:
             return _Body(text=None, title=item.title, refused=NOT_THE_TEASER)
     return _Body(

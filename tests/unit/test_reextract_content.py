@@ -120,7 +120,8 @@ def _run(feeds=None):
     )
 
 
-def _walled_page(name: str = "hindu_metered.html"):
+def _rendered_page(name: str = "hindu_metered.html"):
+    """The article as fetch_article returns it for a saved render."""
     from anveshak.scraper.fetch import FetchedArticle, extract_article
 
     html = (_FIXTURES / name).read_text(encoding="utf-8")
@@ -145,7 +146,7 @@ def _process(row, run, page):
 def test_a_walled_page_leaves_the_stored_row_unchanged(platform) -> None:
     run, pool = _run()
 
-    outcome, fetch = _process(_row(platform), run, _walled_page())
+    outcome, fetch = _process(_row(platform), run, _rendered_page())
 
     assert outcome == rx.REFUSED
     fetch.assert_awaited_once_with(_HINDU_URL)
@@ -191,7 +192,7 @@ def test_a_feed_summary_kept_for_a_failed_fetch_never_replaces_the_stored_body()
 
 def test_a_feed_summary_kept_for_a_paywall_replaces_a_stored_teaser() -> None:
     """The poll once stored the teaser the walled page shows as the article."""
-    teaser = _walled_page("hindu_premium.html")
+    teaser = _rendered_page("hindu_premium.html")
     assert teaser.text is not None
     row = _row("rss", raw_chars=len(teaser.text))
     run, _ = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
@@ -224,7 +225,7 @@ def test_a_whole_body_stored_while_the_article_was_free_is_kept() -> None:
     row = _row("rss", raw_chars=3982)
     run, pool = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
 
-    outcome, _ = _process(row, run, _walled_page("hindu_premium.html"))
+    outcome, _ = _process(row, run, _rendered_page("hindu_premium.html"))
 
     assert outcome == rx.REFUSED
     pool.acquire.assert_not_called()
@@ -249,6 +250,17 @@ def test_a_web_page_under_the_web_bar_leaves_the_stored_row_unchanged() -> None:
     run, pool = _run()
 
     outcome, _ = _process(_row("web"), run, FetchedArticle(text="Home Menu Login", html=None))
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()
+
+
+def test_a_paywall_summary_is_refused_when_the_page_is_free_today() -> None:
+    """The wall the poll met may have been a meter; the stored body may be whole."""
+    row = _row("rss", raw_chars=3901)
+    run, pool = _run({row["url_or_handle"]: {_HINDU_URL: _feed_item(fallback_reason="paywall")}})
+
+    outcome, _ = _process(row, run, _rendered_page("hindu_free.html"))
 
     assert outcome == rx.REFUSED
     pool.acquire.assert_not_called()
