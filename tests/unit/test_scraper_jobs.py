@@ -648,7 +648,7 @@ class TestBodyExtensionLabel:
     @pytest.mark.asyncio
     async def test_web_page_completed_from_jsonld_is_labelled(self):
         calls = await _scrape_direct_article(
-            FetchedArticle(text=self.BODY, html=None, extended_from_jsonld=True)
+            FetchedArticle(text=self.BODY, html=None, body_extension="jsonld_free")
         )
         labels = calls[1].args[13]
         assert labels["body_extension"] == "jsonld_free"

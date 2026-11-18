@@ -34,7 +34,7 @@ from prometheus_client import start_http_server
 
 from .derive import derive_content
 from .fetch import (
-    BodyExtension,
+    FetchedArticle,
     body_extension_labels,
     check_robots_allowed,
     create_tor_crawler,
@@ -283,21 +283,19 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
     seen_media_urls: set[str] = set()  # URL-level dedup across pages in this job
 
     async def _insert_content(
-        raw_text: str,
+        article: FetchedArticle,
         url: str,
         source_id: str,
         credibility_score: float,
-        title: Optional[str] = None,
-        body_extension: Optional[BodyExtension] = None,
     ) -> Optional[str]:
-        """Insert a content item, return content_item_id or None if dedup hit.
+        """Insert a fetched article, return content_item_id or None if dedup hit.
 
-        title is the headline the page declared. A title guessed from the first
-        line of the body is the fallback, because that line is often a menu.
-        body_extension records where part of the body came from other than the
-        rendered page, as FetchedArticle.body_extension reports it.
+        The article's declared title is preferred. A title guessed from the
+        first line of the body is the fallback, because that line is often a
+        menu. Its body_extension is recorded in the labels.
         """
-        derived = derive_content(raw_text, title)
+        raw_text = article.text or ""
+        derived = derive_content(raw_text, article.title)
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -314,7 +312,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                {**_LABELS, **body_extension_labels(body_extension)},
+                {**_LABELS, **body_extension_labels(article.body_extension)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -384,12 +382,10 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                             )
                             if link_article.text:
                                 content_item_id = await _insert_content(
-                                    link_article.text,
+                                    link_article,
                                     link_url,
                                     source_id,
                                     cred_score,
-                                    title=link_article.title,
-                                    body_extension=link_article.body_extension,
                                 )
                                 await _mark_url_seen(redis, link_url)
                                 if content_item_id and settings.media_download_enabled:
@@ -419,12 +415,10 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                         return
 
                     content_item_id = await _insert_content(
-                        article.text,
+                        article,
                         url,
                         source_id,
                         cred_score,
-                        title=article.title,
-                        body_extension=article.body_extension,
                     )
 
                     # Politeness delay between fetches (criteria 1.11)
@@ -684,19 +678,17 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
     counter: dict[str, int] = {"inserted": 0}
 
     async def _insert_darkweb_content(
-        raw_text: str,
+        article: FetchedArticle,
         url: str,
         source_id: str,
         credibility_score: float,
-        title: Optional[str] = None,
-        body_extension: Optional[BodyExtension] = None,
     ) -> Optional[str]:
-        """Insert a dark web content item with RESTRICTED labels.
+        """Insert a fetched onion page with RESTRICTED labels.
 
-        title is the headline the page declared, with a guess from the body as
-        the fallback. body_extension is as for a web page.
+        Title and body_extension are taken as for a web page.
         """
-        derived = derive_content(raw_text, title)
+        raw_text = article.text or ""
+        derived = derive_content(raw_text, article.title)
         now = datetime.now(UTC)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
@@ -713,7 +705,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                {**_DARKWEB_LABELS, **body_extension_labels(body_extension)},
+                {**_DARKWEB_LABELS, **body_extension_labels(article.body_extension)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -758,12 +750,10 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 if not article.text:
                     return
                 await _insert_darkweb_content(
-                    article.text,
+                    article,
                     url,
                     source_id,
                     cred_score,
-                    title=article.title,
-                    body_extension=article.body_extension,
                 )
             except asyncio.TimeoutError:
                 scraper_fetch_errors_total.labels(error_type="DarkwebTimeoutError").inc()
@@ -795,12 +785,10 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     )
                     if article.text:
                         await _insert_darkweb_content(
-                            article.text,
+                            article,
                             url,
                             source["id"],
                             float(source["credibility_score"]),
-                            title=article.title,
-                            body_extension=article.body_extension,
                         )
                 except Exception as exc:
                     log.warning("darkweb.fallback_failed", url=url, error=str(exc))

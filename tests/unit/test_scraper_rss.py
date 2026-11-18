@@ -431,7 +431,7 @@ def test_a_page_body_completed_from_jsonld_says_so():
     """An analyst must be able to tell which items were completed from JSON-LD."""
     from anveshak.scraper.fetch import FetchedArticle
 
-    page = FetchedArticle(text=_PAGE_BODY, html=None, extended_from_jsonld=True)
+    page = FetchedArticle(text=_PAGE_BODY, html=None, body_extension="jsonld_free")
     items, _, _ = _resolve_entry(_TEASER, page)
 
     assert items[0].body_source == "page"
@@ -452,7 +452,7 @@ def test_a_feed_fallback_never_claims_an_extension():
     """The extended page body was refused, so the stored feed body was not extended."""
     from anveshak.scraper.fetch import FetchedArticle
 
-    page = FetchedArticle(text="Too short.", html=None, extended_from_jsonld=True)
+    page = FetchedArticle(text="Too short.", html=None, body_extension="jsonld_free")
     items, _, _ = _resolve_entry(_TEASER, page)
 
     assert items[0].body_source == "feed"

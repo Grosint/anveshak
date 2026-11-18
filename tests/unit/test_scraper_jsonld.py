@@ -48,7 +48,7 @@ class TestRegistrationWall:
         assert len(extracted.text) >= 2200
         assert extracted.text.startswith("Telangana Chief Minister A Revanth Reddy met")
         assert extracted.text.endswith(_IE_LAST_SENTENCE)
-        assert extracted.extended_from_jsonld is True
+        assert extracted.body_extension == "jsonld_free"
 
     def test_paragraph_breaks_of_the_seen_part_are_kept(self):
         extracted = extract_article(_FIXTURE.read_text(encoding="utf-8"), _IE_URL)
@@ -64,7 +64,7 @@ class TestRegistrationWall:
         )
         extracted = extract_article(html, _IE_URL)
 
-        assert extracted.extended_from_jsonld is False
+        assert extracted.body_extension is None
         assert extracted.text is not None
         assert len(extracted.text) == 686
 
@@ -75,7 +75,7 @@ class TestRegistrationWall:
         with capture_logs() as logs:
             extracted = extract_article(html, _IE_URL)
 
-        assert extracted.extended_from_jsonld is False
+        assert extracted.body_extension is None
         assert extracted.text is not None
         assert len(extracted.text) == 686
         assert "scraper.jsonld_body_not_used" in [e["event"] for e in logs]
@@ -86,7 +86,7 @@ class TestRegistrationWall:
         walled = extract_article(_FIXTURE.read_text(encoding="utf-8"), _IE_URL)
         unwalled = extract_article(_NO_WALL_FIXTURE.read_text(encoding="utf-8"), _IE_URL)
 
-        assert unwalled.extended_from_jsonld is False
+        assert unwalled.body_extension is None
         assert walled.text is not None and unwalled.text is not None
         assert derive_content(walled.text).content_hash == (
             derive_content(unwalled.text).content_hash
@@ -106,7 +106,7 @@ class TestRegistrationWall:
             extracted = extract_article(_FIXTURE.read_text(encoding="utf-8"), _IE_URL)
 
         assert extracted.text is not None and len(extracted.text) == 686
-        assert extracted.extended_from_jsonld is False
+        assert extracted.body_extension is None
         assert "scraper.jsonld_extension_failed" in [e["event"] for e in logs]
 
     def test_extension_is_logged(self):
@@ -284,11 +284,11 @@ class TestWhichNode:
 
 class TestContinuation:
     def test_hidden_remainder_is_appended_after_the_seen_paragraphs(self):
-        assert extend_from_jsonld(_SEEN_TEXT, _FULL_BODY) == f"{_SEEN_TEXT}\n{_HIDDEN}"
+        assert extend_from_jsonld(_SEEN_TEXT, _FULL_BODY)[0] == f"{_SEEN_TEXT}\n{_HIDDEN}"
 
     def test_whitespace_differences_do_not_matter(self):
         body = _FULL_BODY.replace(" the ", "\xa0the  ")
-        extended = extend_from_jsonld(_SEEN_TEXT, body)
+        extended = extend_from_jsonld(_SEEN_TEXT, body)[0]
 
         assert extended is not None
         assert extended.startswith(_SEEN_TEXT + "\n")
@@ -296,39 +296,39 @@ class TestContinuation:
     def test_body_without_the_extracted_opening_is_not_used(self):
         body = "An unrelated story. " * 10 + _HIDDEN
 
-        assert extend_from_jsonld(_SEEN_TEXT, body) is None
+        assert extend_from_jsonld(_SEEN_TEXT, body)[0] is None
 
     def test_opening_far_into_the_body_is_not_used(self):
         body = "Related: " + "another story " * 30 + _FULL_BODY
 
-        assert extend_from_jsonld(_SEEN_TEXT, body) is None
+        assert extend_from_jsonld(_SEEN_TEXT, body)[0] is None
 
     def test_body_only_a_little_longer_keeps_the_text(self):
         body = f"{_OPENING} {_SEEN} " + "x" * 150
 
-        assert extend_from_jsonld(_SEEN_TEXT, body) is None
+        assert extend_from_jsonld(_SEEN_TEXT, body)[0] is None
 
     def test_trailing_paragraphs_not_in_the_body_are_dropped(self):
         text = f"{_SEEN_TEXT}\nAdvertisement\nSubscribe to our newsletter."
 
-        assert extend_from_jsonld(text, _FULL_BODY) == f"{_SEEN_TEXT}\n{_HIDDEN}"
+        assert extend_from_jsonld(text, _FULL_BODY)[0] == f"{_SEEN_TEXT}\n{_HIDDEN}"
 
     def test_three_trailing_paragraphs_not_in_the_body_are_not_a_continuation(self):
         text = f"{_SEEN_TEXT}\nOne aside.\nTwo asides.\nThree asides."
 
-        assert extend_from_jsonld(text, _FULL_BODY) is None
+        assert extend_from_jsonld(text, _FULL_BODY)[0] is None
 
     def test_middle_paragraph_not_in_the_body_is_not_a_continuation(self):
         text = f"{_OPENING}\nAn aside the body does not carry.\n{_SEEN}\nOne.\nTwo."
 
-        assert extend_from_jsonld(text, _FULL_BODY) is None
+        assert extend_from_jsonld(text, _FULL_BODY)[0] is None
 
     def test_paragraphs_must_occur_in_the_body_in_order(self):
         reordered = f"{_OPENING} {_HIDDEN} {_SEEN} " + "More hidden text. " * 20
 
-        assert extend_from_jsonld(_SEEN_TEXT, f"{_OPENING} {_SEEN} {_HIDDEN} " * 2) is not None
+        assert extend_from_jsonld(_SEEN_TEXT, f"{_OPENING} {_SEEN} {_HIDDEN} " * 2)[0] is not None
         # _SEEN is in the body, but after text the page did not show first.
-        assert extend_from_jsonld(_SEEN_TEXT, reordered) is None
+        assert extend_from_jsonld(_SEEN_TEXT, reordered)[0] is None
 
     def test_short_paragraph_far_down_the_body_does_not_skip_the_text_between(self):
         # A byline that recurs at the end of the body must not swallow the
@@ -336,21 +336,22 @@ class TestContinuation:
         text = f"{_SEEN_TEXT}\nPTI"
         body = f"{_FULL_BODY} " + "Further hidden reporting. " * 20 + "PTI"
 
-        extended = extend_from_jsonld(text, body)
+        extended = extend_from_jsonld(text, body)[0]
 
         assert extended is not None
         assert extended == f"{_SEEN_TEXT}\n{_HIDDEN} " + ("Further hidden reporting. " * 20) + "PTI"
 
     def test_a_dateline_alone_is_too_little_to_match(self):
         assert (
-            extend_from_jsonld("Express News Service", f"Express News Service {_FULL_BODY}") is None
+            extend_from_jsonld("Express News Service", f"Express News Service {_FULL_BODY}")[0]
+            is None
         )
 
     def test_opening_must_start_at_a_word(self):
-        assert extend_from_jsonld(_SEEN_TEXT, f"Pre{_FULL_BODY}") is None
+        assert extend_from_jsonld(_SEEN_TEXT, f"Pre{_FULL_BODY}")[0] is None
 
     def test_dateline_before_the_opening_is_allowed(self):
-        extended = extend_from_jsonld(_SEEN_TEXT, f"Kathmandu: {_FULL_BODY}")
+        extended = extend_from_jsonld(_SEEN_TEXT, f"Kathmandu: {_FULL_BODY}")[0]
 
         assert extended == f"{_SEEN_TEXT}\n{_HIDDEN}"
 
