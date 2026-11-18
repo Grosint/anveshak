@@ -152,10 +152,12 @@ _LOCATION_TYPES_SQL = ", ".join(f"'{t}'" for t in LOCATION_ENTITY_TYPES)
 # backfill could not resolve is stored at 0,0 and is left out, as the
 # location map leaves it out. The geocoder keys a place by its lowercased
 # name, so the place is named by the form its mentions most often take,
-# "Khasab" rather than the key "khasab"; idx_entities_location_text includes
+# "Khasab" rather than the key "khasab". A tie goes to the first form in
+# byte order, where capitals sort first: under en_US "khasab" would win a
+# one-to-one tie with "Khasab". idx_entities_location_text includes
 # entity_text, so reading it keeps the scan index-only.
 SQL_INTELLIGENCE_LOCATIONS = f"""
-    SELECT mode() WITHIN GROUP (ORDER BY mention.entity_text) AS location_name,
+    SELECT mode() WITHIN GROUP (ORDER BY mention.entity_text COLLATE "C") AS location_name,
            gl.latitude, gl.longitude,
            COUNT(DISTINCT ci.id) AS content_count
     FROM geocoded_locations gl

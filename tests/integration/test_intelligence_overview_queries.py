@@ -295,6 +295,23 @@ class TestOverviewLocations:
         names = [loc["location_name"] for loc in intel["locations"]]
         assert names == [written]
 
+    async def test_a_tie_between_written_forms_goes_to_the_capitalised_one(
+        self, db_pool, make_topic, make_source, make_geocoded
+    ):
+        from anveshak.api.db.provenance import get_topic_intelligence
+
+        suffix = uuid.uuid4().hex[:8]
+        key = f"khasab-{suffix}"
+        await make_geocoded(key, "GPE", 26.18, 56.25)
+        topic_id = await make_topic(name="Overview Locations Tie Casing Test")
+        source_id = await make_source(name="Tie Casing Source")
+        await _seed_item(db_pool, topic_id, source_id, [("GPE", key)])
+        await _seed_item(db_pool, topic_id, source_id, [("GPE", f"Khasab-{suffix}")])
+
+        intel = await get_topic_intelligence(db_pool, topic_id, boilerplate_min_items=10)
+
+        assert [loc["location_name"] for loc in intel["locations"]] == [f"Khasab-{suffix}"]
+
     async def test_ties_are_ordered_by_name(self, db_pool, make_topic, make_source, make_geocoded):
         from anveshak.api.db.provenance import SQL_INTELLIGENCE_LOCATIONS
 
