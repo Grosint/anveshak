@@ -1015,3 +1015,38 @@ def test_feed_depth_handles_items_sharing_one_instant():
     assert depth is not None
     assert depth.evergreen_excluded == 0
     assert depth.span == timedelta(days=9)
+
+
+_ARTICLE_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "article_extraction"
+
+
+@pytest.mark.parametrize(
+    ("page", "stored"),
+    [("hindu_premium.html", False), ("hindu_metered.html", False), ("hindu_free.html", True)],
+)
+async def test_a_page_declaring_a_wall_is_not_backfilled(page: str, stored: bool):
+    """The teaser a walled page shows clears the length bar and has no paywall wording.
+
+    Only the class on its <body> says it is walled, and the Backfill reads it
+    through the same gate as every other writer.
+    """
+    from anveshak.scraper.archive_backfill import fetch_backfill_item
+
+    client = _routed_client(
+        {
+            "cdx/search/cdx": httpx.Response(200, content=b'[["timestamp","original"]]'),
+            "sitemap.example.in": httpx.Response(
+                200,
+                content=(_ARTICLE_FIXTURES / page).read_bytes(),
+                headers={"content-type": "text/html; charset=utf-8"},
+            ),
+        }
+    )
+    ssrf, robots = _allow_fetch()
+    with ssrf, robots, patch("anveshak.net.safe_fetch.httpx.AsyncClient", new=client):
+        item = await fetch_backfill_item(
+            _discovered("https://sitemap.example.in/2026/7/20/police-clear"),
+            _sitemap_outlet(),
+        )
+
+    assert (item is not None) is stored

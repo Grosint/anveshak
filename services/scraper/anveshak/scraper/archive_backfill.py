@@ -71,10 +71,10 @@ import structlog
 import trafilatura
 from anveshak.net.safe_fetch import FetchFailure, FetchResult, Guard, fetch
 from anveshak.net.url_safety import ResolvedTarget, resolve_external_target
-from anveshak.quality import is_paywall_page
 from bs4 import BeautifulSoup
 
-from .fetch import BROWSER_UA, check_robots_allowed
+from .body_gate import judge_page_body
+from .fetch import BROWSER_UA, FetchedArticle, check_robots_allowed
 from .publication_time import (
     SIGNAL_URL_PATH_DATE,
     extract_publication_time,
@@ -927,8 +927,11 @@ async def rehydrate_from_archive(url: str, limiter: _RateLimiter) -> _Rehydratio
 async def _body_text(html: Optional[str], url: str) -> Optional[str]:
     """Extract the readable body of a document, or None when it is not usable.
 
-    A paywall interstitial clears the length threshold and is not the article,
-    so it is refused here rather than stored as one.
+    Usable means it passes the gate every writer of a page body applies
+    (body_gate.judge_page_body), with archive_backfill_body_min_chars as the
+    bar. A paywall clears the length bar and is not the article, whether its
+    text says so or the document declares a wall in its markup, as an archived
+    capture of a walled Hindu page does.
     """
     if not html:
         return None
@@ -941,13 +944,14 @@ async def _body_text(html: Optional[str], url: str) -> Optional[str]:
     except Exception as exc:
         log.warning("backfill.extract_failed", url=url, error=str(exc))
         return None
-    text = (text or "").strip()
-    if len(text) < settings.archive_backfill_body_min_chars:
-        return None
-    if is_paywall_page(text):
-        log.warning("backfill.paywall_detected", url=url)
-        return None
-    return text
+    body, reason = judge_page_body(
+        FetchedArticle(text=text, html=html),
+        url,
+        min_chars=settings.archive_backfill_body_min_chars,
+    )
+    if body is None:
+        log.info("backfill.body_refused", url=url, reason=reason)
+    return body
 
 
 def _title_of(html: str) -> str:
