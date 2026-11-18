@@ -431,7 +431,7 @@ def _date_from_article(
     return extracted.instant, extracted.signal
 
 
-async def _live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem]]:
+async def live_blog_items(article: FetchedArticle, url: str) -> Optional[list[RssItem]]:
     """One item per post when the page is a live blog, else None.
 
     A page that declares a live blog and yields no post is not stored at all,
@@ -534,7 +534,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
 
     if needs_body or needs_date or maybe_live:
         article = await _fetch_article(item.url, limiter, document_only=not needs_body)
-        posts = await _live_blog_items(article, item.url)
+        posts = await live_blog_items(article, item.url)
         if posts is not None:
             return posts
         if maybe_live and not article.html:

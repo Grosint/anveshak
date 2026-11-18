@@ -308,3 +308,44 @@ def test_a_dry_run_marks_nothing() -> None:
     assert outcome == rx.WALLED
     assert recorded == []
     pool.acquire.assert_not_called()
+
+
+_LIVE_PAGE = "https://www.bbc.com/hindi/live/cry869y1j9d9t"
+_LIVE_POST = f"{_LIVE_PAGE}#post-asset:945237d5-054c-4848-83ef-18dc964ace15"
+
+
+def _live_page():
+    from anveshak.scraper.fetch import FetchedArticle
+
+    html = (_FIXTURES / "bbc_hindi_live.html").read_text(encoding="utf-8")
+    return FetchedArticle(text="The whole live page, every post run together. " * 200, html=html)
+
+
+def test_a_live_blog_post_out_of_its_feed_is_read_as_that_post_alone() -> None:
+    """The live page holds every post; a post's row takes its own post, never the page."""
+    row = _row("rss", url=_LIVE_POST, raw_chars=300)
+    run, _ = _run()
+    written = []
+
+    async def _write(pool, item_id, derived, redis, *, labels):
+        written.append(derived.raw_text)
+        return rx.REPLACED
+
+    with patch.object(rx, "_write_replacement", new=_write):
+        outcome, fetch = _process(row, run, _live_page())
+
+    fetch.assert_awaited_once_with(_LIVE_PAGE)
+    assert outcome == rx.REPLACED
+    assert len(written) == 1
+    assert written[0].startswith("दिल्ली के मंत्री प्रवेश वर्मा")
+    assert "every post run together" not in written[0]
+
+
+def test_a_live_blog_post_the_page_no_longer_holds_leaves_the_row_unchanged() -> None:
+    row = _row("rss", url=f"{_LIVE_PAGE}#post-asset:gone", raw_chars=300)
+    run, pool = _run()
+
+    outcome, _ = _process(row, run, _live_page())
+
+    assert outcome == rx.REFUSED
+    pool.acquire.assert_not_called()

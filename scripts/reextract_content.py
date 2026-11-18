@@ -99,12 +99,17 @@ PROGRESS_EVERY = 25
 # caption or a byline the extraction kept one day and dropped the next.
 TEASER_SLACK_CHARS = 200
 # Why a paywall summary was refused for a row.
-TeaserRefusal = Literal[
-    "stored_body_longer_than_teaser", "teaser_unreadable", "page_not_walled_now"
+RowRefusal = Literal[
+    "stored_body_longer_than_teaser",
+    "teaser_unreadable",
+    "page_not_walled_now",
+    "live_post_gone",
 ]
-NOT_THE_TEASER: Final[TeaserRefusal] = "stored_body_longer_than_teaser"
-TEASER_UNREADABLE: Final[TeaserRefusal] = "teaser_unreadable"
-NOT_WALLED_NOW: Final[TeaserRefusal] = "page_not_walled_now"
+NOT_THE_TEASER: Final[RowRefusal] = "stored_body_longer_than_teaser"
+TEASER_UNREADABLE: Final[RowRefusal] = "teaser_unreadable"
+NOT_WALLED_NOW: Final[RowRefusal] = "page_not_walled_now"
+# A live blog post whose page no longer holds it.
+LIVE_POST_GONE: Final[RowRefusal] = "live_post_gone"
 
 # Outcomes for one item.
 REPLACED = "replaced"
@@ -215,7 +220,7 @@ class _Body:
     title: str | None
     body_source: BodySource = BODY_SOURCE_PAGE
     body_extension: BodyExtension | None = None
-    refused: FallbackReason | TeaserRefusal | None = None
+    refused: FallbackReason | RowRefusal | None = None
     # Set with refused paywall when the stored body is the teaser the walled
     # page shows, so the row is marked low_quality rather than left as it is.
     walled_teaser: bool = False
@@ -290,19 +295,33 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
     stored the row: judge_fetched_body for an RSS item, judge_page_body with
     scraper_page_body_min_chars for a web page.
 
+    A live blog post's row is read from its own post on the live page, as the
+    poll split it, never as the whole page.
+
     Every refusal leaves the row as it is, a fetch that failed included: a page
     that did not load today says nothing about the body stored before. The one
     exception is a walled page whose teaser is what the row holds, which is
     marked for _process_row to mark low_quality.
     """
-    from anveshak.scraper.rss import judge_fetched_body
+    from urllib.parse import urldefrag
+
+    from anveshak.scraper.rss import judge_fetched_body, live_blog_items
     from anveshak.scraper.settings import settings
 
     url = row["url"]
-    article = await _fetch_page(url, limiter)
+    page_url = urldefrag(url).url
+    article = await _fetch_page(page_url, limiter)
     if article is None:
         return _Body(text=None, title=None, refused=REFUSED_FETCH_FAILED)
     if row["platform"] == "rss":
+        # The poll stores a live blog as one item per post, under the post's
+        # URL. The page holds every post, so the row takes its own post alone.
+        posts = await live_blog_items(article, page_url)
+        if posts is not None:
+            post = next((p for p in posts if p.url == url), None)
+            if post is None:
+                return _Body(text=None, title=None, refused=LIVE_POST_GONE)
+            return _Body(text=post.raw_text, title=post.title)
         body, reason = judge_fetched_body(article, url, 0)
     else:
         body, reason = judge_page_body(article, url, min_chars=settings.scraper_page_body_min_chars)
