@@ -101,7 +101,7 @@ BEGIN
     RETURN merged;
 END
 $$
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_REPAIR_ALL_COLUMNS = f"""
 DO $$
@@ -135,7 +135,7 @@ BEGIN
     END LOOP;
 END
 $$
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 # Constraint names follow <table>_<column>_is_object. A table added later
 # carries its own CHECK in its migration; test_jsonb_objects_migration.py

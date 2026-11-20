@@ -135,7 +135,7 @@ SQL_UPDATE_CONTENT_NLP = f"""
       -- A verdict downgraded by apply_verdict while this job ran wins: the
       -- write is refused and the entities are not inserted (ADR 0011).
       AND content_quality = 'good'
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_INSERT_ENTITY = """
     INSERT INTO extracted_entities (
