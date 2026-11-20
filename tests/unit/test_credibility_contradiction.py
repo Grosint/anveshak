@@ -221,3 +221,94 @@ class TestContradictionAuditLog:
         assert (
             "noise ratio" in kwargs["reason"].lower() or "unclustered" in kwargs["reason"].lower()
         )
+
+
+# ---------------------------------------------------------------------------
+# Eligibility: only items clustering considered are judged
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+class TestContradictionCountsOnlyClusteringEligibleItems:
+    """An item clustering never saw cannot be held against its source.
+
+    Clustering reads only embedded, fully translated, non-low_quality items
+    that clear the topic relevance gate (SQL_UNCLUSTERED_EMBEDDINGS*). The
+    contradiction pass must count the same set, or a general outlet followed
+    for a narrow topic is penalised for every off-topic article it publishes.
+    """
+
+    def _sql(self) -> str:
+        from anveshak.analyst.credibility import SQL_CONTRADICTION_SOURCES
+
+        return " ".join(SQL_CONTRADICTION_SOURCES.split())
+
+    def test_requires_an_embedding(self) -> None:
+        assert "ci.embedding IS NOT NULL" in self._sql()
+
+    def test_excludes_items_still_being_translated(self) -> None:
+        assert "ci.translation_pending_from IS NULL" in self._sql()
+
+    def test_excludes_low_quality_items(self) -> None:
+        assert "ci.content_quality <> 'low_quality'" in self._sql()
+
+    def test_applies_the_topic_relevance_gate_with_per_topic_override(self) -> None:
+        sql = self._sql()
+        assert "JOIN topics t ON t.id = ci.topic_id" in sql
+        assert "ci.topic_relevance_score >= COALESCE(t.topic_relevance_threshold, $4)" in sql
+
+    def test_relevance_gate_matches_clustering_on_null_scores(self) -> None:
+        """Clustering admits an item with no relevance score; so must this pass."""
+        assert "ci.topic_relevance_score IS NULL OR" in self._sql()
+
+    @pytest.mark.asyncio
+    async def test_passes_global_relevance_threshold_as_fourth_argument(self) -> None:
+        pool = _make_pool([])
+        conn = pool.acquire.return_value.__aenter__.return_value
+
+        with patch(f"{_MOD}.settings") as mock_settings:
+            mock_settings.credibility_contradiction_min_items = 5
+            mock_settings.topic_relevance_threshold = 0.42
+
+            await run_contradiction_update(pool)
+
+        args = conn.fetch.call_args.args
+        assert len(args) == 5
+        assert args[4] == 0.42
+
+    @pytest.mark.asyncio
+    async def test_reason_names_relevant_items(self) -> None:
+        row = _make_source_row(noise_count=7, total_count=10)
+        pool = _make_pool([row])
+
+        with (
+            patch(f"{_MOD}.apply_credibility_drop") as mock_drop,
+            patch(f"{_MOD}.settings") as mock_settings,
+        ):
+            mock_settings.credibility_contradiction_min_items = 5
+            mock_settings.credibility_noise_ratio_threshold = 0.6
+            mock_settings.credibility_contradiction_drop = 5.0
+            mock_settings.credibility_min_auto_drop = 1.0
+
+            await run_contradiction_update(pool)
+
+        assert "7/10 relevant items unclustered" in mock_drop.call_args.kwargs["reason"]
+
+
+@pytest.mark.unit
+def test_contradiction_and_clustering_share_one_eligibility_predicate() -> None:
+    """The contradiction pass judges exactly the items clustering reads."""
+    from anveshak.analyst import clustering
+    from anveshak.analyst.credibility import SQL_CONTRADICTION_SOURCES
+
+    assert (
+        clustering.cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")
+        in SQL_CONTRADICTION_SOURCES
+    )
+    for sql in (
+        clustering.SQL_TOPIC_EMBEDDINGS,
+        clustering.SQL_TOPIC_EMBEDDINGS_WINDOWED,
+        clustering.SQL_UNCLUSTERED_EMBEDDINGS,
+        clustering.SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED,
+    ):
+        assert clustering.cluster_eligible_predicate("$2") in sql

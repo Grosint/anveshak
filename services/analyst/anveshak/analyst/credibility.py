@@ -14,7 +14,9 @@ Three automatic scoring passes, all audit-logged (AGENTS.md rule 8):
 
 3. Contradiction drop (7.2):
    Sources with a high ratio of unclustered items on topics that have real clusters
-   → score reduced.  Governed by settings.credibility_min_auto_drop.
+   → score reduced.  Only items clustering was able to consider are counted:
+   embedded, fully translated, not low_quality, and above the topic relevance
+   gate.  Governed by settings.credibility_min_auto_drop.
    Runs as a daily ARQ cron job.
 
 All score changes are clamped to [0.0, 100.0] (7.5).
@@ -30,6 +32,7 @@ import structlog
 from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 
+from .clustering import cluster_eligible_predicate
 from .metrics import analyst_credibility_changes_total
 from .settings import settings
 
@@ -95,7 +98,16 @@ SQL_CROSS_VERIFY_SOURCES = """
 
 # Contradiction (7.2): sources with a high ratio of unclustered items
 # on topics that have real clusters.
-SQL_CONTRADICTION_SOURCES = """
+#
+# Both counts cover only items clustering was able to consider, through the
+# predicate clustering itself filters on (cluster_eligible_predicate).
+# Scope differs: this pass reads an item under its own topic_id only, while
+# clustering also reads items linked through topic_content_items. An item
+# below the topic relevance gate never reaches clustering, so counting it as
+# noise penalises a general outlet for every off-topic article it publishes.
+# The relevance threshold is the per-topic override, else $4, the global
+# default: the same rule as relevance.resolve_threshold.
+SQL_CONTRADICTION_SOURCES = f"""
     SELECT
         s.id              AS source_id,
         s.name            AS source_name,
@@ -105,6 +117,7 @@ SQL_CONTRADICTION_SOURCES = """
         COUNT(*)                                                 AS total_count
     FROM content_items ci
     JOIN sources s ON s.id = ci.source_id
+    JOIN topics t ON t.id = ci.topic_id
     WHERE ci.topic_id IN (
         SELECT DISTINCT topic_id
         FROM narrative_clusters
@@ -113,9 +126,10 @@ SQL_CONTRADICTION_SOURCES = """
       AND s.auto_score_enabled = TRUE
       AND s.credibility_score  > 0
       AND ci.captured_at > $3::timestamptz - INTERVAL '7 days'
+      AND {cluster_eligible_predicate('COALESCE(t.topic_relevance_threshold, $4)')}
     GROUP BY s.id, s.name, s.credibility_score, s.org_id
     HAVING COUNT(*) >= $2
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 _CHANGED_BY = "analyst.auto_credibility"
 
@@ -344,9 +358,13 @@ async def run_contradiction_update(
 ) -> int:
     """Reduce credibility of sources with a high noise-item ratio on clustered topics.
 
-    Criteria 7.2. Noise = content_items where narrative_cluster_id IS NULL on a
-    topic that has real clusters. A source whose items are predominantly unclustered
-    while other sources cluster successfully is treated as a contradiction signal.
+    Criteria 7.2. Noise = items left unclustered among the items eligible for
+    clustering, on a topic that has real clusters. Eligible means embedded, fully
+    translated, not low_quality, and above the topic relevance gate, exactly the
+    set clustering reads. A source whose eligible items are predominantly
+    unclustered while other sources cluster successfully is treated as a
+    contradiction signal. credibility_contradiction_min_items counts eligible
+    items, so a source with fewer relevant items than that is not judged.
     Returns number of sources penalised. reference_time bounds the content
     window and stamps every audit log entry, defaulting to the current time.
     See ADR 0003.
@@ -360,6 +378,7 @@ async def run_contradiction_update(
             settings.credibility_contradiction_min_items,
             settings.credibility_contradiction_min_items,
             now,
+            settings.topic_relevance_threshold,
         )
 
         for row in rows:
@@ -380,7 +399,7 @@ async def run_contradiction_update(
                 continue  # below minimum drop threshold — skip audit log noise
 
             reason = (
-                f"Auto-reduced: {noise_count}/{total_count} items unclustered "
+                f"Auto-reduced: {noise_count}/{total_count} relevant items unclustered "
                 f"(noise ratio {noise_ratio:.2f} >= threshold "
                 f"{settings.credibility_noise_ratio_threshold})"
             )

@@ -44,23 +44,30 @@ log = structlog.get_logger(__name__)
 # SQL — module-level constants
 # ---------------------------------------------------------------------------
 
-SQL_TOPIC_EMBEDDINGS = """
-    SELECT ci.id AS content_item_id,
-           ci.embedding::text AS embedding_text,
-           ci.source_id,
-           ci.entity_minhash
-    FROM content_items ci
-    JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND ci.translation_pending_from IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
-    ORDER BY ci.captured_at ASC
-"""
 
-SQL_TOPIC_EMBEDDINGS_WINDOWED = """
+def cluster_eligible_predicate(relevance_threshold: str) -> str:
+    """SQL predicate for a content item (alias ``ci``) clustering may read.
+
+    The item is embedded, fully translated, not low_quality, and clears the
+    topic relevance gate. A NULL relevance score is admitted: it predates
+    scoring, and backfill_relevance_scores fills it. relevance_threshold is
+    the SQL expression the score is compared against, a bind parameter or an
+    expression over one, never a value.
+
+    Every consumer that judges an item against what clustering did with it,
+    such as the contradiction pass in credibility.py, builds its filter from
+    this, so the two definitions of eligible cannot drift.
+    """
+    return f"""ci.embedding IS NOT NULL
+      AND ci.translation_pending_from IS NULL
+      AND ci.content_quality <> 'low_quality'
+      AND (ci.topic_relevance_score IS NULL
+           OR ci.topic_relevance_score >= {relevance_threshold})"""
+
+
+_ELIGIBLE = cluster_eligible_predicate("$2")
+
+SQL_TOPIC_EMBEDDINGS = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
@@ -69,16 +76,26 @@ SQL_TOPIC_EMBEDDINGS_WINDOWED = """
     JOIN sources s ON ci.source_id = s.id
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND ci.translation_pending_from IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
+      AND {_ELIGIBLE}
+    ORDER BY ci.captured_at ASC
+"""  # nosec B608 - interpolates module constants only, never input
+
+SQL_TOPIC_EMBEDDINGS_WINDOWED = f"""
+    SELECT ci.id AS content_item_id,
+           ci.embedding::text AS embedding_text,
+           ci.source_id,
+           ci.entity_minhash
+    FROM content_items ci
+    JOIN sources s ON ci.source_id = s.id
+    WHERE (ci.topic_id = $1
+       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+      AND {_ELIGIBLE}
       AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 # Load only items not yet assigned to any cluster
-SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = """
+SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
@@ -87,16 +104,13 @@ SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = """
     JOIN sources s ON ci.source_id = s.id
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND ci.translation_pending_from IS NULL
       AND ci.narrative_cluster_id IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
+      AND {_ELIGIBLE}
       AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
-SQL_UNCLUSTERED_EMBEDDINGS = """
+SQL_UNCLUSTERED_EMBEDDINGS = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
@@ -105,13 +119,10 @@ SQL_UNCLUSTERED_EMBEDDINGS = """
     JOIN sources s ON ci.source_id = s.id
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND ci.translation_pending_from IS NULL
       AND ci.narrative_cluster_id IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
+      AND {_ELIGIBLE}
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 # Load existing cluster centroids for incremental assignment
 SQL_CLUSTER_CENTROIDS = """

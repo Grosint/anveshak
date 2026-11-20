@@ -21,6 +21,9 @@ from tests.conftest import TEST_LABELS, TEST_ORG_ID
 
 settings = AnalystSettings()
 
+# L2-normalised 384-d vector, the shape sentence-transformers writes.
+_UNIT_EMBEDDING = "[" + ",".join(["1"] + ["0"] * 383) + "]"
+
 
 # ---------------------------------------------------------------------------
 # Helpers (read-only queries)
@@ -70,15 +73,27 @@ async def _insert_content_item_m1(
     topic_id: str,
     source_id: str,
     cluster_id: str | None = None,
+    relevance_score: float = 0.9,
+    content_quality: str = "good",
+    translation_pending_from: int | None = None,
 ) -> None:
+    """Insert an item clustering would consider, unless the arguments say otherwise.
+
+    The item carries a unit embedding and a relevance score, because the
+    contradiction pass judges a source only on items clustering was able to see.
+    """
     content_hash = f"hash_{item_id}"
+    quality_gate = "passed" if content_quality == "good" else "failed"
     async with pool.acquire() as conn:
         await conn.execute(
             """
             INSERT INTO content_items
                 (id, topic_id, source_id, raw_text, clean_text, content_hash,
-                 narrative_cluster_id, captured_at, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
-            VALUES ($1, $2, $3, 'test text', 'test text', $4, $5, NOW(), NOW(), NOW(), $6::jsonb, $7, 'good', 'passed', 'test:fixture')
+                 narrative_cluster_id, captured_at, created_at, updated_at, labels, org_id,
+                 content_quality, quality_gate, quality_ruleset,
+                 embedding, topic_relevance_score, translation_pending_from)
+            VALUES ($1, $2, $3, 'test text', 'test text', $4, $5, NOW(), NOW(), NOW(), $6::jsonb, $7,
+                    $8, $9, 'test:fixture', $10::vector, $11, $12)
             ON CONFLICT (content_hash) DO NOTHING
         """,
             item_id,
@@ -88,6 +103,11 @@ async def _insert_content_item_m1(
             cluster_id,
             TEST_LABELS,
             "org-integration-test",
+            content_quality,
+            quality_gate,
+            _UNIT_EMBEDDING,
+            relevance_score,
+            translation_pending_from,
         )
 
 
@@ -253,6 +273,100 @@ async def test_contradiction_skips_low_noise_ratio_source(db_pool, make_topic, m
         score = await _get_source_score(conn, source_id)
 
     assert score == initial_score, f"Low noise ratio source should not be dropped: got {score}"
+
+
+# ---------------------------------------------------------------------------
+# Test 5b: Contradiction judges a source only on items clustering considered
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_contradiction_ignores_off_topic_items(db_pool, make_topic, make_source):
+    """A general outlet followed for a narrow topic is not penalised for its other news.
+
+    Reproduces the 2026-11-20 local run, where BBC was cut for 62/62 unclustered
+    items that all sat below the topic relevance gate and so never reached
+    clustering. Two relevant items, both clustered, are below the minimum the
+    pass needs to judge a source at all.
+    """
+    topic_id = await make_topic(name="Test Topic contra-off-topic")
+    source_id = await make_source(name="General Outlet", credibility_score=50.0)
+    cluster_id = str(uuid.uuid4())
+    await _insert_cluster(db_pool, cluster_id, topic_id, isc=2)
+
+    for _ in range(2):
+        await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_id, source_id, cluster_id)
+    for _ in range(20):
+        await _insert_content_item_m1(
+            db_pool, str(uuid.uuid4()), topic_id, source_id, relevance_score=0.1
+        )
+
+    await run_contradiction_update(db_pool)
+
+    async with db_pool.acquire() as conn:
+        assert await _get_source_score(conn, source_id) == 50.0
+        assert await _count_audit_entries(conn, source_id) == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_contradiction_penalises_unclustered_relevant_items(db_pool, make_topic, make_source):
+    """Relevant items that clustering saw and left alone still count."""
+    topic_id = await make_topic(name="Test Topic contra-relevant")
+    source_id = await make_source(name="Relevant Outlier", credibility_score=50.0)
+    cluster_id = str(uuid.uuid4())
+    await _insert_cluster(db_pool, cluster_id, topic_id, isc=2)
+
+    await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_id, source_id, cluster_id)
+    for _ in range(5):
+        await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_id, source_id)
+
+    await run_contradiction_update(db_pool)
+
+    async with db_pool.acquire() as conn:
+        score = await _get_source_score(conn, source_id)
+        reason = await conn.fetchval(
+            "SELECT reason FROM credibility_audit_log WHERE source_id = $1", source_id
+        )
+
+    assert score == clamp_score(50.0 - settings.credibility_contradiction_drop)
+    assert reason is not None and "5/6 relevant items unclustered" in reason
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held_out",
+    [
+        {"content_quality": "low_quality"},
+        {"translation_pending_from": 0},
+    ],
+    ids=["low_quality", "translation_pending"],
+)
+async def test_contradiction_ignores_items_clustering_holds_out(
+    db_pool, make_topic, make_source, held_out
+):
+    """A relevant item clustering never reads is not noise.
+
+    Five clustered items and eight held-out ones: counted, the ratio would be
+    8/13 = 0.62, over the 0.6 threshold.
+    """
+    topic_id = await make_topic(name="Test Topic contra-held-out")
+    source_id = await make_source(name="Held Out Source", credibility_score=50.0)
+    cluster_id = str(uuid.uuid4())
+    await _insert_cluster(db_pool, cluster_id, topic_id, isc=2)
+
+    for _ in range(5):
+        await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_id, source_id, cluster_id)
+    for _ in range(8):
+        await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_id, source_id, **held_out)
+
+    await run_contradiction_update(db_pool)
+
+    async with db_pool.acquire() as conn:
+        assert await _get_source_score(conn, source_id) == 50.0
+        assert await _count_audit_entries(conn, source_id) == 0
 
 
 # ---------------------------------------------------------------------------
