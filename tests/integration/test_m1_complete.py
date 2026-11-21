@@ -32,21 +32,27 @@ _UNIT_EMBEDDING = "[" + ",".join(["1"] + ["0"] * 383) + "]"
 
 
 async def _get_source_score(conn: asyncpg.Connection, source_id: str) -> float:
-    return await conn.fetchval("SELECT credibility_score FROM sources WHERE id = $1", source_id)
+    score = await conn.fetchval("SELECT credibility_score FROM sources WHERE id = $1", source_id)
+    assert score is not None, f"source {source_id} not found"
+    return float(score)
 
 
 async def _count_audit_entries(conn: asyncpg.Connection, source_id: str) -> int:
-    return await conn.fetchval(
+    count = await conn.fetchval(
         "SELECT COUNT(*) FROM credibility_audit_log WHERE source_id = $1", source_id
     )
+    assert count is not None
+    return int(count)
 
 
 async def _count_report_warnings(conn: asyncpg.Connection, report_id: str, source_id: str) -> int:
-    return await conn.fetchval(
+    count = await conn.fetchval(
         "SELECT COUNT(*) FROM report_source_warnings WHERE report_id=$1 AND source_id=$2",
         report_id,
         source_id,
     )
+    assert count is not None
+    return int(count)
 
 
 async def _insert_cluster(
