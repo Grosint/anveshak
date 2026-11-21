@@ -23,12 +23,7 @@ from anveshak.db import DBConnection
 from anveshak.jobs import enqueue_analyse_content
 from anveshak.media.downloader import download_media_asset
 from anveshak.quality import ContentOrigin, classify
-from anveshak.source_rubric import (
-    NEUTRAL_BASELINE,
-    creation_score,
-    load_rubric,
-    rubric_changed_by,
-)
+from anveshak.source_rubric import NEUTRAL_BASELINE, creation_score, load_rubric, rubric_changed_by
 from arq import ArqRedis
 
 from .adapters.base import RawItem
@@ -344,6 +339,7 @@ async def ingest_raw_item(
     *,
     org_id: str | None = None,
     registers_sources: bool = False,
+    contacted_sources: set[str] | None = None,
 ) -> bool:
     """Normalise a RawItem, insert into content_items, enqueue analyse_content.
 
@@ -358,6 +354,9 @@ async def ingest_raw_item(
         registers_sources: The adapter's SourceAdapterBase.registers_sources.
                     When True an unknown handle is registered as a source
                     rather than dropped (ADR 0014).
+        contacted_sources: When given, the id of the source the item came
+                    from is added to it, dedup hit or not. The caller
+                    records health once per source it reached.
 
     Returns:
         True  — new row inserted.
@@ -394,6 +393,8 @@ async def ingest_raw_item(
 
         source_id: str = source_row["id"]
         credibility_score: float = source_row["credibility_score"]
+        if contacted_sources is not None:
+            contacted_sources.add(source_id)
 
         now = datetime.now(UTC)
         content_item_id = str(uuid.uuid4())

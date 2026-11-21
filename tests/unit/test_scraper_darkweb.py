@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("scraper_health_writes")]
 
 
 # ---------------------------------------------------------------------------
@@ -201,17 +201,18 @@ class TestDarkwebMetrics:
 
 
 class TestDarkwebHealthCheck:
-    def test_health_sql_includes_darkweb(self):
-        from anveshak.scraper.health import SQL_GET_ALL_ACTIVE_SOURCES
+    def test_the_probe_reaches_darkweb(self):
+        from anveshak.scraper.health import PROBED_PLATFORMS
 
-        assert "'darkweb'" in SQL_GET_ALL_ACTIVE_SOURCES
+        assert "darkweb" in PROBED_PLATFORMS
 
     @pytest.mark.asyncio
     async def test_check_darkweb_health_rejects_clearnet(self):
         from anveshak.scraper.health import check_darkweb_health
 
         result = await check_darkweb_health("https://example.com")
-        assert result.status == "down"
+        assert result.status == "degraded"
+        assert result.hard_failure
         assert "DNS leak" in (result.error or "")
 
 

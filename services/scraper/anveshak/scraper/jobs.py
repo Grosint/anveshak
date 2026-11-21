@@ -30,11 +30,12 @@ from anveshak.media.downloader import download_media_asset
 from anveshak.net.safe_fetch import fetch_text
 from anveshak.net.url_safety import validate_external_url
 from anveshak.quality import ContentOrigin
+from anveshak.source_health import HealthOutcome
 from arq import cron
 from arq.connections import RedisSettings
 from prometheus_client import start_http_server
 
-from .body_gate import judge_page_body
+from .body_gate import REFUSED_FETCH_FAILED, REFUSED_TOO_SHORT, RefusalReason, judge_page_body
 from .derive import derive_content
 from .fetch import (
     FetchedArticle,
@@ -46,8 +47,14 @@ from .fetch import (
     fetch_article,
     fetch_article_via_tor,
     fetch_html,
+    is_pdf_url,
 )
-from .health import run_all_health_checks
+from .health import (
+    record_source_health,
+    run_all_health_checks,
+    run_recovery_checks,
+    source_page_outcome,
+)
 from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
     arq_jobs_expired_total,
@@ -62,16 +69,23 @@ from .metrics import (
 )
 from .publication_time import publication_time_signal_labels
 from .rate_limiter import DomainRateLimiter
-from .rss import BODY_SOURCE_LABEL, RssItem, StoredEntry, StoredLookup, iter_rss_items
-from .settings import settings
+from .rss import (
+    BODY_SOURCE_LABEL,
+    FeedUnreadableError,
+    RssItem,
+    StoredEntry,
+    StoredLookup,
+    iter_rss_items,
+)
+from .settings import interval_cron_schedule, recovery_job_timeout_s, settings
 
 log = structlog.get_logger(__name__)
 
 
 async def _gated(
     article: FetchedArticle, url: str, *, writer: str, min_chars: int, paywall: bool = True
-) -> Optional[FetchedArticle]:
-    """The article with its body as the gate passed it, or None when refused.
+) -> tuple[Optional[FetchedArticle], Optional[RefusalReason]]:
+    """The article with its body as the gate passed it, or (None, reason).
 
     A refusal is logged with its reason, and the caller stores nothing. The
     gate parses the page's markup, which is adversarial, so it runs off the
@@ -82,8 +96,51 @@ async def _gated(
     )
     if body is None:
         log.info("scraper.body_refused", url=url, reason=reason, writer=writer)
-        return None
-    return dataclasses.replace(article, text=body)
+        return None, reason
+    return dataclasses.replace(article, text=body), None
+
+
+def _refusal_outcome(reason: Optional[RefusalReason], *, min_chars: int) -> HealthOutcome:
+    """The source health a refused page body stands for.
+
+    A page with no text is a source we could not read, which counts toward
+    down. A short page or a paywall is a source that answered with something we
+    would not store, which does not.
+    """
+    if reason == REFUSED_FETCH_FAILED or reason is None:
+        return HealthOutcome.hard("Page fetch returned no text")
+    if reason == REFUSED_TOO_SHORT:
+        return HealthOutcome.soft(f"Page body shorter than {min_chars} characters")
+    return HealthOutcome.soft("Page is behind a paywall")
+
+
+def _exception_outcome(exc: BaseException) -> HealthOutcome:
+    """A fetch that raised: the source could not be read."""
+    if isinstance(exc, asyncio.TimeoutError):
+        return HealthOutcome.hard("Fetch timed out")
+    return HealthOutcome.hard(f"{type(exc).__name__}: {exc}")
+
+
+class _SourceHealth:
+    """Records one source's health at most once per job.
+
+    A job records as soon as it knows the source was reached, not only at the
+    end: reading what a source links or lists can outlast the job's timeout,
+    and a contact the timeout cuts short still reached the source. The first
+    record wins and later ones are dropped, so one job never writes twice.
+    """
+
+    def __init__(self, db_pool: asyncpg.Pool, source: asyncpg.Record, platform: str) -> None:
+        self._db_pool = db_pool
+        self._source = source
+        self._platform = platform
+        self._recorded = False
+
+    async def record(self, outcome: HealthOutcome) -> None:
+        if self._recorded:
+            return
+        self._recorded = True
+        await record_source_health(self._db_pool, self._source, outcome, platform=self._platform)
 
 
 # ---------------------------------------------------------------------------
@@ -366,120 +423,144 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
 
     domain_limiter = DomainRateLimiter()
 
-    async def _process(source: asyncpg.Record) -> None:
-        async with semaphore:
-            url: str = source["url_or_handle"]
-            source_id: str = source["id"]
-            cred_score = float(source["credibility_score"])
-            try:
-                # Enforce robots.txt (criteria 1.11)
-                if not await check_robots_allowed(url):
-                    return
+    min_chars = settings.scraper_page_body_min_chars
 
-                if settings.scraper_follow_links:
-                    # --- Link-following mode: source page is for discovery only ---
-                    # Fetch source page HTML once for link extraction (NOT stored as content)
-                    html = await fetch_html(url)
-                    if not html:
-                        log.info("scraper.source_page_empty", url=url)
-                        return
-                    article_links = extract_article_links(html, url)
-                    scraper_links_discovered.observe(len(article_links))
-                    log.debug(
-                        "scraper.links_discovered",
-                        url=url,
-                        count=len(article_links),
-                    )
-                    for link_url in article_links:
-                        try:
-                            # URL-seen check — skip if already fetched within TTL
-                            if await _is_url_seen(redis, link_url):
-                                log.debug("scraper.url_seen_skip", url=link_url)
-                                scraper_url_seen_skip_total.inc()
-                                continue
-                            # robots.txt is judged per URL: an allowed section
-                            # page can link a path the site disallows.
-                            if not await check_robots_allowed(link_url):
-                                continue
-                            # Per-domain rate limiting
-                            await domain_limiter.wait(link_url)
-                            link_article = await asyncio.wait_for(
-                                fetch_article(link_url),
-                                timeout=article_fetch_budget_s(),
-                            )
-                            accepted = await _gated(
-                                link_article,
-                                link_url,
-                                writer="web",
-                                min_chars=settings.scraper_page_body_min_chars,
-                            )
-                            if accepted is not None:
-                                content_item_id = await _insert_content(
-                                    accepted,
-                                    link_url,
-                                    source_id,
-                                    cred_score,
-                                )
-                                await _mark_url_seen(redis, link_url)
-                                if content_item_id and _wants_page_media(accepted, link_url):
-                                    await _download_page_media(
-                                        page_url=link_url,
-                                        topic_id=topic_id,
-                                        content_item_id=content_item_id,
-                                        db_pool=db_pool,
-                                        redis=redis,
-                                        seen_media_urls=seen_media_urls,
-                                    )
-                        except asyncio.TimeoutError:
-                            log.debug("scraper.link_timeout", url=link_url)
-                        except Exception as exc:
-                            log.debug("scraper.link_failed", url=link_url, error=str(exc))
-                else:
-                    # --- Direct article mode: source URL IS the content ---
-                    import time as _time
+    async def _scrape_source(source: asyncpg.Record, health: _SourceHealth) -> HealthOutcome:
+        """Scrape one source, and say what the contact found."""
+        url: str = source["url_or_handle"]
+        source_id: str = source["id"]
+        cred_score = float(source["credibility_score"])
+        try:
+            # Enforce robots.txt (criteria 1.11)
+            if not await check_robots_allowed(url):
+                return HealthOutcome.soft("robots.txt disallows this URL")
 
-                    _t0 = _time.monotonic()
-                    article = await asyncio.wait_for(
-                        fetch_article(url),
-                        timeout=article_fetch_budget_s(),
-                    )
-                    scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                    accepted = await _gated(
-                        article,
-                        url,
-                        writer="web",
-                        min_chars=settings.scraper_page_body_min_chars,
-                    )
-                    if accepted is None:
-                        return
-
-                    content_item_id = await _insert_content(
-                        accepted,
-                        url,
-                        source_id,
-                        cred_score,
-                    )
-
-                    # Politeness delay between fetches (criteria 1.11)
-                    if settings.scraper_default_delay_s > 0:
-                        await asyncio.sleep(settings.scraper_default_delay_s)
-
-                    if content_item_id and _wants_page_media(accepted, url):
-                        await _download_page_media(
-                            page_url=url,
-                            topic_id=topic_id,
-                            content_item_id=content_item_id,
-                            db_pool=db_pool,
-                            redis=redis,
-                            seen_media_urls=seen_media_urls,
+            # A PDF registered as a source is the document itself, with no
+            # links to follow, so it is read as the article in either mode.
+            if settings.scraper_follow_links and not is_pdf_url(url):
+                # --- Link-following mode: source page is for discovery only ---
+                # Fetch source page HTML once for link extraction (NOT stored as content)
+                html = await fetch_html(url)
+                if not html:
+                    log.info("scraper.source_page_empty", url=url)
+                article_links = extract_article_links(html, url) if html else []
+                scraper_links_discovered.observe(len(article_links))
+                log.debug(
+                    "scraper.links_discovered",
+                    url=url,
+                    count=len(article_links),
+                )
+                page_outcome = source_page_outcome(html, article_links)
+                if page_outcome.status != "healthy":
+                    return page_outcome
+                # The source page answered, so the source is reachable. A
+                # linked article that fails is that article's problem.
+                await health.record(HealthOutcome.healthy())
+                for link_url in article_links:
+                    try:
+                        # URL-seen check - skip if already fetched within TTL
+                        if await _is_url_seen(redis, link_url):
+                            log.debug("scraper.url_seen_skip", url=link_url)
+                            scraper_url_seen_skip_total.inc()
+                            continue
+                        # robots.txt is judged per URL: an allowed section
+                        # page can link a path the site disallows.
+                        if not await check_robots_allowed(link_url):
+                            continue
+                        # Per-domain rate limiting
+                        await domain_limiter.wait(link_url)
+                        link_article = await asyncio.wait_for(
+                            fetch_article(link_url),
+                            timeout=article_fetch_budget_s(),
                         )
+                        accepted, _ = await _gated(
+                            link_article,
+                            link_url,
+                            writer="web",
+                            min_chars=min_chars,
+                        )
+                        if accepted is not None:
+                            content_item_id = await _insert_content(
+                                accepted,
+                                link_url,
+                                source_id,
+                                cred_score,
+                            )
+                            await _mark_url_seen(redis, link_url)
+                            if content_item_id and _wants_page_media(accepted, link_url):
+                                await _download_page_media(
+                                    page_url=link_url,
+                                    topic_id=topic_id,
+                                    content_item_id=content_item_id,
+                                    db_pool=db_pool,
+                                    redis=redis,
+                                    seen_media_urls=seen_media_urls,
+                                )
+                    except asyncio.TimeoutError:
+                        log.debug("scraper.link_timeout", url=link_url)
+                    except Exception as exc:
+                        log.debug("scraper.link_failed", url=link_url, error=str(exc))
+                return HealthOutcome.healthy()
 
-            except asyncio.TimeoutError:
-                scraper_fetch_errors_total.labels(error_type="TimeoutError").inc()
-                log.warning("scraper.source_timeout", url=url)
-            except Exception as exc:
-                scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
-                log.warning("scraper.source_failed", url=url, error=str(exc))
+            # --- Direct article mode: source URL IS the content ---
+            import time as _time
+
+            _t0 = _time.monotonic()
+            article = await asyncio.wait_for(
+                fetch_article(url),
+                timeout=article_fetch_budget_s(),
+            )
+            scraper_fetch_duration_seconds.observe(_time.monotonic() - _t0)
+            accepted, reason = await _gated(
+                article,
+                url,
+                writer="web",
+                min_chars=min_chars,
+            )
+            if accepted is None:
+                return _refusal_outcome(reason, min_chars=min_chars)
+        except asyncio.TimeoutError as exc:
+            scraper_fetch_errors_total.labels(error_type="TimeoutError").inc()
+            log.warning("scraper.source_timeout", url=url)
+            return _exception_outcome(exc)
+        except Exception as exc:
+            scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
+            log.warning("scraper.source_failed", url=url, error=str(exc))
+            return _exception_outcome(exc)
+
+        # The page was read, so the source is healthy whatever happens next. A
+        # failure storing it is ours, not the source's, and must not count
+        # toward down or show our database's errors to an analyst.
+        try:
+            content_item_id = await _insert_content(
+                accepted,
+                url,
+                source_id,
+                cred_score,
+            )
+
+            # Politeness delay between fetches (criteria 1.11)
+            if settings.scraper_default_delay_s > 0:
+                await asyncio.sleep(settings.scraper_default_delay_s)
+
+            if content_item_id and _wants_page_media(accepted, url):
+                await _download_page_media(
+                    page_url=url,
+                    topic_id=topic_id,
+                    content_item_id=content_item_id,
+                    db_pool=db_pool,
+                    redis=redis,
+                    seen_media_urls=seen_media_urls,
+                )
+        except Exception as exc:
+            log.warning("scraper.store_failed", url=url, error=str(exc))
+        return HealthOutcome.healthy()
+
+    async def _process(source: asyncpg.Record) -> None:
+        health = _SourceHealth(db_pool, source, "web")
+        async with semaphore:
+            outcome = await _scrape_source(source, health)
+        await health.record(outcome)
 
     # Each article is fetched in a browser of its own, never one shared across
     # the job. A browser keeps cookies and storage from one page to the next,
@@ -643,31 +724,53 @@ async def poll_rss_sources(ctx: dict, topic_id: str) -> int:
 
     async def _process_feed(source: asyncpg.Record) -> None:
         async with semaphore:
-            feed_url: str = source["url_or_handle"]
-            stored_lookup: Optional[StoredLookup] = (
-                _stored_rss_lookup(db_pool, topic_id, source["id"]) if skip_unchanged else None
-            )
-            try:
-                # Each item is stored as soon as it is read, before the next
-                # entry is resolved. Resolving one can take a browser fetch, so
-                # a job cut short by its timeout keeps everything read so far.
-                # aclosing shuts the stream as soon as the loop is left, by an
-                # error or a cancel, rather than whenever it is collected.
-                async with contextlib.aclosing(
-                    iter_rss_items(feed_url, limiter=domain_limiter, stored_lookup=stored_lookup)
-                ) as stream:
-                    async for item in stream:
-                        try:
-                            if await _store_rss_item(
-                                db_pool, redis, topic_id, topic["org_id"], source, item
-                            ):
-                                counter["inserted"] += 1
-                        except Exception as exc:
-                            log.warning("rss.item_failed", url=item.url, error=str(exc))
+            await _read_feed(source)
 
-            except Exception as exc:
-                scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
-                log.warning("rss.feed_failed", feed_url=feed_url, error=str(exc))
+    async def _read_feed(source: asyncpg.Record) -> None:
+        """Read one feed, store its items, and record what the contact found.
+
+        A feed that parsed is healthy even when it gave no new entries. It is
+        recorded at its first item, since resolving the entries can outlast
+        the job.
+        """
+        feed_url: str = source["url_or_handle"]
+        health = _SourceHealth(db_pool, source, "rss")
+
+        stored_lookup: Optional[StoredLookup] = (
+            _stored_rss_lookup(db_pool, topic_id, source["id"]) if skip_unchanged else None
+        )
+        try:
+            # Each item is stored as soon as it is read, before the next
+            # entry is resolved. Resolving one can take a browser fetch, so
+            # a job cut short by its timeout keeps everything read so far.
+            # aclosing shuts the stream as soon as the loop is left, by an
+            # error or a cancel, rather than whenever it is collected.
+            async with contextlib.aclosing(
+                iter_rss_items(feed_url, limiter=domain_limiter, stored_lookup=stored_lookup)
+            ) as stream:
+                async for item in stream:
+                    await health.record(HealthOutcome.healthy())
+                    try:
+                        if await _store_rss_item(
+                            db_pool, redis, topic_id, topic["org_id"], source, item
+                        ):
+                            counter["inserted"] += 1
+                    except Exception as exc:
+                        log.warning("rss.item_failed", url=item.url, error=str(exc))
+
+        except FeedUnreadableError as exc:
+            scraper_fetch_errors_total.labels(error_type="FeedUnreadableError").inc()
+            log.warning("rss.feed_failed", feed_url=feed_url, error=str(exc))
+            await health.record(HealthOutcome.hard(str(exc)))
+            return
+        except Exception as exc:
+            scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
+            log.warning("rss.feed_failed", feed_url=feed_url, error=str(exc))
+            # After the first item the feed was reached; a later error is the
+            # entry's, and the healthy record already made stands.
+            await health.record(_exception_outcome(exc))
+            return
+        await health.record(HealthOutcome.healthy())
 
     try:
         await asyncio.gather(*[_process_feed(s) for s in sources])
@@ -723,12 +826,16 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         topic_id=topic_id,
     )
 
-    async def _gated_onion(article: FetchedArticle, url: str) -> Optional[FetchedArticle]:
+    min_chars = settings.darkweb_page_body_min_chars
+
+    async def _gated_onion(
+        article: FetchedArticle, url: str
+    ) -> tuple[Optional[FetchedArticle], Optional[RefusalReason]]:
         return await _gated(
             article,
             url,
             writer="darkweb",
-            min_chars=settings.darkweb_page_body_min_chars,
+            min_chars=min_chars,
             paywall=False,
         )
 
@@ -791,11 +898,36 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
             return content_item_id
         return None
 
+    async def _store_onion(source: asyncpg.Record, article: FetchedArticle) -> HealthOutcome:
+        url: str = source["url_or_handle"]
+        accepted, reason = await _gated_onion(article, url)
+        if accepted is None:
+            return _refusal_outcome(reason, min_chars=min_chars)
+        # The page was read, so the source is healthy. A failure storing it is
+        # ours, not the source's, and must not count toward down.
+        try:
+            await _insert_darkweb_content(
+                accepted,
+                url,
+                source["id"],
+                float(source["credibility_score"]),
+            )
+        except Exception as exc:
+            log.warning("darkweb.store_failed", url=url, error=str(exc))
+        return HealthOutcome.healthy()
+
+    # The sources whose health this job has recorded. The httpx fallback reads
+    # only the rest, so a source the crawler reached is neither fetched nor
+    # recorded twice.
+    recorded: set[str] = set()
+
+    async def _record(source: asyncpg.Record, outcome: HealthOutcome) -> None:
+        recorded.add(source["id"])
+        await record_source_health(db_pool, source, outcome, platform="darkweb")
+
     async def _process_onion(source: asyncpg.Record, crawler, run_cfg) -> None:
         async with semaphore:
             url: str = source["url_or_handle"]
-            source_id: str = source["id"]
-            cred_score = float(source["credibility_score"])
             try:
                 import time as _time
 
@@ -805,24 +937,20 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     timeout=settings.darkweb_request_timeout_s,
                 )
                 scraper_darkweb_fetch_duration_seconds.observe(_time.monotonic() - _t0)
-                accepted = await _gated_onion(article, url)
-                if accepted is None:
-                    return
-                await _insert_darkweb_content(
-                    accepted,
-                    url,
-                    source_id,
-                    cred_score,
-                )
-            except asyncio.TimeoutError:
+                outcome = await _store_onion(source, article)
+            except asyncio.TimeoutError as exc:
                 scraper_fetch_errors_total.labels(error_type="DarkwebTimeoutError").inc()
                 log.warning("darkweb.source_timeout", url=url)
+                outcome = _exception_outcome(exc)
             except ValueError as exc:
                 # DNS leak prevention — should never happen if sources are validated
                 log.error("darkweb.dns_leak_blocked", url=url, error=str(exc))
+                outcome = HealthOutcome.hard(str(exc))
             except Exception as exc:
                 scraper_fetch_errors_total.labels(error_type=type(exc).__name__).inc()
                 log.warning("darkweb.source_failed", url=url, error=str(exc))
+                outcome = _exception_outcome(exc)
+            await _record(source, outcome)
 
     try:
         async with create_tor_crawler() as (crawler, run_cfg):
@@ -842,18 +970,13 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                     article = await fetch_article_over_httpx(
                         url, proxy_url=settings.darkweb_tor_proxy_url
                     )
-                    accepted = await _gated_onion(article, url)
-                    if accepted is not None:
-                        await _insert_darkweb_content(
-                            accepted,
-                            url,
-                            source["id"],
-                            float(source["credibility_score"]),
-                        )
+                    outcome = await _store_onion(source, article)
                 except Exception as exc:
                     log.warning("darkweb.fallback_failed", url=url, error=str(exc))
+                    outcome = _exception_outcome(exc)
+                await _record(source, outcome)
 
-        await asyncio.gather(*[_fallback(s) for s in sources])
+        await asyncio.gather(*[_fallback(s) for s in sources if s["id"] not in recorded])
 
     log.info(
         "darkweb.job_done",
@@ -961,15 +1084,27 @@ async def _download_page_media(
 
 
 async def check_all_source_health(ctx: dict) -> int:
-    """Daily health check for all active web and RSS sources.
+    """Daily probe of every active source no contact has reached recently.
 
-    Updates health_status, consecutive_failures, health_error, last_checked_at
-    for every active source. Staggered 1s between checks to avoid hammering.
-    Returns count of sources checked.
+    Scrapes record health themselves, so this reaches the sources they do
+    not: ones on no active topic, and ones nothing has reached yet.
+    Staggered 1s between checks to avoid hammering. Returns count probed.
     """
     db_pool: asyncpg.Pool = ctx["db_pool"]
     checked = await run_all_health_checks(db_pool)
     log.info("health.daily_check_done", sources_checked=checked)
+    return checked
+
+
+async def check_down_source_health(ctx: dict) -> int:
+    """Probe every down source, the only way back for one.
+
+    Scrapes leave a down source out, so without this a short outage would
+    hide a source until the daily probe. Returns count probed.
+    """
+    db_pool: asyncpg.Pool = ctx["db_pool"]
+    checked = await run_recovery_checks(db_pool)
+    log.info("health.recovery_check_done", sources_checked=checked)
     return checked
 
 
@@ -1006,10 +1141,19 @@ class WorkerSettings:
         arq.func(poll_rss_sources, max_tries=2),
         arq.func(scrape_darkweb_topic, max_tries=2),
         arq.func(check_all_source_health, max_tries=1),
+        arq.func(check_down_source_health, max_tries=1),
     ]
     cron_jobs = [
         # Daily health check at 02:00 UTC — low traffic window
         cron(check_all_source_health, hour=2, minute=0),
+        # Ends before the next run starts, so two runs never probe the same
+        # down hosts at once. Down sources go oldest-contact first, so a run
+        # cut short leaves the rest to the next one.
+        cron(
+            check_down_source_health,
+            timeout=recovery_job_timeout_s(settings.source_health_recovery_interval_min),
+            **interval_cron_schedule(settings.source_health_recovery_interval_min),
+        ),
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown

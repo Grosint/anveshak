@@ -2,16 +2,29 @@
 
 Tests:
   - SQL queries exclude health_status='down' sources
-  - Health check promotes 'down' → 'healthy' on successful check (auto-recovery)
-  - Health check trips 'healthy' → 'down' after 3+ consecutive failures
   - Prometheus metrics fire on trip/recovery
 """
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _article_mode():
+    """These tests judge a source URL that is the article itself.
+
+    Link mode, where the source is a section page, is covered in
+    test_scraper_source_health.py.
+    """
+    from anveshak.scraper.health import settings
+
+    with patch.object(settings, "scraper_follow_links", False):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -31,72 +44,9 @@ class TestCircuitBreakerSQLFilter:
         assert "health_status != 'down'" in SQL_GET_RSS_SOURCES
 
 
-# ---------------------------------------------------------------------------
-# Health status transitions
-# ---------------------------------------------------------------------------
-
-
-class TestHealthStatusTransitions:
-    def test_healthy_result_resets_failures(self):
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("healthy", None)
-        status, failures = _next_status(result, prev_failures=5)
-        assert status == "healthy"
-        assert failures == 0
-
-    def test_hard_degraded_result_increments_failures(self):
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("degraded", "timeout", hard_failure=True)
-        status, failures = _next_status(result, prev_failures=0)
-        assert status == "degraded"
-        assert failures == 1
-
-    def test_soft_degraded_result_does_not_increment_failures(self):
-        """Soft warnings (paywall heuristic) must not accumulate toward 'down'."""
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("degraded", "Possible paywall", hard_failure=False)
-        status, failures = _next_status(result, prev_failures=2)
-        assert status == "degraded"
-        assert failures == 2  # unchanged
-
-    def test_soft_degraded_never_reaches_down(self):
-        """Even after many soft warnings, source stays degraded — never down."""
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("degraded", "Possible paywall", hard_failure=False)
-        s, f = "degraded", 0
-        for _ in range(10):
-            s, f = _next_status(result, f)
-        assert s == "degraded"
-        assert f == 0
-
-    def test_three_hard_failures_trips_to_down(self):
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("degraded", "timeout", hard_failure=True)
-        status, failures = _next_status(result, prev_failures=2)
-        assert status == "down"
-        assert failures == 3
-
-    def test_already_down_stays_down_on_failure(self):
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("degraded", "still broken", hard_failure=True)
-        status, failures = _next_status(result, prev_failures=10)
-        assert status == "down"
-        assert failures == 11
-
-    def test_down_source_recovers_on_healthy_check(self):
-        """Circuit breaker auto-recovery: healthy check resets from any failure count."""
-        from anveshak.scraper.health import HealthResult, _next_status
-
-        result = HealthResult("healthy", None)
-        status, failures = _next_status(result, prev_failures=100)
-        assert status == "healthy"
-        assert failures == 0
+# Health status transitions are pinned in
+# tests/integration/test_source_health_record.py, against the one UPDATE that
+# holds them (anveshak.source_health).
 
 
 # ---------------------------------------------------------------------------

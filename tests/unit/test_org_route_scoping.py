@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from anveshak.source_health import HealthOutcome
 
 pytestmark = pytest.mark.unit
 
@@ -391,12 +392,12 @@ class TestSourceRouteVerification:
                 ),
             ),
             patch(
-                "services.api.anveshak.api.routes.sources.sources_db.update_source_health",
+                "services.api.anveshak.api.routes.sources.record_outcome",
                 new=AsyncMock(),
             ),
-            patch(
-                "services.api.anveshak.api.routes.sources._probe_web",
-                new=AsyncMock(return_value=("healthy", None, False)),
+            patch.dict(
+                "services.api.anveshak.api.routes.sources._PROBES",
+                {"web": AsyncMock(return_value=HealthOutcome.healthy())},
             ),
         ):
             from services.api.anveshak.api.routes.sources import check_source_health

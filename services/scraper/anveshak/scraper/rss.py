@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from typing import Any, Final, Literal, Optional, Protocol
 
 import structlog
-from anveshak.net.safe_fetch import fetch_bytes
+from anveshak.net.safe_fetch import FetchResult, fetch
 from anveshak.net.url_safety import validate_external_url_resolved
 from bs4 import BeautifulSoup
 
@@ -105,6 +105,14 @@ BODY_SOURCE_FEED: Final[BodySource] = "feed"
 # An exception's text is logged up to this length. A browser error embeds
 # its whole call log, which buries every other line of the job's log.
 _MAX_LOGGED_ERROR_CHARS = 500
+
+
+class FeedUnreadableError(Exception):
+    """The feed itself could not be read, as opposed to one of its entries.
+
+    Raised by iter_rss_items so the poll can record the source's health. The
+    message is the reason an analyst reads in sources.health_error.
+    """
 
 
 class _RateLimiter(Protocol):
@@ -317,8 +325,10 @@ def parse_feed_items(
 # ---------------------------------------------------------------------------
 
 
-async def _fetch_feed_xml(feed_url: str) -> Optional[bytes]:
+async def _fetch_feed_xml(feed_url: str) -> bytes:
     """Fetch the feed document through the guarded path, up to the byte bound.
+
+    Raises FeedUnreadableError, carrying the fetch's own reason, when no body came.
 
     Streamed rather than buffered whole, and measured after decompression. A
     ten megabyte gzip response expanding to gigabytes is one request, and
@@ -328,14 +338,16 @@ async def _fetch_feed_xml(feed_url: str) -> Optional[bytes]:
     chooses the final host itself, so every hop is validated rather than the
     first.
     """
-    result = await fetch_bytes(
+    result = await fetch(
         feed_url,
         timeout=settings.scraper_request_timeout_s,
         headers={"User-Agent": BROWSER_UA},
         max_redirects=settings.scraper_max_redirects,
         limit=_MAX_FEED_BYTES,
     )
-    return result.body if result else None
+    if not isinstance(result, FetchResult):
+        raise FeedUnreadableError(result.reason)
+    return result.body
 
 
 async def _fetch_article(
@@ -629,22 +641,24 @@ async def iter_rss_items(
     skipped before any fetch. Without one, every entry is resolved. A lookup
     that fails is logged and every entry is resolved, as without one.
 
-    Never raises on a feed-level failure: the stream ends with nothing yielded.
+    Raises FeedUnreadableError, before yielding anything, when the feed cannot be
+    fetched, does not parse, or holds no entries: the rules the health probe
+    applies to a feed. A failure reading one entry never raises; that entry
+    degrades to what the feed gave.
     """
     xml_bytes = await _fetch_feed_xml(feed_url)
-    if xml_bytes is None:
-        return
 
     try:
         loop = asyncio.get_running_loop()
         items = await loop.run_in_executor(None, parse_feed_items, xml_bytes, feed_url)
     except Exception as exc:
         log.warning("rss.feed_parse_failed", url=feed_url, error=str(exc))
-        return
+        # The parser's message can quote the feed, which its author chose.
+        raise FeedUnreadableError(f"Feed does not parse ({type(exc).__name__})") from exc
 
     if not items:
-        log.debug("rss.feed_empty", url=feed_url)
-        return
+        log.info("rss.feed_empty", url=feed_url)
+        raise FeedUnreadableError("Feed reachable but contains no entries")
 
     effective_limiter = limiter if limiter is not None else DomainRateLimiter()
     stored = await _stored_entries(stored_lookup, items, feed_url)
@@ -718,4 +732,8 @@ async def fetch_rss_items(
 
     Never raises: returns [] on any feed-level failure.
     """
-    return [item async for item in iter_rss_items(feed_url, limiter=limiter)]
+    try:
+        return [item async for item in iter_rss_items(feed_url, limiter=limiter)]
+    except FeedUnreadableError as exc:
+        log.warning("rss.feed_unreadable", url=feed_url, reason=str(exc))
+        return []

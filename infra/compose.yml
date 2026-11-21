@@ -78,6 +78,14 @@ x-quality-env: &quality-env
   CONTENT_RATIO_WAIVER_MIN_CHARS: ${CONTENT_RATIO_WAIVER_MIN_CHARS:-500}
   CONTENT_MIN_CLEAN_RATIO: ${CONTENT_MIN_CLEAN_RATIO:-0.08}
 
+# The threshold of the one copy of the source health rules
+# (anveshak.source_health). Forwarded to every container that records a
+# source's health: the api's probe, the scraper's scrapes and probes, and the
+# social collectors.
+x-source-health-env: &source-health-env
+  SOURCE_HEALTH_DOWN_AFTER_FAILURES: ${SOURCE_HEALTH_DOWN_AFTER_FAILURES:-3}
+  SOURCE_HEALTH_FAILURE_WINDOW_S: ${SOURCE_HEALTH_FAILURE_WINDOW_S:-600}
+
 x-vision-env: &vision-env
   <<: [*common-env, *quality-env]
   VISION_DEVICE: ${VISION_DEVICE:-cpu}
@@ -331,7 +339,7 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     environment:
-      <<: [*common-env, *llm-disclosure-env, *quality-env]
+      <<: [*common-env, *llm-disclosure-env, *quality-env, *source-health-env]
       TIMELINE_DAILY_BUCKET_MAX_DAYS: ${TIMELINE_DAILY_BUCKET_MAX_DAYS:-90}
       TIMELINE_CONSTRAINED_PLATFORMS: ${TIMELINE_CONSTRAINED_PLATFORMS:-["twitter","instagram"]}
       # Read to show which shared identifiers bound a Situation (#63).
@@ -398,6 +406,10 @@ services:
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       # Only the scheduler reads this: the gap between its enqueue sweeps.
       SCRAPER_POLL_INTERVAL_S: ${SCRAPER_POLL_INTERVAL_S:-900}
+      # ScraperSettings validates the recovery interval at load, in this process
+      # as in the worker, so a bad value stops both rather than one.
+      SOURCE_HEALTH_RECOVERY_INTERVAL_MIN: ${SOURCE_HEALTH_RECOVERY_INTERVAL_MIN:-60}
+      SOURCE_HEALTH_PROBE_STALE_AFTER_H: ${SOURCE_HEALTH_PROBE_STALE_AFTER_H:-20}
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
       SCRAPER_MAX_LINKS_PER_PAGE: ${SCRAPER_MAX_LINKS_PER_PAGE:-100}
@@ -445,7 +457,7 @@ services:
     environment:
       # Prometheus server in the ARQ worker process (#70)
       METRICS_PORT: 8001
-      <<: [*common-env, *quality-env]
+      <<: [*common-env, *quality-env, *source-health-env]
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
@@ -477,6 +489,8 @@ services:
       DARKWEB_REQUEST_TIMEOUT_S: ${DARKWEB_REQUEST_TIMEOUT_S:-90}
       DARKWEB_CONCURRENCY: ${DARKWEB_CONCURRENCY:-2}
       DARKWEB_PAGE_BODY_MIN_CHARS: ${DARKWEB_PAGE_BODY_MIN_CHARS:-100}
+      SOURCE_HEALTH_RECOVERY_INTERVAL_MIN: ${SOURCE_HEALTH_RECOVERY_INTERVAL_MIN:-60}
+      SOURCE_HEALTH_PROBE_STALE_AFTER_H: ${SOURCE_HEALTH_PROBE_STALE_AFTER_H:-20}
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
       MEDIA_DOWNLOAD_ENABLED: "true"
@@ -570,7 +584,7 @@ services:
     environment:
       # Prometheus server in the ARQ worker process (#70)
       METRICS_PORT: 8002
-      <<: [*common-env, *quality-env]
+      <<: [*common-env, *quality-env, *source-health-env]
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}

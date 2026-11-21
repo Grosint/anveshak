@@ -14,6 +14,7 @@ import asyncpg
 import structlog
 from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.logging import configure_logging
+from anveshak.source_health import HealthOutcome, record_outcome
 from anveshak.tracing import configure_tracing
 from prometheus_client import start_http_server
 
@@ -276,6 +277,63 @@ async def _fire_adapter_logout_signal(
 
 
 # ---------------------------------------------------------------------------
+# Source health from collection
+# ---------------------------------------------------------------------------
+
+
+async def _record_contacted_sources(
+    pool: asyncpg.Pool, source_ids: set[str], *, adapter_id: str
+) -> None:
+    """Record every source this cycle reached as healthy, once each.
+
+    An item from a source is the only per-source evidence an adapter gives:
+    adapters log and skip a channel they cannot read rather than raise, and a
+    channel can be quiet or filtered by keyword with nothing wrong. So a
+    source that yielded nothing keeps the health it had, and an adapter
+    failure (auth, rate limit) is the adapter's circuit breaker's business,
+    never a source's health.
+
+    Never raises: health is enrichment, and the items are already stored.
+    """
+    if not source_ids:
+        return
+    failed: list[str] = []
+    try:
+        async with pool.acquire() as conn:
+            for source_id in sorted(source_ids):
+                try:
+                    transition = await record_outcome(conn, source_id, HealthOutcome.healthy())
+                    if transition is not None and transition.recovered:
+                        log.info(
+                            "social.source_recovered", adapter_id=adapter_id, source_id=source_id
+                        )
+                except Exception as exc:
+                    failed.append(source_id)
+                    log.warning(
+                        "social.health_record_failed",
+                        adapter_id=adapter_id,
+                        source_id=source_id,
+                        error=str(exc),
+                        reason="health is left as it was; the collected items stand",
+                    )
+    except Exception as exc:
+        log.warning(
+            "social.health_record_failed",
+            adapter_id=adapter_id,
+            sources=len(source_ids),
+            error=str(exc),
+            reason="no connection; health is left as it was, the collected items stand",
+        )
+        return
+    log.info(
+        "social.health_recorded",
+        adapter_id=adapter_id,
+        sources=len(source_ids) - len(failed),
+        failed=len(failed),
+    )
+
+
+# ---------------------------------------------------------------------------
 # ARQ job: poll_social_topic
 # ---------------------------------------------------------------------------
 
@@ -327,6 +385,7 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
         source_handles = [r["url_or_handle"] for r in source_rows]
 
         inserted = 0
+        contacted: set[str] = set()
         import time as _time
 
         _poll_t0 = _time.monotonic()
@@ -344,6 +403,7 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
                         # Only a search adapter may register the account a
                         # post came from as a source (ADR 0014).
                         registers_sources=adapter.registers_sources,
+                        contacted_sources=contacted,
                     )
                     if new:
                         inserted += 1
@@ -390,6 +450,9 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
                 await cb.record_success()
 
         social_poll_duration_seconds.labels(platform=platform).observe(_time.monotonic() - _poll_t0)
+        # After the adapter's own outcome, whatever it was: a source that gave
+        # items before a later failure was still reached.
+        await _record_contacted_sources(db_pool, contacted, adapter_id=adapter_id)
         summary[platform] = inserted
         log.info(
             "social.poll.done",

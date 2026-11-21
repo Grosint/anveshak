@@ -98,18 +98,8 @@ SQL_LIST_SOURCES_BELOW_BY_ORG = f"""
     ORDER BY s.credibility_score ASC
 """  # nosec B608
 
-SQL_UPDATE_SOURCE_HEALTH = """
-    UPDATE sources
-    SET health_status        = $2,
-        consecutive_failures = $3,
-        health_error         = $4,
-        last_checked_at      = $5,
-        updated_at           = $5
-    WHERE id = $1
-"""
-
 SQL_GET_SOURCE_FOR_HEALTH = """
-    SELECT id, url_or_handle, platform, health_status, consecutive_failures
+    SELECT id, url_or_handle, platform
     FROM sources WHERE id = $1
 """
 
@@ -338,25 +328,6 @@ async def list_sources_below_by_org(
     """Return the org's sources with credibility_score < threshold, worst first."""
     rows = await conn.fetch(SQL_LIST_SOURCES_BELOW_BY_ORG, org_id, threshold)
     return [dict(r) for r in rows]
-
-
-async def update_source_health(
-    conn: DBConnection,
-    source_id: str,
-    health_status: str,
-    consecutive_failures: int,
-    health_error: Optional[str],
-    now: Any,
-) -> None:
-    """Write health check result. Called by scraper worker and API check-health endpoint."""
-    await conn.execute(
-        SQL_UPDATE_SOURCE_HEALTH,
-        source_id,
-        health_status,
-        consecutive_failures,
-        health_error,
-        now,
-    )
 
 
 async def get_source_for_health(conn: DBConnection, source_id: str) -> dict[str, Any] | None:

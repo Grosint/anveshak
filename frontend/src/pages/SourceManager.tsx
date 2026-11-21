@@ -12,6 +12,7 @@ import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { formatDistanceToNow } from 'date-fns'
 import { apiErrorDetail } from '../lib/apiError'
+import { canRecheckHealth } from '../lib/domain'
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -281,7 +282,7 @@ function DetailPanel({
   const recheck = useMutation({
     mutationFn: () => sourcesApi.checkHealth(source.id),
     onSuccess: () => { setRecheckError(null); void qc.invalidateQueries({ queryKey: ['sources'] }) },
-    onError: (err: unknown) => setRecheckError(err instanceof Error ? err.message : 'Re-check failed'),
+    onError: (err: unknown) => setRecheckError(apiErrorDetail(err, 'Re-check failed')),
   })
 
   async function handleCredUpdate(e: React.FormEvent) {
@@ -461,15 +462,19 @@ function DetailPanel({
             <div className="space-y-2">
               <p className="text-sm font-medium text-text-secondary">Health check</p>
               <div className="flex items-center gap-3">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => recheck.mutate()}
-                  disabled={recheck.isPending}
-                  aria-label={`Re-check ${source.name}`}
-                >
-                  {recheck.isPending ? <Spinner size="sm" /> : 'Re-check now'}
-                </Button>
+                {canRecheckHealth(source.platform) ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => recheck.mutate()}
+                    disabled={recheck.isPending}
+                    aria-label={`Re-check ${source.name}`}
+                  >
+                    {recheck.isPending ? <Spinner size="sm" /> : 'Re-check now'}
+                  </Button>
+                ) : (
+                  <span className="text-xs text-text-muted">Updated each time this source is collected</span>
+                )}
                 {source.last_checked_at && (
                   <span className="text-xs text-text-muted">
                     Last: {formatDistanceToNow(new Date(source.last_checked_at), { addSuffix: true })}
@@ -602,12 +607,14 @@ function SourceHealthOverview({ sources }: { sources: Source[] }) {
                     cy="50%"
                     innerRadius={35}
                     outerRadius={55}
-                    paddingAngle={2}
+                    // A lone slice is the whole ring: padding would cut a gap in it.
+                    paddingAngle={healthDistribution.length > 1 ? 2 : 0}
                     dataKey="value"
                     nameKey="name"
                   >
                     {healthDistribution.map((entry, i) => (
-                      <Cell key={i} fill={entry.color} />
+                      // No stroke: Recharts strokes white by default, a seam on the dark theme.
+                      <Cell key={i} fill={entry.color} stroke="none" />
                     ))}
                   </Pie>
                   <Tooltip content={<SmallChartTooltip />} />

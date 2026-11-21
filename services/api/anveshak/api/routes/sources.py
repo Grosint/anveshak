@@ -10,12 +10,8 @@ from urllib.parse import urlparse
 import structlog
 from anveshak.db import DBConnection
 from anveshak.net.safe_fetch import FetchResult, fetch
-from anveshak.source_rubric import (
-    NEUTRAL_BASELINE,
-    creation_score,
-    load_rubric,
-    rubric_changed_by,
-)
+from anveshak.source_health import HealthOutcome, record_outcome
+from anveshak.source_rubric import NEUTRAL_BASELINE, creation_score, load_rubric, rubric_changed_by
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
@@ -67,8 +63,8 @@ class CreateSourceRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-async def _probe_rss(url: str) -> tuple[bool, Optional[str]]:
-    """Returns (ok, error_message). Hard check — RSS must return 200 + XML.
+async def _probe_rss(url: str) -> HealthOutcome:
+    """Hard check: RSS must return 200 and XML. Every failure is a hard one.
 
     The URL is whatever the caller registered, and discovery registers addresses
     it read out of scraped markup, so the probe goes through the guarded fetch
@@ -84,9 +80,9 @@ async def _probe_rss(url: str) -> tuple[bool, Optional[str]]:
         expect_ok=False,
     )
     if not isinstance(outcome, FetchResult):
-        return False, outcome.reason[:200]
+        return HealthOutcome.hard(outcome.reason)
     if outcome.status >= 400:
-        return False, f"HTTP {outcome.status}"
+        return HealthOutcome.hard(f"HTTP {outcome.status}")
 
     ct = outcome.headers.get("content-type", "")
     if not any(k in ct for k in ("xml", "rss", "atom")):
@@ -97,20 +93,16 @@ async def _probe_rss(url: str) -> tuple[bool, Optional[str]]:
             and not body.startswith("<rss")
             and not body.startswith("<feed")
         ):
-            return (
-                False,
-                f"URL returned content-type '{ct}' — does not look like an RSS/Atom feed",
+            return HealthOutcome.hard(
+                f"URL returned content-type '{ct}' - does not look like an RSS/Atom feed"
             )
-    return True, None
+    return HealthOutcome.healthy()
 
 
-async def _probe_web(url: str) -> tuple[str, Optional[str], bool]:
-    """Returns (health_status, error_message, hard_failure).
+async def _probe_web(url: str) -> HealthOutcome:
+    """Fetch the page and judge it. Guarded like _probe_rss, for the same reason.
 
-    Guarded like _probe_rss, and for the same reason.
-
-    Soft warnings (paywall heuristic, short content) return hard_failure=False
-    so they don't accumulate toward 'down' status.
+    A paywall heuristic is a soft failure, so it never accumulates toward down.
     """
     outcome = await fetch(
         url,
@@ -120,16 +112,26 @@ async def _probe_web(url: str) -> tuple[str, Optional[str], bool]:
         expect_ok=False,
     )
     if not isinstance(outcome, FetchResult):
-        return "degraded", outcome.reason[:200], True
+        return HealthOutcome.hard(outcome.reason)
     if outcome.status >= 400:
-        return "degraded", f"HTTP {outcome.status}", True
+        return HealthOutcome.hard(f"HTTP {outcome.status}")
 
     body = outcome.body.decode(outcome.encoding or "utf-8", errors="replace")
     if any(p in body.lower() for p in _PAYWALL_PATTERNS):
-        return "degraded", "Possible paywall detected — content may be incomplete", False
+        return HealthOutcome.soft("Possible paywall detected - content may be incomplete")
     if len(body) < 200:
-        return "degraded", f"Response too short ({len(body)} chars) — may be blocked", True
-    return "healthy", None, False
+        return HealthOutcome.hard(f"Response too short ({len(body)} chars) - may be blocked")
+    return HealthOutcome.healthy()
+
+
+# Platforms the API reaches with a request. Dark web needs Tor, which only the
+# scraper has, and a social source is reached by the social collectors; both
+# record that source's health from their own contact with it.
+_PROBES = {"rss": _probe_rss, "web": _probe_web}
+_UNPROBED_REASON = {
+    "darkweb": "Dark web health comes from the scraper, which reaches .onion sources over Tor",
+}
+_COLLECTION_REASON = "Health for this platform comes from collection; it cannot be probed"
 
 
 # ---------------------------------------------------------------------------
@@ -144,25 +146,22 @@ async def create_source(
     db: DBConnection = Depends(get_db),
     user: dict = Depends(require_role("analyst", "admin")),
 ):
-    initial_health = "unverified"
-    health_error: Optional[str] = None
+    # The registration probe is the source's first contact. A platform the API
+    # cannot probe stays unverified until a scrape reaches it.
+    first_contact: Optional[HealthOutcome] = None
     warning: Optional[str] = None
 
     if req.platform == "rss":
-        ok, err = await _probe_rss(req.url_or_handle)
-        if not ok:
+        first_contact = await _probe_rss(req.url_or_handle)
+        if first_contact.status != "healthy":
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"RSS feed not reachable: {err}",
+                detail=f"RSS feed not reachable: {first_contact.error}",
             )
-        initial_health = "healthy"
 
     elif req.platform == "web":
-        health_status, err, _hard = await _probe_web(req.url_or_handle)
-        initial_health = health_status
-        if err:
-            health_error = err
-            warning = err
+        first_contact = await _probe_web(req.url_or_handle)
+        warning = first_contact.error
 
     elif req.platform == "darkweb":
         # Validate .onion URL format — API cannot probe (no Tor access)
@@ -177,7 +176,6 @@ async def create_source(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Dark web sources must use http:// or https:// scheme",
             )
-        initial_health = "unverified"  # health checked by scraper via Tor
 
     source_id = str(uuid.uuid4())
     now = datetime.now(UTC)
@@ -228,8 +226,11 @@ async def create_source(
                 labels=_LABELS,
                 org_id=org_id,
             )
-    # Write initial health status
-    await sources_db.update_source_health(db, source_id, initial_health, 0, health_error, now)
+    initial_health = "unverified"
+    if first_contact is not None:
+        transition = await record_outcome(db, source_id, first_contact)
+        if transition is not None:
+            initial_health = transition.current
 
     # Auto-link source to org for visibility
     if org_id:
@@ -295,52 +296,29 @@ async def check_source_health(
         raise HTTPException(status_code=404, detail="Source not found")
 
     platform: str = source["platform"]
-    url: str = source["url_or_handle"]
-    prev_failures: int = source["consecutive_failures"]
-    now = datetime.now(UTC)
-
-    if platform == "rss":
-        ok, err = await _probe_rss(url)
-        if ok:
-            health_status, failures, health_error = "healthy", 0, None
-        else:
-            failures = prev_failures + 1
-            health_status = "down" if failures >= 3 else "degraded"
-            health_error = err
-
-    elif platform == "web":
-        health_status, err, hard_failure = await _probe_web(url)
-        if health_status == "healthy":
-            failures, health_error = 0, None
-        elif not hard_failure:
-            # Soft warning (paywall heuristic) — don't increment failure counter
-            failures = prev_failures
-            health_error = err
-        else:
-            failures = prev_failures + 1
-            health_status = "down" if failures >= 3 else "degraded"
-            health_error = err
-
-    elif platform == "darkweb":
-        # Dark web sources are probed by the scraper service via Tor, not by the API
-        health_status, failures, health_error = (
-            "unverified",
-            prev_failures,
-            "Dark web health checks run via scraper service (Tor proxy)",
+    probe = _PROBES.get(platform)
+    if probe is None:
+        # Nothing is written: the health this source has came from its last
+        # collection, and an API that cannot reach it has nothing to add.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_UNPROBED_REASON.get(platform, _COLLECTION_REASON),
         )
 
-    else:
-        # telegram/x/reddit — not HTTP-probeable from API; mark as unverified
-        health_status, failures, health_error = "unverified", 0, None
-
-    await sources_db.update_source_health(db, source_id, health_status, failures, health_error, now)
-    log.info("sources.health_checked", source_id=source_id, status=health_status)
+    outcome = await probe(source["url_or_handle"])
+    transition = await record_outcome(db, source_id, outcome, may_go_down=False)
+    if transition is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    log.info("sources.health_checked", source_id=source_id, status=transition.current)
+    if transition.recovered:
+        # The probe here can bring a source back but never take it down.
+        log.info("sources.health_recovered", source_id=source_id, platform=platform)
     return {
         "source_id": source_id,
-        "health_status": health_status,
-        "consecutive_failures": failures,
-        "health_error": health_error,
-        "checked_at": now.isoformat(),
+        "health_status": transition.current,
+        "consecutive_failures": transition.consecutive_failures,
+        "health_error": outcome.error,
+        "checked_at": datetime.now(UTC).isoformat(),
     }
 
 

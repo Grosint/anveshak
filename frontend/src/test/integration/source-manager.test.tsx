@@ -140,3 +140,34 @@ describe('A discovered source is not flagged as unlinked', () => {
     expect(screen.queryByText('Discovered')).not.toBeInTheDocument()
   })
 })
+
+// ── Source health re-check ────────────────────────────────────────────
+
+describe('Health re-check', () => {
+  it('offers a re-check for a feed the API can probe', async () => {
+    const source = makeSource({ id: 'src-feed', name: 'Probe Feed', platform: 'rss' })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => expect(screen.getByText('Probe Feed')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Probe Feed'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Re-check Probe Feed' })).toBeInTheDocument()
+    })
+  })
+
+  it('says a social source is checked by collection instead of offering a re-check', async () => {
+    const source = makeSource({ id: 'src-tg', name: 'Channel One', platform: 'telegram' })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => expect(screen.getByText('Channel One')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Channel One'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Updated each time this source is collected')).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: 'Re-check Channel One' })).not.toBeInTheDocument()
+  })
+})

@@ -10,6 +10,8 @@ import pytest
 from anveshak.scraper.fetch import FetchedArticle
 from anveshak.scraper.jobs import _extract_media_urls, scrape_topic
 
+pytestmark = pytest.mark.usefixtures("scraper_health_writes")
+
 # ---------------------------------------------------------------------------
 # _extract_media_urls — pure function tests (no mocks needed)
 # ---------------------------------------------------------------------------

@@ -7,55 +7,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from anveshak.scraper.health import HealthResult, _next_status, check_web_health
-
-# ---------------------------------------------------------------------------
-# _next_status — pure function tests
-# ---------------------------------------------------------------------------
+from anveshak.scraper.health import check_web_health
 
 
-class TestNextStatus:
-    """Tests for the _next_status state machine."""
+@pytest.fixture(autouse=True)
+def _article_mode():
+    """These tests judge a source URL that is the article itself.
 
-    @pytest.mark.unit
-    def test_healthy_resets_failures(self):
-        """Healthy result → (healthy, 0) regardless of prev_failures."""
-        result = HealthResult(status="healthy", error=None)
-        assert _next_status(result, 0) == ("healthy", 0)
-        assert _next_status(result, 5) == ("healthy", 0)
-        assert _next_status(result, 99) == ("healthy", 0)
+    Link mode, where the source is a section page, is covered in
+    test_scraper_source_health.py.
+    """
+    from anveshak.scraper.health import settings
 
-    @pytest.mark.unit
-    def test_hard_failure_increments(self):
-        """Hard failure with prev=1 → (degraded, 2)."""
-        result = HealthResult(status="degraded", error="Connection refused", hard_failure=True)
-        status, failures = _next_status(result, 1)
-        assert status == "degraded"
-        assert failures == 2
+    with patch.object(settings, "scraper_follow_links", False):
+        yield
 
-    @pytest.mark.unit
-    def test_hard_failure_trips_at_3(self):
-        """Hard failure with prev=2 → (down, 3)."""
-        result = HealthResult(status="degraded", error="Timeout", hard_failure=True)
-        status, failures = _next_status(result, 2)
-        assert status == "down"
-        assert failures == 3
 
-    @pytest.mark.unit
-    def test_soft_warning_no_increment(self):
-        """Soft warning (hard_failure=False) with prev=2 → (degraded, 2) — NOT down."""
-        result = HealthResult(status="degraded", error="Possible paywall", hard_failure=False)
-        status, failures = _next_status(result, 2)
-        assert status == "degraded"
-        assert failures == 2  # NOT incremented, so never reaches 3 → down
-
-    @pytest.mark.unit
-    def test_recovery_from_down(self):
-        """Healthy after being down → (healthy, 0)."""
-        result = HealthResult(status="healthy", error=None)
-        status, failures = _next_status(result, 10)
-        assert status == "healthy"
-        assert failures == 0
+# The transition rules moved to anveshak.source_health and are pinned against
+# the real schema in tests/integration/test_source_health_record.py.
 
 
 # ---------------------------------------------------------------------------

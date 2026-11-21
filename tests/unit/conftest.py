@@ -152,3 +152,17 @@ def scrape_direct_article_mode():
         ),
     ):
         yield
+
+
+@pytest.fixture
+def scraper_health_writes():
+    """Stand in for the scraper's source health writer, and record its calls.
+
+    A scrape job records each source's health through its db pool, which a
+    unit test mocks with a fixed sequence of rows for the content writes.
+    The health write is pinned against the real schema in
+    tests/integration/test_source_health_from_scrape.py; a unit test asserts
+    on the outcome it was handed.
+    """
+    with patch("anveshak.scraper.jobs.record_source_health", new_callable=AsyncMock) as recorder:
+        yield recorder

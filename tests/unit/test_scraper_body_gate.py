@@ -21,7 +21,7 @@ from anveshak.scraper.body_gate import (
 from anveshak.scraper.fetch import FetchedArticle, extract_article
 from anveshak.scraper.settings import settings
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("scraper_health_writes")]
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "article_extraction"
 _URL = "https://www.thehindu.com/news/national/article71714398.ece"

@@ -427,6 +427,17 @@ export function isIsolatedReading(buckets: TimelineBucket[], index: number): boo
 
 export type HealthStatus = 'healthy' | 'degraded' | 'down'
 
+/**
+ * Platforms the API can probe on demand. Every other source's health comes
+ * from its collection: dark web through the scraper's Tor proxy, social
+ * accounts through their adapters. The API refuses a re-check for those.
+ */
+const PROBEABLE_PLATFORMS = new Set(['rss', 'web'])
+
+export function canRecheckHealth(platform: string): boolean {
+  return PROBEABLE_PLATFORMS.has(platform)
+}
+
 // ── Topic urgency sort ─────────────────────────────────────────────────
 
 export function compareByUrgency(a: Topic, b: Topic): number {

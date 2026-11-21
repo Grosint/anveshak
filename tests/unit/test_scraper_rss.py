@@ -330,15 +330,30 @@ def test_iter_rss_items_yields_each_live_blog_post_as_its_own_item():
 
 
 @pytest.mark.unit
-def test_iter_rss_items_yields_nothing_when_the_feed_cannot_be_read():
-    """A feed-level failure ends the stream empty rather than raising."""
+def test_iter_rss_items_raises_when_the_feed_cannot_be_read(serve_error):
+    """A feed-level failure raises with the fetch's reason, so the poll can
+    record the source's health; it is not an empty feed."""
     from anveshak.scraper import rss as rss_module
 
     async def _run():
-        with patch.object(rss_module, "_fetch_feed_xml", new=AsyncMock(return_value=None)):
+        with serve_error(httpx.ConnectError("connection refused")):
             return [item async for item in rss_module.iter_rss_items("https://x.com/f")]
 
-    assert asyncio.run(_run()) == []
+    with pytest.raises(rss_module.FeedUnreadableError, match="connection refused"):
+        asyncio.run(_run())
+
+
+@pytest.mark.unit
+def test_iter_rss_items_raises_on_a_feed_with_no_entries(serve_bytes):
+    """The rule the health probe applies to a feed: no entries is a failure."""
+    from anveshak.scraper import rss as rss_module
+
+    async def _run():
+        with serve_bytes(b'<?xml version="1.0"?><rss version="2.0"><channel/></rss>'):
+            return [item async for item in rss_module.iter_rss_items("https://x.com/f")]
+
+    with pytest.raises(rss_module.FeedUnreadableError, match="no entries"):
+        asyncio.run(_run())
 
 
 @pytest.mark.unit

@@ -1,7 +1,29 @@
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+
+def interval_cron_schedule(interval_min: int) -> dict[str, Any]:
+    """ARQ cron arguments that run a job every interval_min minutes.
+
+    ARQ schedules on clock fields, not intervals, so an interval must divide
+    an hour or a day evenly. Anything else is refused when settings load,
+    rather than run on a schedule nobody asked for.
+    """
+    if 0 < interval_min < 60 and 60 % interval_min == 0:
+        return {"minute": set(range(0, 60, interval_min))}
+    if interval_min > 0 and interval_min % 60 == 0 and 24 % (interval_min // 60) == 0:
+        return {"hour": set(range(0, 24, interval_min // 60)), "minute": {0}}
+    raise ValueError(
+        f"SOURCE_HEALTH_RECOVERY_INTERVAL_MIN={interval_min} must divide an hour or a day evenly"
+    )
+
+
+def recovery_job_timeout_s(interval_min: int) -> int:
+    """Seconds a recovery probe run may take: a minute short of its interval."""
+    return max(interval_min * 60 - 60, 30)
 
 
 class ScraperSettings(BaseSettings):
@@ -109,8 +131,27 @@ class ScraperSettings(BaseSettings):
     scraper_url_seen_ttl_s: int = 86400  # 24 hours
     scraper_url_seen_enabled: bool = True  # set False to disable URL dedup
 
+    # Source health probes (docs/source_health_plan.md). Scrapes record health
+    # themselves; the probes reach the sources no scrape does.
+    # Minutes between probes of down sources. Scrapes leave a down source out,
+    # so this probe is the only way back, and its interval is the longest a
+    # short outage hides a source. Must divide an hour or a day evenly, since
+    # it becomes a cron schedule.
+    source_health_recovery_interval_min: int = 60
+    # Hours since its last contact after which the daily probe reaches a
+    # source. Under 24, the probe's own period: the probe writes seconds after
+    # 02:00, so at 24 a source it reached yesterday is not yet stale today and
+    # would be probed only every other day.
+    source_health_probe_stale_after_h: int = 20
+
     log_level: str = "INFO"
     model_config = {"env_prefix": "", "case_sensitive": False}
+
+    @field_validator("source_health_recovery_interval_min")
+    @classmethod
+    def _recovery_interval_is_a_clock_schedule(cls, value: int) -> int:
+        interval_cron_schedule(value)
+        return value
 
 
 settings = ScraperSettings()

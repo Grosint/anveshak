@@ -23,7 +23,7 @@ from anveshak.scraper.fetch import FetchedArticle
 
 # asyncio_mode = "auto" in pyproject.toml already marks the async tests here.
 # An explicit asyncio mark also lands on the sync ones and emits a PytestWarning.
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("scraper_health_writes")]
 
 # The rest of a fetched article. The writers store a page body only past
 # scraper_page_body_min_chars, so a one-line body is refused before the

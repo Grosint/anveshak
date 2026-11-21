@@ -90,7 +90,6 @@ async def _create(handle: str, *, stated: float | None):
     ):
         sources_db.insert_source = AsyncMock()
         sources_db.log_creation_baseline = AsyncMock()
-        sources_db.update_source_health = AsyncMock()
         sources_db.add_org_source = AsyncMock()
         sources_db.add_topic_source = AsyncMock()
         audit_db.log_action = AsyncMock()
