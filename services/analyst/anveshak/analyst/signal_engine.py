@@ -29,6 +29,7 @@ from .signal_writer import (
     SQL_DUPLICATE_TOPIC_SIGNAL_CHECK,
     SQL_INSERT_SIGNAL,
     BroadcastFn,
+    adds_new_source,
     earlier_signal_evidence,
     is_duplicate_signal,
 )
@@ -105,7 +106,7 @@ def adds_an_independent_source(
         for e in earlier
         if isinstance(e.get("independent_source_count"), int)
     ]
-    return not reported or independent_source_count > max(reported)
+    return adds_new_source(independent_source_count, reported)
 
 
 def build_signal_payload(

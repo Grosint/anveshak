@@ -74,8 +74,13 @@ async def _seed_breaching_identifier_cluster(db_pool, make_topic, make_source) -
         )
         await conn.execute(SQL_INSERT_IDENTIFIER_CLUSTER, cluster_id, topic_id, "gupta_rekha", now)
     for n, source_id in enumerate(sources):
+        # Embedded, so the identifier recount counts it as an eligible item.
         item_id = await insert_content_item(
-            db_pool, topic_id, source_id, f"Contact @gupta_rekha on Telegram {uuid.uuid4()} {n}"
+            db_pool,
+            topic_id,
+            source_id,
+            f"Contact @gupta_rekha on Telegram {uuid.uuid4()} {n}",
+            embedding=[1.0] + [0.0] * 383,
         )
         async with db_pool.acquire() as conn:
             await conn.execute(SQL_INSERT_IDENTIFIER_CLUSTER_ITEM, cluster_id, item_id, source_id)

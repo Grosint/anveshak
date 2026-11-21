@@ -11,9 +11,11 @@ test is what keeps them to the one spelling.
 Near-duplicate detection reads the clustering queries, and every reader that
 reaches items through cluster membership inherits the gate from them.
 
-SQL_UNCLUSTERED_IDENTIFIERS is deliberately absent: identifiers are read from
-the whole source text in analyse_content, so they are complete before the
-first chunk is.
+SQL_UNCLUSTERED_IDENTIFIERS applies the gate too, though identifiers are read
+from the whole source text in analyse_content and are complete before the first
+chunk is. It reads the items clustering reads, through cluster_eligible_predicate,
+so an identifier signal counts only what a narrative signal would; a half item
+is postponed until its last chunk lands, not lost.
 
 pytest.mark.unit: imports SQL constants only.
 """
@@ -39,6 +41,7 @@ def _gated() -> dict[str, str]:
         "clustering.SQL_UNCLUSTERED_EMBEDDINGS": clustering.SQL_UNCLUSTERED_EMBEDDINGS,
         "scheduler.SQL_ACTIVE_TOPICS_PRIORITIZED": scheduler.SQL_ACTIVE_TOPICS_PRIORITIZED,
         "scheduler.SQL_TRACKER_CANDIDATES": scheduler.SQL_TRACKER_CANDIDATES,
+        "scheduler.SQL_UNCLUSTERED_IDENTIFIERS": scheduler.SQL_UNCLUSTERED_IDENTIFIERS,
         "reporter.SQL_FETCH_RAG_CHUNKS": reporter_db.SQL_FETCH_RAG_CHUNKS,
         "reporter.SQL_FETCH_TRACKER_RAG_CHUNKS": reporter_db.SQL_FETCH_TRACKER_RAG_CHUNKS,
         # A report is immutable once generated (rule 4), so its entity, map,

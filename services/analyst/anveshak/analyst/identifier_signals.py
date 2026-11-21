@@ -1,6 +1,7 @@
 """Engine C Step 4a — Identifier Convergence Signals.
 
-Fire signals when identifier clusters cross per-topic source thresholds.
+Fire signals when identifier clusters cross per-topic source thresholds, and
+fire again only when a new source confirms the identifier (#73).
 Integrates with existing signal engine: same signals table, same WebSocket
 delivery, same status flow (new -> acknowledged -> dismissed).
 
@@ -23,7 +24,10 @@ import structlog
 from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 
+from .clustering import cluster_eligible_predicate
 from .metrics import analyst_signals_fired_total
+from .settings import settings
+from .signal_writer import adds_new_source
 
 log = structlog.get_logger(__name__)
 
@@ -42,6 +46,38 @@ SIGNAL_LABELS: dict[str, str | bool] = {
 # ---------------------------------------------------------------------------
 # SQL — module-level constants
 # ---------------------------------------------------------------------------
+
+# Recounts every cluster of an active topic over its still-eligible items, the
+# same count scheduler.SQL_RECOUNT_IDENTIFIER_CLUSTER writes when a cluster
+# gains an item. That one runs only on growth, so an item that apply_verdict
+# downgrades, or a re-score drops under the relevance gate, would otherwise
+# keep its source in the count and the cluster breaching (rule 13 for a
+# downgrade, quality-gate-all-consumers.md for relevance). Only
+# clusters whose count changes are written. $1 is the default relevance
+# threshold.
+_ELIGIBLE_FOR_RECOUNT = cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $1)")
+
+SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS = f"""
+    UPDATE identifier_clusters ic
+    SET source_count       = counts.source_count,
+        content_item_count = counts.content_item_count
+    FROM (
+        SELECT c.id,
+               COUNT(DISTINCT ici.source_id) FILTER (WHERE {_ELIGIBLE_FOR_RECOUNT})
+                   AS source_count,
+               COUNT(DISTINCT ici.content_item_id) FILTER (WHERE {_ELIGIBLE_FOR_RECOUNT})
+                   AS content_item_count
+        FROM identifier_clusters c
+        JOIN topics t ON t.id = c.topic_id
+        LEFT JOIN identifier_cluster_items ici ON ici.identifier_cluster_id = c.id
+        LEFT JOIN content_items ci ON ci.id = ici.content_item_id
+        WHERE t.status = 'active'
+        GROUP BY c.id
+    ) counts
+    WHERE ic.id = counts.id
+      AND (ic.source_count, ic.content_item_count)
+          IS DISTINCT FROM (counts.source_count, counts.content_item_count)
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_BREACHING_IDENTIFIER_CLUSTERS = """
     SELECT
@@ -65,6 +101,17 @@ SQL_DUPLICATE_IDENTIFIER_SIGNAL_CHECK = """
       AND evidence->>'identifier_cluster_id' = $1
       AND created_at > $2::timestamptz - INTERVAL '24 hours'
     LIMIT 1
+"""
+
+# The 24h window throttles, but does not stop a signal re-firing on the
+# evidence it already reported (#73). Identifier signals keep cluster_id NULL,
+# since that FK is for narrative clusters, so the cluster is read from evidence.
+SQL_EARLIER_IDENTIFIER_SIGNAL_EVIDENCE = """
+    SELECT COALESCE(jsonb_agg(evidence ORDER BY created_at, id), '[]'::jsonb) AS evidence
+    FROM signals
+    WHERE signal_type = 'identifier_convergence'
+      AND evidence->>'identifier_cluster_id' = $1
+      AND created_at <= $2::timestamptz
 """
 
 SQL_IDENTIFIER_CLUSTER_SOURCES = """
@@ -192,6 +239,25 @@ async def is_duplicate_identifier_signal(
     return row is not None
 
 
+async def earlier_identifier_source_counts(
+    conn: DBConnection,
+    identifier_cluster_id: str,
+    now: datetime,
+) -> list[int]:
+    """The source_count of every identifier signal on the cluster up to `now`.
+
+    A value that is not an int is skipped, as the narrative engine does.
+    """
+    row = await conn.fetchrow(SQL_EARLIER_IDENTIFIER_SIGNAL_EVIDENCE, identifier_cluster_id, now)
+    if row is None:
+        return []
+    return [
+        e["source_count"]
+        for e in row["evidence"]
+        if isinstance(e, dict) and isinstance(e.get("source_count"), int)
+    ]
+
+
 async def fire_identifier_signal(
     conn: DBConnection,
     *,
@@ -206,7 +272,10 @@ async def fire_identifier_signal(
     identifier_signal_threshold: int,
     now: datetime,
 ) -> str | None:
-    """Insert identifier_convergence signal. Returns signal_id or None if deduplicated.
+    """Insert identifier_convergence signal. Returns signal_id or None if not fired.
+
+    Not fired when a signal fired on the cluster in the 24h before `now`, or
+    when no earlier signal reported fewer sources than `source_count` (#73).
 
     `now` is both the dedup anchor and the row's created_at. `synthetic` says
     whether the source cluster is labelled synthetic; the signal inherits it.
@@ -215,6 +284,17 @@ async def fire_identifier_signal(
         log.debug(
             "identifier_signals.dedup_skipped",
             identifier_cluster_id=identifier_cluster_id,
+        )
+        return None
+
+    earlier = await earlier_identifier_source_counts(conn, identifier_cluster_id, now)
+    if not adds_new_source(source_count, earlier):
+        # Routine: every breaching cluster with no new source repeats this each cycle.
+        log.debug(
+            "identifier_signal.no_new_evidence",
+            identifier_cluster_id=identifier_cluster_id,
+            source_count=source_count,
+            earlier_source_counts=earlier,
         )
         return None
 
@@ -283,6 +363,10 @@ async def check_identifier_signals(
     now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
+        # The breach decision must see only items that are still eligible.
+        await conn.execute(
+            SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS, settings.topic_relevance_threshold
+        )
         clusters = await conn.fetch(SQL_BREACHING_IDENTIFIER_CLUSTERS)
 
         for row in clusters:

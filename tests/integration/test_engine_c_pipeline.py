@@ -103,8 +103,9 @@ class TestIdentifierClusteringToDB:
         phone = "9876543210"
         text1 = f"Call {phone} for investment tips"
         text2 = f"Contact {phone} for guaranteed returns"
-        item1 = await insert_content_item(db_pool, topic_id, src1, text1)
-        item2 = await insert_content_item(db_pool, topic_id, src2, text2)
+        # Embedded, so the identifier gate admits them as items clustering reads.
+        item1 = await insert_content_item(db_pool, topic_id, src1, text1, embedding=EMBEDDING)
+        item2 = await insert_content_item(db_pool, topic_id, src2, text2, embedding=EMBEDDING)
 
         now = datetime.now(timezone.utc)
         async with db_pool.acquire() as conn:
@@ -176,9 +177,15 @@ SQL_INSERT_CONTENT_ITEM = """
         (id, topic_id, source_id, raw_text, clean_text,
          content_hash, url, captured_at, language,
          credibility_score_at_capture,
-         created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'good', 'passed', 'test:fixture')
+         created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset,
+         embedding)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'good', 'passed', 'test:fixture',
+            $15::text::vector)
 """
+
+# A unit vector: the signal check counts only items clustering reads, which are embedded.
+EMBEDDING = [1.0] + [0.0] * 383
+EMBEDDING_TEXT = "[" + ",".join(str(x) for x in EMBEDDING) + "]"
 
 SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """
     INSERT INTO identifier_cluster_items
@@ -234,6 +241,7 @@ async def _insert_breaching_identifier_cluster(
                 now,
                 TEST_LABELS,
                 "org-integration-test",
+                EMBEDDING_TEXT,
             )
             await conn.execute(SQL_INSERT_IDENTIFIER_CLUSTER_ITEM, cluster_id, item_id, source_id)
 

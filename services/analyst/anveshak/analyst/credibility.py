@@ -130,7 +130,7 @@ SQL_CONTRADICTION_SOURCES = f"""
       AND s.auto_score_enabled = TRUE
       AND s.credibility_score  > 0
       AND ci.captured_at > $3::timestamptz - INTERVAL '7 days'
-      AND {cluster_eligible_predicate('COALESCE(t.topic_relevance_threshold, $4)')}
+      AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")}
     GROUP BY s.id, s.name, s.credibility_score, s.org_id
     HAVING COUNT(DISTINCT ci.id) >= $2
 """  # nosec B608 - interpolates module constants only, never input

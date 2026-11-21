@@ -36,8 +36,13 @@ SQL_CLUSTER = """
 
 
 async def _item_with_phone(db_pool, topic_id: str, source_id: str) -> None:
+    # Embedded, so the identifier gate admits it as an item clustering reads.
     item_id = await insert_content_item(
-        db_pool, topic_id, source_id, f"Call {PHONE} for guaranteed returns {uuid.uuid4()}"
+        db_pool,
+        topic_id,
+        source_id,
+        f"Call {PHONE} for guaranteed returns {uuid.uuid4()}",
+        embedding=[1.0] + [0.0] * 383,
     )
     async with db_pool.acquire() as conn:
         await conn.execute(

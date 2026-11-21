@@ -62,6 +62,18 @@ SQL_EARLIER_SIGNAL_EVIDENCE = """
       AND created_at <= $3::timestamptz
 """
 
+
+def adds_new_source(count: int, earlier_counts: list[int]) -> bool:
+    """True when count is more sources than any earlier signal on the cluster reported.
+
+    A signal reports how many sources confirm a cluster, so the same count
+    again is the same confirmation and a lower one is none (#73). Every
+    engine that counts sources reads its own key from its own evidence and
+    passes the integers here, so they share one rule and none of the JSON.
+    """
+    return not earlier_counts or count > max(earlier_counts)
+
+
 SQL_DUPLICATE_TOPIC_SIGNAL_CHECK = """
     SELECT id FROM signals
     WHERE topic_id = $1

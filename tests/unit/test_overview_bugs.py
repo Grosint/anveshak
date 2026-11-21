@@ -211,8 +211,12 @@ class TestIdentifierClusterCycleCallSite:
             await _run_identifier_cluster_cycle(pool)
 
         # Find the execute call for INSERT INTO identifier_cluster_items
+        from anveshak.analyst.scheduler import SQL_INSERT_IDENTIFIER_CLUSTER_ITEM
+
         insert_calls = [
-            c for c in conn.execute.call_args_list if "identifier_cluster_items" in str(c)
+            c
+            for c in conn.execute.call_args_list
+            if c.args[0] == SQL_INSERT_IDENTIFIER_CLUSTER_ITEM
         ]
         assert len(insert_calls) >= 1, "Must INSERT into identifier_cluster_items"
         # Each INSERT call should have SQL + 3 params (not 4)

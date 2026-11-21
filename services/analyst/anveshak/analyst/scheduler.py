@@ -46,7 +46,7 @@ configure_logging("analyst-scheduler")
 configure_tracing("analyst-scheduler")
 from prometheus_client import generate_latest
 
-from .clustering import run_clustering
+from .clustering import cluster_eligible_predicate, run_clustering, topic_items_predicate
 from .dedup import detect_near_duplicates, upsert_near_duplicates
 from .discovery import (  # noqa: E501
     discover_entity_sources,
@@ -655,13 +655,27 @@ _ENGINE_C_TYPES = (
     "IFSC",
 )
 
-SQL_UNCLUSTERED_IDENTIFIERS = """
+# The topic's identifiers, read from the items clustering reads: every item in
+# the topic, backfilled ones included, that is embedded, fully translated, not
+# low_quality (rule 13) and clears the topic's relevance gate, which every
+# consumer applies (learned/references/quality-gate-all-consumers.md). Without
+# them a handle quoted in two off-topic articles fired a signal. An item still
+# being translated is postponed, not lost: NOT EXISTS picks it up once it is
+# complete. A backfilled item is clustered under the topic it was linked into
+# ($1), not the topic that collected it. Backfill matches by embedding alone,
+# so an item of another organisation is never read: its identifiers and source
+# would otherwise reach this organisation's clusters and signal evidence.
+# $3 is the default relevance threshold.
+SQL_UNCLUSTERED_IDENTIFIERS = f"""
     SELECT ee.entity_type, ee.entity_text, ee.confidence,
            ee.content_item_id, ci.source_id, ci.captured_at,
-           ci.topic_id
+           $1 AS topic_id
     FROM extracted_entities ee
     JOIN content_items ci ON ci.id = ee.content_item_id
-    WHERE ci.topic_id = $1
+    JOIN topics t ON t.id = $1
+    WHERE {topic_items_predicate("$1")}
+      AND ci.org_id = t.org_id
+      AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $3)")}
       AND ee.entity_type = ANY($2)
       AND NOT EXISTS (
           SELECT 1 FROM identifier_cluster_items ici
@@ -670,11 +684,11 @@ SQL_UNCLUSTERED_IDENTIFIERS = """
                 SELECT ic.id FROM identifier_clusters ic
                 WHERE ic.identifier_type = ee.entity_type
                   AND ic.identifier_value = ee.entity_text
-                  AND ic.topic_id = ci.topic_id
+                  AND ic.topic_id = $1
             )
       )
     LIMIT 1000
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_EXISTING_IDENTIFIER_CLUSTERS = """
     SELECT id, identifier_type, identifier_value
@@ -700,20 +714,29 @@ SQL_UPSERT_IDENTIFIER_CLUSTER = """
     RETURNING id
 """
 
-SQL_RECOUNT_IDENTIFIER_CLUSTER = """
+# Counts only the items that are still eligible. An item that apply_verdict
+# downgrades, or a re-score drops under the gate, keeps its row, so it counts
+# again if it ever becomes eligible, but its source no longer confirms the
+# identifier. check_identifier_signals recounts every active cluster the same
+# way before it decides a breach. $4 is the default relevance threshold.
+SQL_RECOUNT_IDENTIFIER_CLUSTER = f"""
     UPDATE identifier_clusters ic
     SET source_count       = counts.source_count,
         content_item_count = counts.content_item_count,
         first_seen_at      = LEAST(ic.first_seen_at, $2),
         last_seen_at       = GREATEST(ic.last_seen_at, $3)
     FROM (
-        SELECT COUNT(DISTINCT source_id)       AS source_count,
-               COUNT(DISTINCT content_item_id) AS content_item_count
-        FROM identifier_cluster_items
-        WHERE identifier_cluster_id = $1
+        SELECT COUNT(DISTINCT ici.source_id)       AS source_count,
+               COUNT(DISTINCT ici.content_item_id) AS content_item_count
+        FROM identifier_cluster_items ici
+        JOIN identifier_clusters c ON c.id = ici.identifier_cluster_id
+        JOIN topics t ON t.id = c.topic_id
+        JOIN content_items ci ON ci.id = ici.content_item_id
+        WHERE ici.identifier_cluster_id = $1
+          AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")}
     ) counts
     WHERE ic.id = $1
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """
     INSERT INTO identifier_cluster_items (
@@ -742,6 +765,7 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
                     SQL_UNCLUSTERED_IDENTIFIERS,
                     topic_id,
                     list(_ENGINE_C_TYPES),
+                    settings.topic_relevance_threshold,
                 )
 
             if not rows:
@@ -815,7 +839,11 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
                                 item.source_id,
                             )
                         await conn.execute(
-                            SQL_RECOUNT_IDENTIFIER_CLUSTER, cluster_id, first_seen, last_seen
+                            SQL_RECOUNT_IDENTIFIER_CLUSTER,
+                            cluster_id,
+                            first_seen,
+                            last_seen,
+                            settings.topic_relevance_threshold,
                         )
 
                         total += 1

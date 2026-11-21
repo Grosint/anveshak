@@ -768,3 +768,187 @@ class TestBuildIdentifierSignalLabels:
         from anveshak.analyst.identifier_signals import SQL_BREACHING_IDENTIFIER_CLUSTERS
 
         assert "AS synthetic" in SQL_BREACHING_IDENTIFIER_CLUSTERS
+
+
+# ===========================================================================
+# Fire only on new evidence (#73 for Engine C)
+# ===========================================================================
+
+
+class TestAddsNewSource:
+    """The one rule both engines use to decide whether a count is new evidence."""
+
+    def test_no_earlier_signal_fires(self):
+        from anveshak.analyst.signal_writer import adds_new_source
+
+        assert adds_new_source(2, []) is True
+
+    def test_an_equal_count_does_not_fire(self):
+        from anveshak.analyst.signal_writer import adds_new_source
+
+        assert adds_new_source(2, [2]) is False
+
+    def test_a_lower_count_does_not_fire(self):
+        from anveshak.analyst.signal_writer import adds_new_source
+
+        assert adds_new_source(2, [3, 1]) is False
+
+    def test_a_higher_count_fires(self):
+        from anveshak.analyst.signal_writer import adds_new_source
+
+        assert adds_new_source(4, [2, 3]) is True
+
+
+class TestEarlierIdentifierSourceCounts:
+    def test_sql_keys_on_identifier_cluster_id_up_to_the_reference(self):
+        from anveshak.analyst.identifier_signals import SQL_EARLIER_IDENTIFIER_SIGNAL_EVIDENCE
+
+        sql = SQL_EARLIER_IDENTIFIER_SIGNAL_EVIDENCE
+        assert "evidence->>'identifier_cluster_id' = $1" in sql
+        assert "signal_type = 'identifier_convergence'" in sql
+        assert "created_at <= $2" in sql
+
+    @pytest.mark.asyncio
+    async def test_reads_source_count_and_skips_a_non_integer(self):
+        from anveshak.analyst.identifier_signals import earlier_identifier_source_counts
+
+        conn = AsyncMock()
+        conn.fetchrow.return_value = {
+            "evidence": [
+                {"identifier_cluster_id": "ic-1", "source_count": 2},
+                {"identifier_cluster_id": "ic-1", "source_count": "3"},
+                {"identifier_cluster_id": "ic-1"},
+                "not a dict",
+            ]
+        }
+
+        counts = await earlier_identifier_source_counts(conn, "ic-1", datetime.now(timezone.utc))
+        assert counts == [2]
+
+
+class TestFireIdentifierSignalNewEvidence:
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.identifier_signals.analyst_signals_fired_total")
+    async def test_unchanged_source_count_inserts_nothing(self, mock_metric):
+        """Outside the 24h window, the same count an earlier signal reported is no news."""
+        from anveshak.analyst.identifier_signals import fire_identifier_signal
+
+        conn = AsyncMock()
+        conn.fetchrow.side_effect = [
+            None,  # outside the 24h window
+            {"evidence": [{"identifier_cluster_id": "ic-1", "source_count": 2}]},
+        ]
+
+        result = await fire_identifier_signal(
+            conn=conn,
+            topic_id="t-1",
+            identifier_cluster_id="ic-1",
+            identifier_type="X_HANDLE",
+            identifier_value="narendramodi",
+            source_count=2,
+            sources=["rss:a", "rss:b"],
+            content_item_count=2,
+            synthetic=False,
+            identifier_signal_threshold=2,
+            now=datetime.now(timezone.utc),
+        )
+        assert result is None
+        conn.execute.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.identifier_signals.analyst_signals_fired_total")
+    async def test_a_new_source_fires(self, mock_metric):
+        from anveshak.analyst.identifier_signals import fire_identifier_signal
+
+        conn = AsyncMock()
+        conn.fetchrow.side_effect = [
+            None,
+            {"evidence": [{"identifier_cluster_id": "ic-1", "source_count": 2}]},
+        ]
+
+        result = await fire_identifier_signal(
+            conn=conn,
+            topic_id="t-1",
+            identifier_cluster_id="ic-1",
+            identifier_type="X_HANDLE",
+            identifier_value="narendramodi",
+            source_count=3,
+            sources=["rss:a", "rss:b", "rss:c"],
+            content_item_count=3,
+            synthetic=False,
+            identifier_signal_threshold=2,
+            now=datetime.now(timezone.utc),
+        )
+        assert result is not None
+        conn.execute.assert_awaited_once()
+
+
+class TestCheckIdentifierSignalsRecount:
+    """The breach decision always uses a count of eligible items only."""
+
+    def test_recount_sql_counts_eligible_items_only(self):
+        from anveshak.analyst.clustering import cluster_eligible_predicate
+        from anveshak.analyst.identifier_signals import SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS
+
+        assert (
+            cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $1)")
+            in SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS
+        )
+        assert "t.status = 'active'" in SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS
+
+    @pytest.mark.asyncio
+    async def test_recount_runs_before_the_breach_query(self):
+        from anveshak.analyst.identifier_signals import (
+            SQL_BREACHING_IDENTIFIER_CLUSTERS,
+            SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS,
+            check_identifier_signals,
+        )
+        from anveshak.analyst.settings import settings
+
+        pool, conn = _make_pool_and_conn()
+        order: list[str] = []
+
+        async def _execute(sql, *args):
+            if sql == SQL_RECOUNT_ACTIVE_IDENTIFIER_CLUSTERS:
+                order.append("recount")
+                assert args == (settings.topic_relevance_threshold,)
+            return "UPDATE 0"
+
+        async def _fetch(sql, *args):
+            if sql == SQL_BREACHING_IDENTIFIER_CLUSTERS:
+                order.append("breach")
+            return []
+
+        conn.execute.side_effect = _execute
+        conn.fetch.side_effect = _fetch
+
+        await check_identifier_signals(pool, AsyncMock())
+        assert order == ["recount", "breach"]
+
+
+class TestCheckIdentifierSignalsUnchangedEvidence:
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.identifier_signals.analyst_signals_fired_total")
+    async def test_does_not_fire_again_25h_later_on_the_same_sources(self, mock_metric):
+        """The 24h window has passed, but the earlier signal reported the same two sources."""
+        from anveshak.analyst.identifier_signals import check_identifier_signals
+
+        pool, conn = _make_pool_and_conn()
+        conn.fetch.side_effect = [
+            [_cluster_row("ic-1", source_count=2, content_item_count=2)],
+            [_source_row("a", "rss"), _source_row("b", "rss")],
+        ]
+        conn.fetchrow.side_effect = [
+            None,  # no signal in the 24h before the reference time
+            {"evidence": [{"identifier_cluster_id": "ic-1", "source_count": 2}]},
+        ]
+        broadcast = AsyncMock()
+
+        fired = await check_identifier_signals(pool, broadcast)
+
+        assert fired == 0
+        broadcast.assert_not_awaited()
+        insert_calls = [
+            c for c in conn.execute.call_args_list if "INSERT INTO signals" in c.args[0]
+        ]
+        assert insert_calls == []
