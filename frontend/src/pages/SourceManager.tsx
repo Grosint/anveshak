@@ -47,6 +47,20 @@ function HealthBadge({ status }: { status: HealthStatus }) {
   )
 }
 
+// A source a search adapter registered: an account a keyword search returned.
+// It has no topic link by design, so it gets a neutral badge, not the
+// "No topics" warning, which would say it is never collected (ADR 0014).
+function DiscoveredBadge() {
+  return (
+    <span
+      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-anveshak-accent/15 text-anveshak-accent"
+      title="Found by a topic's keyword search, not added by an analyst. Collected through that search, so it needs no topic link."
+    >
+      Discovered
+    </span>
+  )
+}
+
 // ── Filter bar ───────────────────────────────────────────────────────────────
 
 type FilterValue = 'all' | HealthStatus
@@ -128,10 +142,14 @@ function SourceRow({ source, onSelect, isSelected, warningCount }: SourceRowProp
         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
           <PlatformBadge platform={source.platform} />
           <HealthBadge status={source.health_status} />
-          {source.topic_links_count === 0 && (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400" title="Not linked to any topic — this source will not be scraped">
-              No topics
-            </span>
+          {source.discovered ? (
+            <DiscoveredBadge />
+          ) : (
+            source.topic_links_count === 0 && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400" title="Not linked to any topic — this source will not be scraped">
+                No topics
+              </span>
+            )
           )}
           {warningCount > 0 && (
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-signal-high/20 text-signal-high">
@@ -310,10 +328,14 @@ function DetailPanel({
         <div className="flex items-center gap-2 mb-1 flex-wrap">
           <PlatformBadge platform={source.platform} />
           <HealthBadge status={source.health_status} />
-          {source.topic_links_count === 0 && (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400">
-              Not linked to any topic
-            </span>
+          {source.discovered ? (
+            <DiscoveredBadge />
+          ) : (
+            source.topic_links_count === 0 && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400">
+                Not linked to any topic
+              </span>
+            )
           )}
           {warningCount > 0 && (
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-signal-high/20 text-signal-high">

@@ -100,3 +100,43 @@ describe('Seam 9: Delete 409 error parsing (R9)', () => {
     })
   })
 })
+
+// ── Discovered sources (ADR 0014) ─────────────────────────────────────
+
+describe('A discovered source is not flagged as unlinked', () => {
+  it('shows Discovered, not the No topics warning, for an account search found', async () => {
+    const source = makeSource({
+      id: 'src-x',
+      name: '@border_watch (Border Watch)',
+      platform: 'twitter',
+      url_or_handle: 'https://x.com/i/user/42',
+      topic_links_count: 0,
+      discovered: true,
+    })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => {
+      expect(screen.getByText('@border_watch (Border Watch)')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Discovered')).toBeInTheDocument()
+    expect(screen.queryByText('No topics')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('@border_watch (Border Watch)'))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /delete source/i })).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Not linked to any topic')).not.toBeInTheDocument()
+  })
+
+  it('still warns about an unlinked source an analyst registered', async () => {
+    const source = makeSource({ id: 'src-rss', name: 'Lonely Feed', topic_links_count: 0 })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => {
+      expect(screen.getByText('No topics')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Discovered')).not.toBeInTheDocument()
+  })
+})

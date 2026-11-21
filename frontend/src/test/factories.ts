@@ -64,6 +64,7 @@ export function makeSource(overrides?: Partial<Source>): Source {
     last_checked_at: new Date().toISOString(),
     topic_links_count: 1,
     report_warning_count: 0,
+    discovered: false,
     ...overrides,
   }
 }

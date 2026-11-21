@@ -18,6 +18,8 @@ export interface Source {
   last_checked_at: string | null
   topic_links_count: number
   report_warning_count: number
+  /** Registered by a search adapter, not an analyst; no topic link by design (ADR 0014). */
+  discovered: boolean
 }
 
 export interface HealthCheckResult {
