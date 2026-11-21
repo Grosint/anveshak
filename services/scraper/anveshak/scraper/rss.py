@@ -57,10 +57,12 @@ from .clean import usable_title
 from .fetch import (
     BROWSER_UA,
     BodyExtension,
+    BodyFormat,
     FetchedArticle,
     check_robots_allowed,
     fetch_article,
     fetch_html,
+    is_pdf_url,
 )
 from .liveblog import looks_like_live_page, parse_live_blog
 from .publication_time import (
@@ -142,6 +144,10 @@ class RssItem:
     # articleBody. Stored in the labels beside body_source; None for a body
     # that is what the page showed, and for every feed body.
     body_extension: Optional[BodyExtension] = None
+    # BODY_FORMAT_PDF when raw_text was read out of a PDF the entry linked.
+    # Stored in the labels beside body_source; None for a web page body and for
+    # every feed body.
+    body_format: Optional[BodyFormat] = None
     # The latest time the feed gives for the entry, the later of published and
     # updated. Only the change stamp a poll compares with what it stored, never
     # the Publication Time. None when the feed gives no date.
@@ -364,6 +370,11 @@ async def _fetch_article(
             log.info("rss.article_fetch_disallowed", url=url, reason="robots.txt")
             return FetchedArticle(text=None, html=None)
         if document_only:
+            if is_pdf_url(url):
+                # A PDF has no markup to read a date from, and fetching it as a
+                # page would download the whole document for nothing. The
+                # date reader logs the unknown date.
+                return FetchedArticle(text=None, html=None)
             return FetchedArticle(text=None, html=await fetch_html(url))
         return await fetch_article(url)
     except Exception as exc:
@@ -525,6 +536,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
     fallback_reason: Optional[FallbackReason] = None
     source = BODY_SOURCE_FEED
     extension: Optional[BodyExtension] = None
+    body_format: Optional[BodyFormat] = None
 
     needs_body, needs_date = _entry_needs_fetch(item)
     # A live page is fetched even when the feed gave a body and a date, since
@@ -554,6 +566,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
                 body = fetched
                 source = BODY_SOURCE_PAGE
                 extension = article.body_extension
+                body_format = article.body_format
             else:
                 fallback = True
                 fallback_reason = reason
@@ -586,6 +599,7 @@ async def _resolve_item(item: RssItem, limiter: _RateLimiter) -> list[RssItem]:
             fallback_reason=fallback_reason,
             body_source=source,
             body_extension=extension,
+            body_format=body_format,
         )
     ]
 

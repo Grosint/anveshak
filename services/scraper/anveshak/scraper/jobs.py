@@ -39,7 +39,7 @@ from .derive import derive_content
 from .fetch import (
     FetchedArticle,
     article_fetch_budget_s,
-    body_extension_labels,
+    body_labels,
     check_robots_allowed,
     create_tor_crawler,
     extract_article_links,
@@ -335,7 +335,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                {**_LABELS, **body_extension_labels(article.body_extension)},
+                {**_LABELS, **body_labels(article.body_extension, article.body_format)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -421,7 +421,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                                     cred_score,
                                 )
                                 await _mark_url_seen(redis, link_url)
-                                if content_item_id and settings.media_download_enabled:
+                                if content_item_id and _wants_page_media(accepted, link_url):
                                     await _download_page_media(
                                         page_url=link_url,
                                         topic_id=topic_id,
@@ -464,7 +464,7 @@ async def scrape_topic(ctx: dict, topic_id: str) -> int:
                     if settings.scraper_default_delay_s > 0:
                         await asyncio.sleep(settings.scraper_default_delay_s)
 
-                    if content_item_id and settings.media_download_enabled:
+                    if content_item_id and _wants_page_media(accepted, url):
                         await _download_page_media(
                             page_url=url,
                             topic_id=topic_id,
@@ -547,7 +547,7 @@ async def _store_rss_item(
             _content_labels(
                 **publication_time_signal_labels(item.published_at_signal),
                 **{BODY_SOURCE_LABEL: item.body_source},
-                **body_extension_labels(item.body_extension),
+                **body_labels(item.body_extension, item.body_format),
             ),
             derived.verdict.quality,
             derived.verdict.gate,
@@ -763,7 +763,7 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
                 credibility_score,
                 now,
                 now,
-                {**_DARKWEB_LABELS, **body_extension_labels(article.body_extension)},
+                {**_DARKWEB_LABELS, **body_labels(article.body_extension, article.body_format)},
                 derived.verdict.quality,
                 derived.verdict.gate,
                 derived.verdict.ruleset,
@@ -862,6 +862,25 @@ async def scrape_darkweb_topic(ctx: dict, topic_id: str) -> int:
         inserted=counter["inserted"],
     )
     return counter["inserted"]
+
+
+def _wants_page_media(article: FetchedArticle, url: str) -> bool:
+    """Whether to mine the stored page's markup for images and videos.
+
+    A PDF has no markup to mine, and re-fetching it as a page would download
+    the whole document again for nothing, so it is skipped and the skip logged.
+    """
+    if not settings.media_download_enabled:
+        return False
+    if article.body_format is not None:
+        log.info(
+            "scraper.media_skipped",
+            url=url,
+            reason="body is not a web page",
+            body_format=article.body_format,
+        )
+        return False
+    return True
 
 
 async def _download_page_media(

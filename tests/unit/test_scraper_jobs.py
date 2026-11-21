@@ -3,6 +3,7 @@
 pytest.mark.unit — no external dependencies, no DB, no network.
 """
 
+import dataclasses
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -733,3 +734,108 @@ class TestRobotsPerLink:
         assert [c.args[0] for c in mock_fetch_article.await_args_list] == [
             "https://example.com/news/b"
         ]
+
+
+class TestPdfArticleStored:
+    """A PDF read by fetch_article is stored like a page, labelled as a PDF."""
+
+    @staticmethod
+    def _ctx(source_url: str):
+        source = _make_fake_record(
+            {"id": "src-1", "url_or_handle": source_url, "credibility_score": 0.8}
+        )
+        conn = AsyncMock()
+        conn.fetchrow = AsyncMock(
+            side_effect=[{"id": "topic-1", "org_id": "org-1"}, {"id": "content-item-1"}]
+        )
+        conn.fetch = AsyncMock(return_value=[source])
+        redis = AsyncMock()
+        redis.get = AsyncMock(return_value=None)
+        return {"db_pool": _make_pool_mock(conn), "redis": redis}, conn
+
+    @staticmethod
+    def _labels(conn: AsyncMock) -> dict:
+        insert = conn.fetchrow.call_args_list[1]
+        return next(a for a in insert.args if isinstance(a, dict) and "classification" in a)
+
+    _PDF = FetchedArticle(
+        text="Circular on payment fraud reporting by regulated entities. " + _ARTICLE_TAIL,
+        html=None,
+        title="RBI Circular 42",
+        body_format="pdf",
+    )
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_a_followed_pdf_link_is_stored_with_its_format_and_no_media_scan(self):
+        ctx, conn = self._ctx("https://example.com/press")
+        media = AsyncMock()
+
+        with (
+            patch("anveshak.scraper.jobs.settings.scraper_follow_links", True),
+            patch("anveshak.scraper.jobs.settings.media_download_enabled", True),
+            patch("anveshak.scraper.jobs.settings.scraper_url_seen_enabled", False),
+            patch("anveshak.scraper.jobs.settings.scraper_per_domain_delay_s", 0),
+            patch("anveshak.scraper.jobs.settings.scraper_per_domain_jitter_s", 0),
+            patch(
+                "anveshak.scraper.jobs.check_robots_allowed",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "anveshak.scraper.jobs.fetch_html",
+                new_callable=AsyncMock,
+                return_value='<a href="/docs/circular-42.pdf">Circular</a>',
+            ),
+            patch(
+                "anveshak.scraper.jobs.fetch_article",
+                new_callable=AsyncMock,
+                return_value=self._PDF,
+            ) as fetch,
+            patch("anveshak.scraper.jobs._download_page_media", new=media),
+            patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock),
+        ):
+            inserted = await scrape_topic(ctx, "topic-1")
+
+        assert inserted == 1
+        assert fetch.call_args.args[0] == "https://example.com/docs/circular-42.pdf"
+        assert self._labels(conn)["body_format"] == "pdf"
+        media.assert_not_called()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("scrape_direct_article_mode")
+    async def test_a_pdf_source_is_stored_with_its_format_and_no_media_scan(self):
+        ctx, conn = self._ctx("https://example.com/docs/circular-42.pdf")
+        media = AsyncMock()
+
+        with (
+            patch("anveshak.scraper.jobs.settings.media_download_enabled", True),
+            patch(
+                "anveshak.scraper.jobs.fetch_article",
+                new_callable=AsyncMock,
+                return_value=self._PDF,
+            ),
+            patch("anveshak.scraper.jobs._download_page_media", new=media),
+            patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock),
+        ):
+            inserted = await scrape_topic(ctx, "topic-1")
+
+        assert inserted == 1
+        assert self._labels(conn)["body_format"] == "pdf"
+        media.assert_not_called()
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("scrape_direct_article_mode")
+    async def test_a_web_page_carries_no_format_label(self):
+        ctx, conn = self._ctx("https://example.com/news/story")
+        page = dataclasses.replace(self._PDF, html="<html></html>", body_format=None)
+
+        with (
+            patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock, return_value=page),
+            patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock),
+        ):
+            await scrape_topic(ctx, "topic-1")
+
+        assert "body_format" not in self._labels(conn)

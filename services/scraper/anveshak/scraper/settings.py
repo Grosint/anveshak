@@ -16,6 +16,12 @@ class ScraperSettings(BaseSettings):
     # A redirect chain is walked hop by hop, each hop revalidated, so this
     # bounds how long an outlet can keep a worker walking before we give up.
     scraper_max_redirects: int = 5
+    # Bounds on the text read out of one PDF. A small compressed PDF can
+    # inflate to any length of text, so the read stops at whichever is met
+    # first. Each bound has its own purpose: pages bound the parse time,
+    # characters bound what is stored and analysed.
+    scraper_pdf_max_pages: int = 500
+    scraper_pdf_max_chars: int = 1_000_000
     # Page-level address guard inside the Crawl4AI browser. Off only where a
     # deployment relies on egress policy instead; see ADR 0005.
     scraper_browser_address_guard: bool = True

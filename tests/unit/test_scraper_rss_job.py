@@ -511,6 +511,31 @@ class TestItemsStoredAsRead:
         assert labels["publication_time_signal"] == "feed_published"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("body_format", "expected"), [("pdf", "pdf"), (None, None)])
+    @patch("anveshak.scraper.jobs.enqueue_analyse_content", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
+    async def test_labels_record_a_body_read_from_a_pdf(
+        self, mock_iter, _enqueue, body_format, expected
+    ):
+        from dataclasses import replace
+
+        from anveshak.scraper.jobs import poll_rss_sources
+
+        item = replace(
+            _rss_item("A body.", "https://a.com/1.pdf"),
+            body_source="page",
+            body_format=body_format,
+        )
+        mock_iter.side_effect = _yields([item])
+        inner_conn = self._inserting_conn()
+
+        assert await poll_rss_sources(_job_ctx(inner_conn), "topic-1") == 1
+
+        labels = inner_conn.fetchrow.call_args.args[13]
+        assert labels.get("body_format") == expected
+        assert ("body_format" in labels) is (expected is not None)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("extension", "expected"), [("jsonld_free", "jsonld_free"), (None, None)]
     )

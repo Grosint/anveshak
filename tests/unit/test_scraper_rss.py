@@ -460,6 +460,54 @@ def test_a_feed_fallback_never_claims_an_extension():
 
 
 @pytest.mark.unit
+def test_an_entry_linking_a_pdf_records_that_its_body_is_a_pdf():
+    """An analyst must be able to tell an item read out of a PDF apart."""
+    from anveshak.scraper.fetch import FetchedArticle
+
+    page = FetchedArticle(text=_PAGE_BODY, html=None, body_format="pdf")
+    items, _, _ = _resolve_entry(_TEASER, page)
+
+    assert items[0].body_source == "page"
+    assert items[0].body_format == "pdf"
+
+
+@pytest.mark.unit
+def test_a_feed_fallback_never_claims_the_pdf_format():
+    from anveshak.scraper.fetch import FetchedArticle
+
+    page = FetchedArticle(text="Too short.", html=None, body_format="pdf")
+    items, _, _ = _resolve_entry(_TEASER, page)
+
+    assert items[0].body_source == "feed"
+    assert items[0].body_format is None
+
+
+@pytest.mark.unit
+def test_a_pdf_entry_needing_only_a_date_fetches_nothing():
+    """A PDF has no markup to read a date from, so its bytes are not fetched as a page."""
+    from anveshak.scraper import rss as rss_module
+
+    fetch_html = AsyncMock()
+
+    async def _run():
+        with (
+            patch.object(
+                rss_module, "validate_external_url_resolved", AsyncMock(return_value=True)
+            ),
+            patch.object(rss_module, "check_robots_allowed", AsyncMock(return_value=True)),
+            patch.object(rss_module, "fetch_html", new=fetch_html),
+        ):
+            return await rss_module._fetch_article(
+                "https://example.com/circular.pdf", AsyncMock(), document_only=True
+            )
+
+    article = asyncio.run(_run())
+
+    fetch_html.assert_not_called()
+    assert article.html is None and article.text is None
+
+
+@pytest.mark.unit
 def test_a_feed_carrying_the_whole_article_is_not_fetched():
     """A 1200-character content:encoded body is the article; no browser opens."""
     _feed_with_body = f"""<?xml version="1.0" encoding="UTF-8"?>

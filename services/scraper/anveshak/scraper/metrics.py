@@ -106,6 +106,7 @@ class Extractor(StrEnum):
     TRAFILATURA = "trafilatura"  # trafilatura over the browser-rendered HTML
     PRUNED_MARKDOWN = "pruned_markdown"  # Crawl4AI fit_markdown, when trafilatura found none
     HTTPX_TRAFILATURA = "httpx_trafilatura"  # trafilatura over HTML fetched without a browser
+    PDF = "pdf"  # PyMuPDF over a PDF fetched without a browser
     NONE = "none"  # no body at all
 
 

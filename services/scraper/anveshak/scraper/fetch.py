@@ -36,6 +36,7 @@ from anveshak.net.url_safety import (
 
 from .jsonld import collapse_spaces, free_article_body
 from .metrics import Extractor, scraper_body_extended_total, scraper_extractor_used_total
+from .pdf_extract import fetch_pdf_document
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -506,6 +507,12 @@ BodyExtension = Literal["jsonld_free"]
 BODY_EXTENSION_LABEL: Final = "body_extension"
 BODY_EXTENSION_JSONLD_FREE: Final[BodyExtension] = "jsonld_free"
 
+# The format of the document a body was read from, when it was not a web page.
+# Recorded in the labels so an analyst can tell a PDF-derived item apart.
+BodyFormat = Literal["pdf"]
+BODY_FORMAT_LABEL: Final = "body_format"
+BODY_FORMAT_PDF: Final[BodyFormat] = "pdf"
+
 
 @dataclass(frozen=True)
 class ExtractedArticle:
@@ -544,18 +551,36 @@ class FetchedArticle:
 
     body_extension is where part of text came from other than the rendered
     page, as ExtractedArticle has it, so the writer records it in the labels.
+
+    body_format is BODY_FORMAT_PDF when text was read out of a PDF, which also
+    leaves html None, and None for a web page. The writer records it in the
+    labels.
     """
 
     text: Optional[str]
     html: Optional[str]
     title: Optional[str] = None
     body_extension: Optional[BodyExtension] = None
+    body_format: Optional[BodyFormat] = None
 
 
-def body_extension_labels(extension: Optional[BodyExtension]) -> dict[str, str]:
-    """The body_extension label for a body completed from outside the rendered
-    page, or no label at all for a body that is what the page showed."""
-    return {BODY_EXTENSION_LABEL: extension} if extension is not None else {}
+# Every label that describes a row's body rather than its source. A rewrite of
+# the row drops all of them before merging the new body's own.
+BODY_LABEL_KEYS: Final = (BODY_EXTENSION_LABEL, BODY_FORMAT_LABEL)
+
+
+def body_labels(
+    extension: Optional[BodyExtension], body_format: Optional[BodyFormat]
+) -> dict[str, str]:
+    """The labels a writer records for a body: body_extension when part of it
+    came from outside the rendered page, body_format when it was read from a
+    PDF. A body that is what a web page showed has neither."""
+    labels: dict[str, str] = {}
+    if extension is not None:
+        labels[BODY_EXTENSION_LABEL] = extension
+    if body_format is not None:
+        labels[BODY_FORMAT_LABEL] = body_format
+    return labels
 
 
 def _strip_site_name(title: str, sitename: Optional[str]) -> str:
@@ -806,6 +831,36 @@ async def _extract_from_browser(
     return None
 
 
+async def _fetch_pdf_article(
+    url: str,
+    *,
+    proxy: Optional[str],
+    guard: Guard,
+    timeout: Optional[int] = None,
+) -> FetchedArticle:
+    """Read a PDF URL as a PDF. The browser renders one as viewer chrome or
+    nothing, and trafilatura finds no article in either.
+
+    The proxy and guard are the ones the HTML path of the same caller uses, so
+    a deployment routing its fetches through Tor routes its PDFs there too.
+    """
+    document = await fetch_pdf_document(url, timeout=timeout, guard=guard, proxy=proxy)
+    if document is None:
+        scraper_extractor_used_total.labels(extractor=Extractor.NONE).inc()
+        return FetchedArticle(text=None, html=None)
+    scraper_extractor_used_total.labels(extractor=Extractor.PDF).inc()
+    return FetchedArticle(
+        text=document.text, html=None, title=document.title, body_format=BODY_FORMAT_PDF
+    )
+
+
+async def _clearnet_pdf_article(url: str) -> FetchedArticle:
+    """_fetch_pdf_article with the clearnet proxy setting the httpx path uses."""
+    return await _fetch_pdf_article(
+        url, proxy=settings.tor_proxy_url, guard=guard_for(settings.tor_proxy_url)
+    )
+
+
 async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None) -> FetchedArticle:
     """Fetch an article with a crawler the caller opened.
 
@@ -819,11 +874,14 @@ async def fetch_article_with_crawler(url: str, crawler: Any, run_cfg: Any = None
     and each of those failing leaves the navigation itself unchecked otherwise.
 
     Extraction order, all from one crawler.arun(): trafilatura over the rendered
-    HTML, then Crawl4AI's pruned markdown, then the guarded httpx path.
+    HTML, then Crawl4AI's pruned markdown, then the guarded httpx path. A PDF
+    URL never reaches the crawler, and is read by PyMuPDF instead.
     """
     if await guard_for(settings.tor_proxy_url)(url) is None:
         log.warning("scraper.fetch_refused", url=url, reason="not an external address")
         return FetchedArticle(text=None, html=None)
+    if is_pdf_url(url):
+        return await _clearnet_pdf_article(url)
 
     try:
         article = await _extract_from_browser(
@@ -871,10 +929,16 @@ async def fetch_article(url: str) -> FetchedArticle:
     A browser that cannot start is logged at error, since every article then
     degrades to httpx. A browser that fails to close after the article was
     read does not throw the article away.
+
+    A PDF URL opens no browser. It is downloaded within
+    scraper_request_timeout_s, which the budget already covers, and read by
+    PyMuPDF within the PDF page and character bounds.
     """
     if await guard_for(settings.tor_proxy_url)(url) is None:
         log.warning("scraper.fetch_refused", url=url, reason="not an external address")
         return FetchedArticle(text=None, html=None)
+    if is_pdf_url(url):
+        return await _clearnet_pdf_article(url)
 
     article: Optional[FetchedArticle] = None
     started = False
@@ -936,7 +1000,7 @@ _SKIP_EXTENSIONS = {
     ".tar",
     ".gz",
 }
-# Note: .pdf removed — PDFs are now fetched and text-extracted by pdf_extract.py
+# Note: .pdf is not skipped. fetch_article reads a PDF link with pdf_extract.py.
 
 
 def extract_article_links(html: str, base_url: str) -> list[str]:
@@ -1108,8 +1172,17 @@ async def fetch_article_via_tor(url: str, crawler: Any, run_cfg: Any = None) -> 
     - The URL must be .onion (DNS leak prevention), and ValueError says so.
     - The httpx fallback routes through the dark web Tor proxy explicitly.
     - It never falls back to a direct, non-Tor fetch.
+
+    A PDF URL is read by PyMuPDF through the same Tor proxy, never the browser.
     """
     validate_onion_url(url)
+    if is_pdf_url(url):
+        return await _fetch_pdf_article(
+            url,
+            proxy=settings.darkweb_tor_proxy_url,
+            guard=proxied_guard,
+            timeout=settings.darkweb_request_timeout_s,
+        )
 
     try:
         article = await _extract_from_browser(

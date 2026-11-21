@@ -206,7 +206,7 @@ class TestCreatePoolWithRetry:
 
 
 class TestScraperPDFDetection:
-    """Scraper must detect PDF URLs and use fetch_pdf_text."""
+    """Scraper must detect PDF URLs and read them with fetch_pdf_document."""
 
     def test_is_pdf_url_function_exists(self):
         """is_pdf_url helper must exist in scraper fetch module."""

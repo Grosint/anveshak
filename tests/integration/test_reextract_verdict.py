@@ -37,9 +37,11 @@ def _script():
     return module
 
 
-def _page_labels(rx, extension=None) -> dict[str, str]:
+def _page_labels(rx, extension=None, body_format=None) -> dict[str, str]:
     """The labels a body fetched from the page gives the rewritten row."""
-    return rx._Body(text=None, title=None, body_extension=extension).labels()
+    return rx._Body(
+        text=None, title=None, body_extension=extension, body_format=body_format
+    ).labels()
 
 
 async def _item_with_entity(db_pool, make_topic, make_source, text: str) -> str:
@@ -119,6 +121,33 @@ async def test_replacement_records_and_clears_a_jsonld_extension(db_pool, make_t
         labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
     assert "body_extension" not in labels
     assert labels["body_source"] == "page"
+    assert labels["classification"] == TEST_LABELS["classification"]
+
+
+async def test_replacement_records_and_clears_the_pdf_format(db_pool, make_topic, make_source):
+    """body_format describes the body it was stored with, never an older one."""
+    rx = _script()
+    item = await _item_with_entity(db_pool, make_topic, make_source, f"old page {uuid.uuid4()}")
+
+    from_pdf = derive_content(f"{BODY} {uuid.uuid4().hex}")
+    assert (
+        await rx._write_replacement(
+            db_pool, item, from_pdf, AsyncMock(), labels=_page_labels(rx, body_format="pdf")
+        )
+        == rx.REPLACED
+    )
+    async with db_pool.acquire() as conn:
+        labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
+    assert labels["body_format"] == "pdf"
+
+    from_page = derive_content(f"{BODY} {uuid.uuid4().hex}")
+    assert (
+        await rx._write_replacement(db_pool, item, from_page, AsyncMock(), labels=_page_labels(rx))
+        == rx.REPLACED
+    )
+    async with db_pool.acquire() as conn:
+        labels = await conn.fetchval("SELECT labels FROM content_items WHERE id = $1", item)
+    assert "body_format" not in labels
     assert labels["classification"] == TEST_LABELS["classification"]
 
 

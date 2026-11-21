@@ -76,10 +76,11 @@ from anveshak.quality_db import apply_verdict
 from anveshak.scraper.body_gate import REFUSED_FETCH_FAILED, REFUSED_PAYWALL, judge_page_body
 from anveshak.scraper.derive import DerivedContent, derive_content
 from anveshak.scraper.fetch import (
-    BODY_EXTENSION_LABEL,
+    BODY_LABEL_KEYS,
     BodyExtension,
+    BodyFormat,
     FetchedArticle,
-    body_extension_labels,
+    body_labels,
 )
 from anveshak.scraper.rss import (
     BODY_SOURCE_LABEL,
@@ -162,9 +163,9 @@ SQL_UPDATE_TEXT = """
         hostility = NULL,
         -- The new body is the fetched page, which the RSS skip reads from the
         -- labels (ADR 0013). Merged, so every other label is kept, except
-        -- body_extension, which describes the old body and is set again only
-        -- when the new body has one.
-        labels = (labels - $9::text) || $8,
+        -- the keys in $9, BODY_LABEL_KEYS, which describe the old body and
+        -- are set again only when the new body has them.
+        labels = (labels - $9::text[]) || $8,
         updated_at = NOW()
     WHERE id = $1
 """
@@ -220,6 +221,7 @@ class _Body:
     title: str | None
     body_source: BodySource = BODY_SOURCE_PAGE
     body_extension: BodyExtension | None = None
+    body_format: BodyFormat | None = None
     refused: FallbackReason | RowRefusal | None = None
     # Set with refused paywall when the stored body is the teaser the walled
     # page shows, so the row is marked low_quality rather than left as it is.
@@ -227,7 +229,10 @@ class _Body:
 
     def labels(self) -> dict[str, str]:
         """The labels a rewritten row takes from this body, merged into its own."""
-        return {BODY_SOURCE_LABEL: self.body_source, **body_extension_labels(self.body_extension)}
+        return {
+            BODY_SOURCE_LABEL: self.body_source,
+            **body_labels(self.body_extension, self.body_format),
+        }
 
 
 def _is_teaser(row: asyncpg.Record, teaser: str) -> bool:
@@ -284,6 +289,7 @@ async def _feed_body(item: Any, row: asyncpg.Record, limiter: Any) -> _Body:
         title=item.title,
         body_source=item.body_source,
         body_extension=item.body_extension,
+        body_format=item.body_format,
     )
 
 
@@ -333,7 +339,12 @@ async def _fetch_body(row: asyncpg.Record, limiter: Any) -> _Body:
             refused=reason or REFUSED_FETCH_FAILED,
             walled_teaser=reason == REFUSED_PAYWALL and _is_teaser(row, teaser),
         )
-    return _Body(text=body, title=article.title, body_extension=article.body_extension)
+    return _Body(
+        text=body,
+        title=article.title,
+        body_extension=article.body_extension,
+        body_format=article.body_format,
+    )
 
 
 async def _write_replacement(
@@ -348,7 +359,7 @@ async def _write_replacement(
 
     The verdict goes through apply_verdict after the text commits, so an
     analysis it enqueues reads the new text. labels are merged into the row's
-    own, after any body_extension it carried is dropped.
+    own, after any body_extension or body_format it carried is dropped.
     """
     try:
         async with pool.acquire() as conn, conn.transaction():
@@ -364,7 +375,7 @@ async def _write_replacement(
                 derived.title,
                 derived.language,
                 labels,
-                BODY_EXTENSION_LABEL,
+                list(BODY_LABEL_KEYS),
             )
     except asyncpg.UniqueViolationError:
         async with pool.acquire() as conn:
