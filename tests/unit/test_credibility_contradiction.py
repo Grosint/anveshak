@@ -254,7 +254,7 @@ class TestContradictionCountsOnlyClusteringEligibleItems:
 
     def test_applies_the_topic_relevance_gate_with_per_topic_override(self) -> None:
         sql = self._sql()
-        assert "JOIN topics t ON t.id = ci.topic_id" in sql
+        assert "JOIN topics t ON t.id = m.topic_id" in sql
         assert "ci.topic_relevance_score >= COALESCE(t.topic_relevance_threshold, $4)" in sql
 
     def test_relevance_gate_matches_clustering_on_null_scores(self) -> None:
@@ -297,7 +297,7 @@ class TestContradictionCountsOnlyClusteringEligibleItems:
 
 @pytest.mark.unit
 def test_contradiction_and_clustering_share_one_eligibility_predicate() -> None:
-    """The contradiction pass judges exactly the items clustering reads."""
+    """The contradiction pass judges exactly the items clustering reads, in the same topic scope."""
     from anveshak.analyst import clustering
     from anveshak.analyst.credibility import SQL_CONTRADICTION_SOURCES
 
@@ -305,6 +305,11 @@ def test_contradiction_and_clustering_share_one_eligibility_predicate() -> None:
         clustering.cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")
         in SQL_CONTRADICTION_SOURCES
     )
+    assert (
+        f"JOIN {clustering.SQL_TOPIC_MEMBERSHIP} m ON m.content_item_id = ci.id"
+        in SQL_CONTRADICTION_SOURCES
+    )
+    assert clustering.SQL_TOPIC_MEMBERSHIP in clustering.topic_items_predicate("$1")
     for sql in (
         clustering.SQL_TOPIC_EMBEDDINGS,
         clustering.SQL_TOPIC_EMBEDDINGS_WINDOWED,
@@ -312,3 +317,4 @@ def test_contradiction_and_clustering_share_one_eligibility_predicate() -> None:
         clustering.SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED,
     ):
         assert clustering.cluster_eligible_predicate("$2") in sql
+        assert clustering.topic_items_predicate("$1") in sql

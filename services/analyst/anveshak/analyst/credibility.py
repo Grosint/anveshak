@@ -32,7 +32,7 @@ import structlog
 from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 
-from .clustering import cluster_eligible_predicate
+from .clustering import SQL_TOPIC_MEMBERSHIP, cluster_eligible_predicate
 from .metrics import analyst_credibility_changes_total
 from .settings import settings
 
@@ -99,26 +99,30 @@ SQL_CROSS_VERIFY_SOURCES = """
 # Contradiction (7.2): sources with a high ratio of unclustered items
 # on topics that have real clusters.
 #
-# Both counts cover only items clustering was able to consider, through the
-# predicate clustering itself filters on (cluster_eligible_predicate).
-# Scope differs: this pass reads an item under its own topic_id only, while
-# clustering also reads items linked through topic_content_items. An item
-# below the topic relevance gate never reaches clustering, so counting it as
-# noise penalises a general outlet for every off-topic article it publishes.
-# The relevance threshold is the per-topic override, else $4, the global
-# default: the same rule as relevance.resolve_threshold.
+# Both counts cover only items clustering was able to consider, read in the
+# topics clustering reads them in. Scope and eligibility both come from
+# clustering's own definitions: SQL_TOPIC_MEMBERSHIP pairs an item with the
+# topic that collected it and with every topic backfill linked it to, and
+# cluster_eligible_predicate admits it under that topic. An item below the
+# topic relevance gate never reaches clustering, so counting it as noise
+# penalises a general outlet for every off-topic article it publishes.
+# The relevance threshold is the per-topic override of the topic the item is
+# read under, else $4, the global default: the same rule as
+# relevance.resolve_threshold. An item read under two clustered topics is
+# still one item, so both counts are DISTINCT.
 SQL_CONTRADICTION_SOURCES = f"""
     SELECT
         s.id              AS source_id,
         s.name            AS source_name,
         s.credibility_score,
         s.org_id,
-        COUNT(*) FILTER (WHERE ci.narrative_cluster_id IS NULL) AS noise_count,
-        COUNT(*)                                                 AS total_count
+        COUNT(DISTINCT ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL) AS noise_count,
+        COUNT(DISTINCT ci.id)                                                 AS total_count
     FROM content_items ci
     JOIN sources s ON s.id = ci.source_id
-    JOIN topics t ON t.id = ci.topic_id
-    WHERE ci.topic_id IN (
+    JOIN {SQL_TOPIC_MEMBERSHIP} m ON m.content_item_id = ci.id
+    JOIN topics t ON t.id = m.topic_id
+    WHERE t.id IN (
         SELECT DISTINCT topic_id
         FROM narrative_clusters
         WHERE item_count >= $1
@@ -128,7 +132,7 @@ SQL_CONTRADICTION_SOURCES = f"""
       AND ci.captured_at > $3::timestamptz - INTERVAL '7 days'
       AND {cluster_eligible_predicate('COALESCE(t.topic_relevance_threshold, $4)')}
     GROUP BY s.id, s.name, s.credibility_score, s.org_id
-    HAVING COUNT(*) >= $2
+    HAVING COUNT(DISTINCT ci.id) >= $2
 """  # nosec B608 - interpolates module constants only, never input
 
 _CHANGED_BY = "analyst.auto_credibility"

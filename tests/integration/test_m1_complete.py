@@ -9,6 +9,7 @@ These tests exercise the full credibility feedback loop end-to-end:
 
 import uuid
 
+import asyncpg
 import pytest
 from anveshak.analyst.credibility import (
     clamp_score,
@@ -30,17 +31,17 @@ _UNIT_EMBEDDING = "[" + ",".join(["1"] + ["0"] * 383) + "]"
 # ---------------------------------------------------------------------------
 
 
-async def _get_source_score(conn, source_id: str) -> float:
+async def _get_source_score(conn: asyncpg.Connection, source_id: str) -> float:
     return await conn.fetchval("SELECT credibility_score FROM sources WHERE id = $1", source_id)
 
 
-async def _count_audit_entries(conn, source_id: str) -> int:
+async def _count_audit_entries(conn: asyncpg.Connection, source_id: str) -> int:
     return await conn.fetchval(
         "SELECT COUNT(*) FROM credibility_audit_log WHERE source_id = $1", source_id
     )
 
 
-async def _count_report_warnings(conn, report_id: str, source_id: str) -> int:
+async def _count_report_warnings(conn: asyncpg.Connection, report_id: str, source_id: str) -> int:
     return await conn.fetchval(
         "SELECT COUNT(*) FROM report_source_warnings WHERE report_id=$1 AND source_id=$2",
         report_id,
@@ -49,7 +50,7 @@ async def _count_report_warnings(conn, report_id: str, source_id: str) -> int:
 
 
 async def _insert_cluster(
-    pool, cluster_id: str, topic_id: str, isc: int, item_count: int = 5
+    pool: asyncpg.Pool, cluster_id: str, topic_id: str, isc: int, item_count: int = 5
 ) -> None:
     async with pool.acquire() as conn:
         await conn.execute(
@@ -68,7 +69,7 @@ async def _insert_cluster(
 
 
 async def _insert_content_item_m1(
-    pool,
+    pool: asyncpg.Pool,
     item_id: str,
     topic_id: str,
     source_id: str,
@@ -108,6 +109,18 @@ async def _insert_content_item_m1(
             _UNIT_EMBEDDING,
             relevance_score,
             translation_pending_from,
+        )
+
+
+async def _link_item(pool: asyncpg.Pool, topic_id: str, content_item_id: str) -> None:
+    """Link an item to a topic the way backfill does, through topic_content_items."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO topic_content_items (topic_id, content_item_id, similarity_score, assigned_at)
+               VALUES ($1, $2, 0.9, NOW())
+               ON CONFLICT (topic_id, content_item_id) DO NOTHING""",
+            topic_id,
+            content_item_id,
         )
 
 
@@ -367,6 +380,73 @@ async def test_contradiction_ignores_items_clustering_holds_out(
     async with db_pool.acquire() as conn:
         assert await _get_source_score(conn, source_id) == 50.0
         assert await _count_audit_entries(conn, source_id) == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_contradiction_counts_items_backfill_linked_to_a_clustered_topic(
+    db_pool, make_topic, make_source
+):
+    """An item clustering placed under a topic it was linked to counts for its source.
+
+    Five items collected under topic A stay unclustered. Five more were
+    collected under topic C, which has no clusters, and backfill linked them
+    to A, where clustering placed them. Read under A, as clustering reads them,
+    the ratio is 5/10 = 0.5, under the 0.6 threshold. Read only under their
+    home topic, the pass sees 5/5 and penalises the source.
+    """
+    topic_a = await make_topic(name="Test Topic contra-linked A")
+    topic_c = await make_topic(name="Test Topic contra-linked C")
+    source_id = await make_source(name="Linked Source", credibility_score=50.0)
+    cluster_id = str(uuid.uuid4())
+    await _insert_cluster(db_pool, cluster_id, topic_a, isc=2)
+
+    for _ in range(5):
+        await _insert_content_item_m1(db_pool, str(uuid.uuid4()), topic_a, source_id)
+    for _ in range(5):
+        item_id = str(uuid.uuid4())
+        await _insert_content_item_m1(db_pool, item_id, topic_c, source_id, cluster_id)
+        await _link_item(db_pool, topic_a, item_id)
+
+    await run_contradiction_update(db_pool)
+
+    async with db_pool.acquire() as conn:
+        assert await _get_source_score(conn, source_id) == 50.0
+        assert await _count_audit_entries(conn, source_id) == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_contradiction_counts_an_item_in_two_clustered_topics_once(
+    db_pool, make_topic, make_source
+):
+    """An item read under two clustered topics is one item, not two.
+
+    Six items collected under topic A and linked to topic B, both clustered:
+    five unclustered and one clustered. The audit reason reports 5/6, not 10/12.
+    """
+    topic_a = await make_topic(name="Test Topic contra-once A")
+    topic_b = await make_topic(name="Test Topic contra-once B")
+    source_id = await make_source(name="Twice Linked Source", credibility_score=50.0)
+    cluster_a = str(uuid.uuid4())
+    await _insert_cluster(db_pool, cluster_a, topic_a, isc=2)
+    await _insert_cluster(db_pool, str(uuid.uuid4()), topic_b, isc=2)
+
+    for cluster_id in [cluster_a] + [None] * 5:
+        item_id = str(uuid.uuid4())
+        await _insert_content_item_m1(db_pool, item_id, topic_a, source_id, cluster_id)
+        await _link_item(db_pool, topic_b, item_id)
+
+    await run_contradiction_update(db_pool)
+
+    async with db_pool.acquire() as conn:
+        score = await _get_source_score(conn, source_id)
+        reason = await conn.fetchval(
+            "SELECT reason FROM credibility_audit_log WHERE source_id = $1", source_id
+        )
+
+    assert score == clamp_score(50.0 - settings.credibility_contradiction_drop)
+    assert reason is not None and "5/6 relevant items unclustered" in reason
 
 
 # ---------------------------------------------------------------------------

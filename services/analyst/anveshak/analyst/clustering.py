@@ -65,7 +65,34 @@ def cluster_eligible_predicate(relevance_threshold: str) -> str:
            OR ci.topic_relevance_score >= {relevance_threshold})"""
 
 
+# Every pairing of a content item with a topic it belongs to: the topic that
+# collected it, and every topic backfill linked it to through
+# topic_content_items. A pair appears twice when backfill linked an item to the
+# topic that collected it, so a consumer that counts pairs counts DISTINCT items.
+#
+# This relation is the one definition of "the items in a topic". Clustering
+# reads one topic through topic_items_predicate, which filters it; the
+# contradiction pass in credibility.py joins it to read every topic at once.
+# Both forms let the planner use an equality join or an indexed lookup, where
+# an OR across the two tables forces a nested loop over every item and topic.
+SQL_TOPIC_MEMBERSHIP = """(SELECT id AS content_item_id, topic_id FROM content_items
+          UNION ALL
+          SELECT content_item_id, topic_id FROM topic_content_items)"""
+
+
+def topic_items_predicate(topic: str) -> str:
+    """SQL predicate for a content item (alias ``ci``) that belongs to a topic.
+
+    Filters SQL_TOPIC_MEMBERSHIP, so an item belongs to the topic that
+    collected it and to every topic backfill linked it to. topic is the SQL
+    expression for the topic id, a bind parameter or a column, never a value.
+    """
+    return f"""ci.id IN (SELECT content_item_id FROM {SQL_TOPIC_MEMBERSHIP} m
+                  WHERE m.topic_id = {topic})"""  # nosec B608 - callers pass SQL constants only
+
+
 _ELIGIBLE = cluster_eligible_predicate("$2")
+_IN_TOPIC = topic_items_predicate("$1")
 
 SQL_TOPIC_EMBEDDINGS = f"""
     SELECT ci.id AS content_item_id,
@@ -74,8 +101,7 @@ SQL_TOPIC_EMBEDDINGS = f"""
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+    WHERE {_IN_TOPIC}
       AND {_ELIGIBLE}
     ORDER BY ci.captured_at ASC
 """  # nosec B608 - interpolates module constants only, never input
@@ -87,8 +113,7 @@ SQL_TOPIC_EMBEDDINGS_WINDOWED = f"""
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+    WHERE {_IN_TOPIC}
       AND {_ELIGIBLE}
       AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
     ORDER BY ci.captured_at ASC
@@ -102,8 +127,7 @@ SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = f"""
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+    WHERE {_IN_TOPIC}
       AND ci.narrative_cluster_id IS NULL
       AND {_ELIGIBLE}
       AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
@@ -117,8 +141,7 @@ SQL_UNCLUSTERED_EMBEDDINGS = f"""
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
+    WHERE {_IN_TOPIC}
       AND ci.narrative_cluster_id IS NULL
       AND {_ELIGIBLE}
     ORDER BY ci.captured_at ASC
