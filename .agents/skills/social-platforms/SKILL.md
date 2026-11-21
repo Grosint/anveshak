@@ -1,11 +1,26 @@
 ---
 name: social-platforms
-description: "Social platform adapters and sidecars. Covers Baileys version override for WhatsApp, Redis-buffered sidecar bridges for non-Python SDKs, Telethon peer ID extraction, social URLs resolved to handles, source page as link discovery, and YouTube API key param limits. Use when working on Telegram, WhatsApp, YouTube, X, Bluesky, or Reddit collection."
+description: "Social platform adapters and sidecars. Covers X posts sourced to their author account, Baileys version override for WhatsApp, Redis-buffered sidecar bridges for non-Python SDKs, Telethon peer ID extraction, social URLs resolved to handles, source page as link discovery, and YouTube API key param limits. Use when working on Telegram, WhatsApp, YouTube, X, Bluesky, or Reddit collection."
 ---
 
 # Social Platform Patterns
 
-7 instincts. Platform adapters, sidecars, and social URL extraction.
+8 instincts. Platform adapters, sidecars, and social URL extraction.
+
+## X Source Is the Posting Account
+
+- X recent search is keyword-based, so no analyst registered the accounts it returns.
+  A stand-in `source_handle` (the adapter id) matched no row and ingest dropped every tweet, after the spend guard charged
+- The source is the author, keyed by id: `https://x.com/i/user/{author_id}`, name `@username`.
+  Search expands `author_id` with `user_fields=["username", "name"]`; `author_handle` goes in labels for the coordination detectors
+- `registers_sources = True` on the adapter makes ingest create the row (deterministic `uuid5` id, `creation_score`, `org_sources` link).
+  Channel adapters stay False: an unknown handle there is still a drop, counted in `social_ingest_source_dropped_total{reason}`
+- Lookup is org-scoped: own org's registered row wins, else the shared discovered row; another org's registered row is never linked
+- Rename follows the account only while `name = labels.discovered_name`, so analyst names are kept
+- Display name stripped of Cc/Cf characters and capped
+- Guard charges `X_MAX_RESULTS * (1 + X_USER_READ_UNITS)`, the worst case of one author per tweet
+- Bluesky has the same defect, still open
+  See: `docs/adr/0014-x-source-is-the-posting-account.md`, `.agents/skills/learned/references/placeholder-source-handle-drops-every-item.md`
 
 ## Baileys 405 — Version Override
 

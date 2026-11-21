@@ -560,7 +560,7 @@ class TestNoPathChangesAScoreWithoutAnAuditRow:
     would forget the audit row, and it would look correct until an analyst
     was asked why a score moved and found nothing.
 
-    The check is per SQL constant rather than per function: it catches a
+    The check reads the SET clause of each UPDATE on sources: it catches a
     module that updates a score and never writes the log at all. It cannot
     see a second unaudited writer added to a module that already writes one,
     which is why the integration test asserts the transaction directly.
@@ -570,7 +570,12 @@ class TestNoPathChangesAScoreWithoutAnAuditRow:
 
     # `SQL_NAME = """ ... """`, the module-level convention this repo uses.
     SQL_CONSTANT = re.compile(r"^(?P<name>[A-Z_][A-Z0-9_]*)\s*=\s*(?P<quote>\"\"\"|\')", re.M)
-    UPDATES_SCORE = re.compile(r"update\s+(public\.)?sources", re.I)
+    # The SET clause of an UPDATE on sources. A writer is a module whose SET
+    # names credibility_score: an UPDATE of another column, such as the
+    # rename of a discovered X account (ADR 0014), moves no score.
+    UPDATE_SOURCES_SET = re.compile(
+        r"update\s+(public\.)?sources\s+set\s+(?P<set>.*?)\s+where\b", re.I | re.S
+    )
 
     def _repo_root(self) -> Path:
         root = Path(__file__).resolve().parent
@@ -593,7 +598,10 @@ class TestNoPathChangesAScoreWithoutAnAuditRow:
         writers: list[Path] = []
         for path in self._modules():
             text = path.read_text()
-            if self.UPDATES_SCORE.search(text) and "credibility_score" in text:
+            if any(
+                "credibility_score" in match["set"].lower()
+                for match in self.UPDATE_SOURCES_SET.finditer(text)
+            ):
                 writers.append(path)
         return writers
 
@@ -604,6 +612,19 @@ class TestNoPathChangesAScoreWithoutAnAuditRow:
         assert "services/analyst/anveshak/analyst/credibility.py" in found
         assert "services/api/anveshak/api/db/sources.py" in found
         assert "scripts/apply_source_rubric.py" in found
+
+    def test_an_update_of_another_column_is_not_a_writer(self, tmp_path):
+        """A file that names credibility_score in a SELECT and updates only a
+        name moves no score, and must not be asked for an audit row."""
+        module = tmp_path / "rename.py"
+        module.write_text(
+            'SQL_GET = "SELECT id, credibility_score FROM sources WHERE id = $1"\n'
+            'SQL_RENAME = "UPDATE sources SET name = $2 WHERE id = $1"\n'
+        )
+        text = module.read_text()
+        assert not any(
+            "credibility_score" in m["set"].lower() for m in self.UPDATE_SOURCES_SET.finditer(text)
+        )
 
     def test_every_writer_also_writes_the_audit_log(self):
         root = self._repo_root()

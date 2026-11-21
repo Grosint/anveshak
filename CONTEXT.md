@@ -10,6 +10,8 @@ Terms used across the codebase and product. Canonical meanings only — no imple
 
 **Source** — A feed, channel, or account that produces content. Global entity (an RSS feed is the same feed regardless of who monitors it). Linked to topics via `topic_sources`. Has credibility score and health status.
 
+**Discovered source** - A Source a search adapter registered on its own, because no analyst chose it: the account that posted an item the search returned. Marked by `labels.discovered_by`, visible to an org through `org_sources`, and never linked to a topic through `topic_sources`. Only an adapter with `registers_sources` creates one. See ADR 0014.
+
 **Structural baseline** — The credibility score a Source is created at, summed from verifiable properties of the outlet rather than from a view about its politics. Configured in `infra/configs/credibility/source_rubric.yaml`. Everything after creation is behavioural and audited. See ADR 0004.
 
 **Content Item** — A single scraped artifact: article, post, message, image. Always belongs to one source and one topic. Carries `content_hash` for dedup, `credibility_score_at_capture` for audit. The atomic unit of evidence.

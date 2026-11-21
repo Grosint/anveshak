@@ -81,3 +81,15 @@ content_quality_verdicts_total = Counter(
     ["origin", "gate"],
     registry=REGISTRY,
 )
+
+# Items dropped at ingest because they have no usable source, by reason:
+# unknown_source (a channel adapter's handle matches no active row),
+# source_inactive (an analyst switched the account off), topic_has_no_org
+# and source_vanished (a search adapter could not register the account).
+# Every reason is a dropped item whose reads may already be paid (ADR 0014).
+social_ingest_source_dropped_total = Counter(
+    "social_ingest_source_dropped_total",
+    "Social items dropped at ingest because they have no usable source",
+    ["platform", "reason"],
+    registry=REGISTRY,
+)

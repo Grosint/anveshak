@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import structlog
+from anveshak.source_rubric import creation_score
 
 pytestmark = pytest.mark.unit
 
@@ -54,6 +56,11 @@ def _mock_pool():
     acm.__aenter__ = AsyncMock(return_value=conn)
     acm.__aexit__ = AsyncMock(return_value=False)
     pool.acquire.return_value = acm
+    # Source resolution and the content insert run in one transaction.
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=None)
+    tx.__aexit__ = AsyncMock(return_value=False)
+    conn.transaction = MagicMock(return_value=tx)
     return pool, conn
 
 
@@ -455,3 +462,368 @@ class TestQualityVerdictAtInsert:
         )
         args = await self._insert_args(_make_raw_item(raw_text=text))
         assert args[18:20] == ("good", "passed")
+
+
+# ---------------------------------------------------------------------------
+# Source registration by search adapters - ADR 0014
+# ---------------------------------------------------------------------------
+
+
+X_HANDLE = "https://x.com/i/user/42"
+NAME = "@border_watch (Border Watch)"
+
+
+def _x_item(source_name: str | None = NAME, author_handle: str | None = "border_watch"):
+    from anveshak.social.adapters.base import RawItem
+
+    return RawItem(
+        raw_text="IAF jets",
+        url="https://x.com/i/web/status/1",
+        platform="twitter",
+        captured_at=datetime.now(UTC),
+        source_handle=X_HANDLE,
+        source_name=source_name,
+        author_id="42",
+        author_handle=author_handle,
+    )
+
+
+def _discovered_id(handle: str = X_HANDLE) -> str:
+    from anveshak.social.ingest import discovered_source_id
+
+    return discovered_source_id("twitter", handle)
+
+
+class _FakeSources:
+    """A conn whose fetchrow and execute answer by SQL constant.
+
+    Records every statement so a test can assert what was written without
+    depending on the call position of each fetchrow. Which rows the lookup
+    may return is the SQL's job, and the integration tests check that.
+    """
+
+    def __init__(self, conn, *, usable=None, by_id=None, insert_status="INSERT 0 1"):
+        from anveshak.social import ingest
+
+        self.ingest = ingest
+        self.usable = usable
+        self.by_id = by_id
+        self.insert_status = insert_status
+        self.calls: list[tuple[str, tuple]] = []
+        conn.fetchrow = AsyncMock(side_effect=self._fetchrow)
+        conn.execute = AsyncMock(side_effect=self._execute)
+
+    async def _fetchrow(self, sql, *args):
+        self.calls.append((sql, args))
+        if sql == self.ingest.SQL_GET_SOURCE_BY_HANDLE:
+            return self.usable
+        if sql == self.ingest.SQL_GET_USABLE_SOURCE_BY_HANDLE:
+            return self.usable
+        if sql == self.ingest.SQL_GET_SOURCE_BY_ID:
+            return self.by_id
+        if sql == self.ingest.SQL_INSERT_CONTENT:
+            return {"id": "ci-x-1"}
+        raise AssertionError(f"unexpected fetchrow: {sql}")
+
+    async def _execute(self, sql, *args):
+        self.calls.append((sql, args))
+        if sql == self.ingest.SQL_INSERT_DISCOVERED_SOURCE:
+            return self.insert_status
+        return "OK"
+
+    def sql(self, statement: str) -> list[tuple]:
+        return [args for sql, args in self.calls if sql == statement]
+
+
+def _source(source_id="src-x", name=NAME, labels=None, is_active=True):
+    return {
+        "id": source_id,
+        "name": name,
+        "credibility_score": 50.0,
+        "is_active": is_active,
+        "labels": (
+            labels
+            if labels is not None
+            else {"discovered_by": "x-polling-v1", "discovered_name": name}
+        ),
+    }
+
+
+async def _ingest(raw, pool, *, registers_sources: bool, org_id: str | None = "org-a"):
+    from anveshak.social.ingest import ingest_raw_item
+
+    return await ingest_raw_item(
+        raw,
+        "topic-1",
+        pool,
+        AsyncMock(),
+        "x-polling-v1",
+        org_id=org_id,
+        registers_sources=registers_sources,
+    )
+
+
+def _dropped(platform: str, reason: str) -> float:
+    from anveshak.social.metrics import social_ingest_source_dropped_total
+
+    return social_ingest_source_dropped_total.labels(platform=platform, reason=reason)._value.get()
+
+
+class TestStrictAdaptersNeverRegister:
+    async def test_registered_handle_uses_the_existing_row(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source(labels={"classification": "OPEN"}))
+        assert await _ingest(_make_raw_item(), pool, registers_sources=False) is True
+        assert fake.sql(ingest.SQL_GET_USABLE_SOURCE_BY_HANDLE) == []
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+        assert fake.sql(ingest.SQL_LINK_ORG_SOURCE) == []
+        assert fake.sql(ingest.SQL_INSERT_CONTENT)[0][2] == "src-x"
+
+    async def test_unknown_handle_is_dropped_and_counted(self):
+        from anveshak.social import ingest
+
+        before = _dropped("reddit", "unknown_source")
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None)
+        assert await _ingest(_make_raw_item(), pool, registers_sources=False) is False
+        assert _dropped("reddit", "unknown_source") == before + 1
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+        assert fake.sql(ingest.SQL_INSERT_CONTENT) == []
+
+    async def test_default_is_strict(self):
+        """A caller that does not say otherwise never creates a source."""
+        from anveshak.social import ingest
+        from anveshak.social.ingest import ingest_raw_item
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None)
+        assert await ingest_raw_item(_x_item(), "t", pool, AsyncMock(), "x", org_id="o") is False
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+
+
+class TestSearchAdapterRegistersTheAuthor:
+    async def test_lookup_is_scoped_to_the_topic_org(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source())
+        await _ingest(_x_item(), pool, registers_sources=True, org_id="org-b")
+        assert fake.sql(ingest.SQL_GET_USABLE_SOURCE_BY_HANDLE) == [(X_HANDLE, "twitter", "org-b")]
+
+    async def test_unknown_author_is_registered_linked_and_ingested(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None, by_id=_source(source_id=_discovered_id()))
+        with structlog.testing.capture_logs() as logs:
+            assert await _ingest(_x_item(), pool, registers_sources=True) is True
+
+        [insert] = fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE)
+        source_id, name, handle, platform, credibility, labels, org_id = insert
+        assert source_id == _discovered_id()
+        assert name == NAME
+        assert handle == X_HANDLE
+        assert platform == "twitter"
+        assert credibility == creation_score(X_HANDLE)[0]
+        assert labels == {
+            "classification": "OPEN",
+            "domain": "social",
+            "owner_org": "anveshak",
+            "discovered_by": "x-polling-v1",
+            "discovered_name": NAME,
+        }
+        assert org_id == "org-a"
+        assert fake.sql(ingest.SQL_LINK_ORG_SOURCE) == [("org-a", _discovered_id())]
+        assert fake.sql(ingest.SQL_INSERT_CONTENT)[0][2] == _discovered_id()
+        registered = [e for e in logs if e["event"] == "social.ingest.source_registered"]
+        assert registered and registered[0]["log_level"] == "info"
+        assert registered[0]["handle"] == X_HANDLE
+        assert registered[0]["credibility_basis"] == creation_score(X_HANDLE)[1]
+
+    async def test_neutral_creation_writes_no_audit_row(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None, by_id=_source(source_id=_discovered_id()))
+        await _ingest(_x_item(), pool, registers_sources=True)
+        assert fake.sql(ingest.SQL_INSERT_CREDIBILITY_AUDIT) == []
+
+    async def test_rubric_baseline_is_audit_logged_as_the_api_does(self):
+        """ADR 0004: a source the rubric places away from neutral says why."""
+        from anveshak.social import ingest
+
+        rubric = MagicMock(version=3)
+        rubric.reason_for = MagicMock(return_value="rubric v3: names editor")
+        declaration = MagicMock()
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None, by_id=_source(source_id=_discovered_id()))
+        with (
+            patch.object(ingest, "creation_score", return_value=(68.0, "rubric", declaration)),
+            patch.object(ingest, "load_rubric", return_value=rubric),
+        ):
+            await _ingest(_x_item(), pool, registers_sources=True)
+
+        [audit] = fake.sql(ingest.SQL_INSERT_CREDIBILITY_AUDIT)
+        _, source_id, old, new, reason, changed_by, _, labels, org_id = audit
+        assert source_id == _discovered_id()
+        assert (old, new) == (50.0, 68.0)
+        assert reason == "rubric v3: names editor"
+        assert changed_by.endswith("3")
+        assert labels["classification"] == "OPEN"
+        assert org_id == "org-a"
+
+    async def test_lost_race_writes_no_audit_row_and_logs_no_registration(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(
+            conn,
+            usable=None,
+            by_id=_source(source_id=_discovered_id()),
+            insert_status="INSERT 0 0",
+        )
+        with (
+            patch.object(ingest, "creation_score", return_value=(68.0, "rubric", MagicMock())),
+            structlog.testing.capture_logs() as logs,
+        ):
+            assert await _ingest(_x_item(), pool, registers_sources=True) is True
+        assert fake.sql(ingest.SQL_INSERT_CREDIBILITY_AUDIT) == []
+        assert not [e for e in logs if e["event"] == "social.ingest.source_registered"]
+
+    async def test_source_and_item_are_written_in_one_transaction(self):
+        pool, conn = _mock_pool()
+        _FakeSources(conn, usable=None, by_id=_source(source_id=_discovered_id()))
+        await _ingest(_x_item(), pool, registers_sources=True)
+        conn.transaction.assert_called_once()
+
+    def test_id_is_the_same_for_every_worker(self):
+        """Two workers discovering one account write one row (ON CONFLICT (id))."""
+        from anveshak.social.ingest import SQL_INSERT_DISCOVERED_SOURCE, discovered_source_id
+
+        assert "ON CONFLICT (id) DO NOTHING" in " ".join(SQL_INSERT_DISCOVERED_SOURCE.split())
+        # The formula is pinned once here: changing it would orphan every row.
+        import uuid
+
+        assert discovered_source_id("twitter", X_HANDLE) == str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"anveshak:source:twitter:{X_HANDLE}")
+        )
+        assert discovered_source_id("bluesky", X_HANDLE) != _discovered_id()
+
+    async def test_known_source_only_adds_a_link(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source())
+        assert await _ingest(_x_item(), pool, registers_sources=True, org_id="org-b") is True
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+        assert fake.sql(ingest.SQL_LINK_ORG_SOURCE) == [("org-b", "src-x")]
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == []
+
+    async def test_renamed_author_updates_the_name(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source(name="@old_name"))
+        await _ingest(_x_item(source_name="@new_name"), pool, registers_sources=True)
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == [("src-x", "@new_name")]
+
+    async def test_analyst_registered_name_is_never_changed(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(
+            conn, usable=_source(name="Border Watch (verified)", labels={"classification": "OPEN"})
+        )
+        assert await _ingest(_x_item(), pool, registers_sources=True) is True
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == []
+
+    async def test_analyst_rename_of_a_discovered_row_is_kept(self):
+        """The account owner must not be able to overwrite what an analyst wrote."""
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        labels = {"discovered_by": "x-polling-v1", "discovered_name": "@border_watch"}
+        fake = _FakeSources(conn, usable=_source(name="Handler, op LEH", labels=labels))
+        await _ingest(_x_item(source_name="@border_watch_in"), pool, registers_sources=True)
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == []
+
+    def test_rename_sql_guards_analyst_names_itself(self):
+        """The guard holds in SQL too, not only in the Python check before it."""
+        from anveshak.social.ingest import SQL_REFRESH_DISCOVERED_SOURCE_NAME
+
+        sql = " ".join(SQL_REFRESH_DISCOVERED_SOURCE_NAME.split())
+        assert "labels ? 'discovered_by'" in sql
+        assert "name = labels->>'discovered_name'" in sql
+        assert "name <> $2" in sql
+
+    async def test_fallback_name_never_replaces_a_real_one(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source())
+        await _ingest(
+            _x_item(source_name="X user 42", author_handle=None), pool, registers_sources=True
+        )
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == []
+
+    async def test_item_without_a_source_name_does_not_rename(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source(name="@old_name"))
+        await _ingest(_x_item(source_name=None), pool, registers_sources=True)
+        assert fake.sql(ingest.SQL_REFRESH_DISCOVERED_SOURCE_NAME) == []
+
+    async def test_topic_without_an_org_is_dropped_even_for_a_known_account(self):
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source())
+        assert await _ingest(_x_item(), pool, registers_sources=True, org_id=None) is False
+        assert fake.sql(ingest.SQL_INSERT_CONTENT) == []
+        assert fake.sql(ingest.SQL_LINK_ORG_SOURCE) == []
+
+    async def test_topic_without_an_org_is_dropped_and_counted(self):
+        from anveshak.social import ingest
+
+        before = _dropped("twitter", "topic_has_no_org")
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=None)
+        with structlog.testing.capture_logs() as logs:
+            assert await _ingest(_x_item(), pool, registers_sources=True, org_id=None) is False
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+        assert fake.sql(ingest.SQL_INSERT_CONTENT) == []
+        assert _dropped("twitter", "topic_has_no_org") == before + 1
+        [entry] = [e for e in logs if e["event"] == "social.ingest.source_not_registered"]
+        assert entry["reason"] == "topic_has_no_org"
+
+    async def test_switched_off_source_stays_off(self):
+        """An analyst switched the account off. Rediscovery must not ingest it."""
+        from anveshak.social import ingest
+
+        before = _dropped("twitter", "source_inactive")
+        pool, conn = _mock_pool()
+        fake = _FakeSources(conn, usable=_source(is_active=False))
+        with structlog.testing.capture_logs() as logs:
+            assert await _ingest(_x_item(), pool, registers_sources=True) is False
+        assert fake.sql(ingest.SQL_INSERT_DISCOVERED_SOURCE) == []
+        assert fake.sql(ingest.SQL_INSERT_CONTENT) == []
+        assert fake.sql(ingest.SQL_LINK_ORG_SOURCE) == []
+        assert _dropped("twitter", "source_inactive") == before + 1
+        assert any(e["event"] == "social.ingest.source_inactive" for e in logs)
+
+    async def test_switched_off_after_the_lookup_stays_off(self):
+        """A row switched off between the lookup and the insert is caught on re-read."""
+        from anveshak.social import ingest
+
+        pool, conn = _mock_pool()
+        fake = _FakeSources(
+            conn,
+            usable=None,
+            by_id=_source(source_id=_discovered_id(), is_active=False),
+            insert_status="INSERT 0 0",
+        )
+        assert await _ingest(_x_item(), pool, registers_sources=True) is False
+        assert fake.sql(ingest.SQL_INSERT_CONTENT) == []

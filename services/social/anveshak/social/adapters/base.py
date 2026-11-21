@@ -97,6 +97,10 @@ class RawItem:
     # the labels structure owns (classification, domain, owner_org, source_id)
     # are ignored rather than overwritten: an item may not reclassify itself.
     extra_labels: dict[str, str] | None = None
+    # Display name for the source, used only when ingest registers a source the
+    # adapter discovered (SourceAdapterBase.registers_sources). An adapter that
+    # collects from analyst-registered sources leaves it None.
+    source_name: str | None = None
 
     def content_hash(self) -> str:
         """SHA-256 dedup key — architectural rule 3.
@@ -133,6 +137,11 @@ class SourceAdapterBase(ABC):
     adapter_id: str  # kebab-case identifier, e.g. "reddit-v1"
     platform: str  # matches sources.platform column value
     adapter_version: str  # semver
+    # True only for an adapter that finds content by search rather than from
+    # sources an analyst registered. Ingest then registers the account a post
+    # came from as a source, instead of dropping the post as an unknown source.
+    # Every channel adapter stays strict: an unknown handle there is a drop.
+    registers_sources: bool = False
 
     @abstractmethod
     async def authenticate(self) -> None:

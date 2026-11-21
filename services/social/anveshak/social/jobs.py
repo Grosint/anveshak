@@ -341,6 +341,9 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
                         arq_pool,
                         adapter_id,
                         org_id=topic_org_id,
+                        # Only a search adapter may register the account a
+                        # post came from as a source (ADR 0014).
+                        registers_sources=adapter.registers_sources,
                     )
                     if new:
                         inserted += 1

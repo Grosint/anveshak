@@ -67,6 +67,10 @@ COPY --from=builder /workspace/sdk /workspace/sdk
 
 # Copy service source
 COPY --from=builder /workspace/services/social /workspace/services/social
+# Source credibility rubric (#51, ADR 0004). The worker registers the X
+# accounts search discovers as Sources (ADR 0014), so it computes the
+# structural baseline a Source starts at, as the API does.
+COPY infra/configs/credibility/source_rubric.yaml /workspace/infra/configs/credibility/source_rubric.yaml
 WORKDIR /workspace/services/social
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

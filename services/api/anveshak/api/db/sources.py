@@ -24,7 +24,10 @@ _SOURCE_LIST_COLUMNS = """
     s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
     s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
     COALESCE(tc.topic_links_count, 0) AS topic_links_count,
-    COALESCE(wc.report_warning_count, 0) AS report_warning_count
+    COALESCE(wc.report_warning_count, 0) AS report_warning_count,
+    -- A source a search adapter registered on its own (ADR 0014). It has no
+    -- topic link by design, so the UI must not flag it as unlinked.
+    (s.labels ? 'discovered_by') AS discovered
 """
 
 _TOPIC_LINKS_JOIN = """
@@ -164,7 +167,7 @@ SQL_CHECK_TOPIC_SOURCE = """
 SQL_ADD_ORG_SOURCE = """
     INSERT INTO org_sources (org_id, source_id)
     VALUES ($1, $2)
-    ON CONFLICT DO NOTHING
+    ON CONFLICT (org_id, source_id) DO NOTHING
 """
 
 # ---------------------------------------------------------------------------

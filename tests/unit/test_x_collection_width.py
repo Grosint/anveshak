@@ -133,13 +133,20 @@ class TestSpendGuardCountsItemsNotCalls:
         assert "100" in args
 
     async def test_the_adapter_charges_the_configured_width(self):
+        """Each item may also bring an author, charged as a user read (ADR 0014)."""
         adapter, client = _make_adapter()
-        with patch.object(settings, "x_max_results", 100):
+        with (
+            patch.object(settings, "x_max_results", 100),
+            patch.object(settings, "x_user_read_units", 2),
+        ):
             await _collect(adapter)
-        assert adapter._spend_guard.check_and_increment.await_args.kwargs["units"] == 100
+        assert adapter._spend_guard.check_and_increment.await_args.kwargs["units"] == 300
 
     async def test_a_narrower_call_is_charged_less(self):
         adapter, client = _make_adapter()
-        with patch.object(settings, "x_max_results", 25):
+        with (
+            patch.object(settings, "x_max_results", 25),
+            patch.object(settings, "x_user_read_units", 2),
+        ):
             await _collect(adapter)
-        assert adapter._spend_guard.check_and_increment.await_args.kwargs["units"] == 25
+        assert adapter._spend_guard.check_and_increment.await_args.kwargs["units"] == 75

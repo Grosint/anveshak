@@ -511,6 +511,7 @@ services:
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
       X_MONTHLY_READ_CAP: ${X_MONTHLY_READ_CAP:-40000}
       X_MAX_RESULTS: ${X_MAX_RESULTS:-100}
+      X_USER_READ_UNITS: ${X_USER_READ_UNITS:-2}
       X_SEARCH_LANGUAGES: ${X_SEARCH_LANGUAGES:-["en","hi"]}
       X_POLL_INTERVAL_S: ${X_POLL_INTERVAL_S:-900}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
@@ -574,6 +575,7 @@ services:
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
       X_MONTHLY_READ_CAP: ${X_MONTHLY_READ_CAP:-40000}
       X_MAX_RESULTS: ${X_MAX_RESULTS:-100}
+      X_USER_READ_UNITS: ${X_USER_READ_UNITS:-2}
       X_SEARCH_LANGUAGES: ${X_SEARCH_LANGUAGES:-["en","hi"]}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
       REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
@@ -599,8 +601,13 @@ services:
       WHATSAPP_BRIDGE_URL: ${WHATSAPP_BRIDGE_URL:-http://whatsapp-bridge:3002}
       WHATSAPP_BRIDGE_TOKEN: ${WHATSAPP_BRIDGE_TOKEN:-}
       WHATSAPP_BUFFER_DRAIN_MAX: ${WHATSAPP_BUFFER_DRAIN_MAX:-100}
+      # The worker registers the X accounts search discovers as Sources, so it
+      # scores them from the same rubric the API does (ADR 0004, ADR 0014).
+      SOURCE_RUBRIC_PATH: ${SOURCE_RUBRIC_PATH:-/workspace/infra/configs/credibility/source_rubric.yaml}
     volumes:
       - vision_media:/app/media
+      # Same read-only rubric mount as the API: a host edit applies on restart.
+      - ../infra/configs/credibility:/workspace/infra/configs/credibility:ro
     depends_on:
       postgres:
         condition: service_healthy

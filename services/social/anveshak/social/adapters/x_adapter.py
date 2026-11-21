@@ -1,7 +1,9 @@
 """X/Twitter adapter — M3 (criteria 3.20–3.26).
 
 SPEND GUARD IS CRITICAL.
-X API charges $0.005 per read. XSpendGuard atomically enforces the monthly cap
+X API charges $0.005 per post read and $0.010 per user read. The cap is in
+post-read units, and each call is charged for its posts and their authors.
+XSpendGuard atomically enforces the monthly cap
 using a Redis counter keyed by calendar month. It hard-stops ALL X API calls
 when the cap is reached — never exceeded silently (criteria 3.22, 3.30).
 
@@ -16,6 +18,8 @@ make_x_adapter(): factory that returns the correct class by settings.x_adapter_m
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import UTC, datetime
 from typing import AsyncIterator
 
@@ -144,16 +148,72 @@ return new_count
 # ---------------------------------------------------------------------------
 
 
+# X usernames are letters, digits and underscores; X documents 15 at most.
+# The character set is what keeps a username from spoofing another name, so
+# the length bound is loose: an account past the documented limit keeps its
+# name rather than falling back to its id.
+_USERNAME = re.compile(r"[A-Za-z0-9_]{1,50}")
+
+
+def _author_url(author_id: str) -> str:
+    """The account link for an X user, by the id that survives a rename."""
+    return f"https://x.com/i/user/{author_id}"
+
+
+# Longest display name kept in a source name. X caps display names at 50
+# characters, so this only bites on a value that is not what X documents.
+_MAX_DISPLAY_NAME_CHARS = 100
+
+
+def _clean_display_name(value: object) -> str:
+    """The account's own display name, safe to show in a source list.
+
+    The account owner controls it. Control and format characters, which
+    include the bidirectional overrides and zero-width characters that make
+    one name render as another, are removed, and the length is capped.
+    """
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(ch for ch in value if unicodedata.category(ch) not in ("Cc", "Cf"))
+    return " ".join(kept.split())[:_MAX_DISPLAY_NAME_CHARS]
+
+
+def _valid_username(user: object | None) -> str | None:
+    """The account's username, or None when it is absent or not one X would issue."""
+    username = getattr(user, "username", None) if user is not None else None
+    if isinstance(username, str) and _USERNAME.fullmatch(username):
+        return username
+    return None
+
+
+def _author_name(author_id: str, user: object | None) -> str:
+    """Source name an analyst reads: "@username", with the display name if different.
+
+    The username is the trusted part: X restricts it to letters, digits and
+    underscore. The display name is shown after it, in brackets, never alone.
+    """
+    username = _valid_username(user)
+    if username is None:
+        return f"X user {author_id}"
+    display = _clean_display_name(getattr(user, "name", None))
+    if display and display != username:
+        return f"@{username} ({display})"
+    return f"@{username}"
+
+
 class XPollingAdapter(SourceAdapterBase):
     """Polls Twitter/X recent search API.
 
-    Pay-per-use: $0.005/read. spend_guard is called before every API request.
+    Pay-per-use. spend_guard is called before every API request.
     source_handles are ignored (X recent search is keyword-based, not account-based).
+    Each tweet's source is the account that posted it, which ingest registers
+    on first sight (registers_sources, ADR 0014).
     """
 
     adapter_id = "x-polling-v1"
     platform = "twitter"
     adapter_version = "1.0.0"
+    registers_sources = True
 
     def __init__(self, redis: ArqRedis) -> None:
         self._client: tweepy.asynchronous.AsyncClient | None = None
@@ -210,8 +270,12 @@ class XPollingAdapter(SourceAdapterBase):
 
         # SPEND GUARD — must check before every API call (criteria 3.22, 3.30)
         # Charged per item, so the guard is charged the width this call asks
-        # for rather than one per call. Rule 11.
-        allowed = await self._spend_guard.check_and_increment(units=settings.x_max_results)
+        # for rather than one per call. Rule 11. The author of each tweet is
+        # expanded in the same call and may be billed as a user read, so the
+        # charge is the worst case of every tweet by a different author. It is
+        # not refunded afterwards: the guard cannot see what X billed.
+        units = settings.x_max_results * (1 + settings.x_user_read_units)
+        allowed = await self._spend_guard.check_and_increment(units=units)
         if not allowed:
             return  # hard stop — no API call made (criteria 3.30)
 
@@ -220,6 +284,8 @@ class XPollingAdapter(SourceAdapterBase):
                 query=f"{query} -is:retweet{lang_filter}",
                 max_results=settings.x_max_results,
                 tweet_fields=["created_at", "lang", "author_id", "public_metrics"],
+                expansions=["author_id"],
+                user_fields=["username", "name"],
             )
         except tweepy.TooManyRequests as exc:
             raise AdapterRateLimitError("X API rate limit hit") from exc
@@ -235,7 +301,22 @@ class XPollingAdapter(SourceAdapterBase):
         if not response.data:  # pyright: ignore[reportAttributeAccessIssue]
             return
 
+        includes = getattr(response, "includes", None) or {}
+        users = {str(user.id): user for user in includes.get("users", None) or []}
+
         for tweet in response.data:  # pyright: ignore[reportAttributeAccessIssue]
+            raw_author_id = getattr(tweet, "author_id", None)
+            # X ids are numeric. Anything else cannot name an account, and
+            # would put an arbitrary string into the source URL.
+            if not raw_author_id or not str(raw_author_id).isdigit():
+                # Without an author there is no source to attach the tweet to.
+                log.warning("x.tweet.no_author", tweet_id=str(tweet.id))
+                continue
+            author_id = str(raw_author_id)
+            user = users.get(author_id)
+            if user is None:
+                log.warning("x.author.not_expanded", tweet_id=str(tweet.id), author_id=author_id)
+
             # Capture engagement metrics from public_metrics
             engagement: dict[str, int | float] = {}
             metrics = getattr(tweet, "public_metrics", None) or {}
@@ -258,15 +339,17 @@ class XPollingAdapter(SourceAdapterBase):
                 # created_at is requested in tweet_fields, so it is present
                 # unless the platform omitted it. None stays None.
                 published_at=tweet.created_at or None,
-                # X recent search is keyword-based rather than account-based,
-                # so there is no source handle to report. The adapter id names
-                # what collected the item. A bearer-token prefix used to go
-                # here, which put credential material in content_items and in
-                # every read path over it, including the Actor View.
-                source_handle=self.adapter_id,
+                # The source is the posting account, keyed by author id so it
+                # survives a username change. The adapter id used to go here,
+                # matched no sources row, and every tweet was dropped at ingest
+                # after its reads were charged (ADR 0014).
+                source_handle=_author_url(author_id),
+                source_name=_author_name(author_id, user),
                 language=tweet.lang if hasattr(tweet, "lang") else None,
                 engagement=engagement or None,
-                author_id=str(tweet.author_id) if getattr(tweet, "author_id", None) else None,
+                author_id=author_id,
+                # Only a username X would issue is recorded as the handle.
+                author_handle=_valid_username(user),
             )
 
     async def health(self) -> dict:

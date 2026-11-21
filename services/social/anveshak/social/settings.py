@@ -1,5 +1,6 @@
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -36,16 +37,24 @@ class SocialSettings(BaseSettings):
     x_bearer_token: Optional[str] = None
     x_adapter_enabled: bool = False
     x_adapter_mode: str = "polling"  # polling | stream (stream requires Enterprise)
-    x_monthly_read_cap: int = 40000  # $200/month budget cap at $0.005/read
+    # Monthly cap in post-read units: one unit is one post read at $0.005.
+    # 40000 units is a $200/month budget. A user read is charged as
+    # x_user_read_units units, so the cap bounds both kinds of read.
+    x_monthly_read_cap: int = 40000
     x_poll_interval_s: int = 900  # 15 minutes
     # Items per recent-search call. 100 is the platform maximum. Cost is per
     # item, so a wider call is ten times the depth for the same spend, and the
     # monthly cap still bounds total reads.
-    x_max_results: int = 100
+    x_max_results: int = Field(default=100, ge=10, le=100)  # X accepts 10 to 100
     # Languages the recent-search query filters on. Empty list means no filter.
     # The search window reaches back seven days, so any language left out here
     # is permanently missing from the historical timeline.
     x_search_languages: list[str] = ["en", "hi"]
+    # Post-read units one user read costs. X bills $0.010 per user read and
+    # $0.005 per post read, and the search expands each tweet's author. The
+    # pricing page does not say whether an expanded author is billed as a user
+    # read, so the guard charges as if it is. Set 0 if X proves it is free.
+    x_user_read_units: int = Field(default=2, ge=0)
 
     # YouTube — Data API v3 (free tier: 10K units/day)
     youtube_api_key: Optional[str] = None
