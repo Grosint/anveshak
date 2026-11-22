@@ -1,0 +1,12 @@
+{
+  "name": "India Pakistan Border Tension",
+  "keywords": [
+    "LoC",
+    "ceasefire violation",
+    "infiltration",
+    "cross-border firing",
+    "BSF",
+    "Jammu Kashmir"
+  ],
+  "provenance": "Full clean_text from two pulls of the local RSS stack (BBC Hindi, NDTV, The Hindu, India Express): the live DB on 2026-11-22 (origin live-2026-11-22) and the pre-reset backup of 2026-11-21 (origin pre-reset-2026-11-21), deduplicated by URL. 28 of the 40 relevant items come from the backup, because the live DB alone held about 13. Hindi translated_text is the whole stored translation; the analyst embeds only the translation of the first translation_max_chars, which MiniLM at 256 tokens never reads past."
+}
