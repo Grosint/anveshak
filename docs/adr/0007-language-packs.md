@@ -1,7 +1,7 @@
 # ADR 0007: The embedding model and the thresholds calibrated against it are one versioned language pack
 
-- Status: Proposed
-- Date: 2026-09-14
+- Status: Proposed. Decisions 2 to 8 stand; decision 1 is not supported by the measurement of 2026-11-23, see Evidence.
+- Date: 2026-09-14, amended 2026-11-23
 - Issue: not yet filed
 
 ## Context
@@ -84,12 +84,17 @@ The embedding model, the models that read the same text, the language lists and 
 1. **Embedding becomes multilingual, and translation leaves the critical path.**
    The default pack embeds with `intfloat/multilingual-e5-base`: 768 dimensions, an XLM-R backbone, and roughly one hundred languages including Bengali, Tamil, Telugu, Malayalam, Kannada, Punjabi and Odia, none of which `paraphrase-multilingual-MiniLM-L12-v2` covers.
    A single encoder forward pass replaces autoregressive generation, so the 300 second timeouts are removed rather than raised.
+   Amended 2026-11-23: on real data, `multilingual-e5-small` on the original text matched Hindi and English coverage of the same story no better than `all-MiniLM-L6-v2` on the NLLB translation, and clustered worse.
+   A multilingual pack is adopted only when it beats the translation baseline on the gate in decision 8; until then the default pack is today's model and translation.
 
 2. **A language pack is one YAML file** under `infra/configs/language_packs/`, following the existing `infra/configs` convention and loaded by the pair pattern already used by `concern_settings.py` and `source_rubric_settings.py`.
-   It pins the embedding model and its dimensions, the NER model, the translation model and its source code table, the stance supported-language list, and the five similarity thresholds calibrated against that embedding model.
+   It pins the embedding model and its dimensions, the NER model, the translation model and its source code table, the stance supported-language list, and every threshold calibrated against that embedding model.
+   It also pins how much of each item the model reads: the maximum sequence length, and whether a long item is embedded whole or in token windows.
 
 3. **The thresholds live in the pack and nowhere else.**
    `clustering_similarity`, `cluster_assign`, `near_duplicate`, `cross_topic` and `backfill` move out of `settings.py` and out of the compose environment block.
+   So do `topic_relevance_threshold`, `relevance_calibration_floor` and `promotion_max_similarity_to_existing`, which are cosines in the same space and were missing from the first list.
+   None of them carries over between models: `multilingual-e5-small` puts relevant and irrelevant items at a median of 0.826 and 0.793, where `all-MiniLM-L6-v2` puts them at 0.321 and 0.209.
    The old variables are deleted rather than left defaulting, because a variable pydantic silently ignores looks like a working knob.
 
 4. **One deployment, one embedding model. Never per organisation, and never per language.**
@@ -116,6 +121,12 @@ The embedding model, the models that read the same text, the language lists and 
    It runs on its own queue with its own timeout well inside `job_timeout`, and a failure routes into the existing `translation_failed_fallback` branch so the item is still embedded, still clustered and still visible.
    A timeout is not retried, because an operation that exhausted its budget on CPU will exhaust it again.
 
+8. **A pack is admitted by measurement on full text.**
+   The gate is `scripts/eval_relevance.py` and `scripts/eval_clustering.py` over `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`, whose labels are frozen before any run, and `scripts/probe_embedding_cost.py` for load time, latency and peak memory.
+   The criteria are written down before the run, and the result is recorded in `hardware.md` and `docs/tuning_history.md`.
+   The earlier golden set keeps 1200 characters per item, so it cannot show what a sequence length or chunking choice does, and it is kept only as a regression check.
+   The pack must also fit every process that loads its encoder: the analyst worker and the `analyse-scheduler` that serves `/internal/embed` for API search and reporter RAG.
+
 ## Consequences
 
 Translation stops being able to lose an item.
@@ -128,7 +139,8 @@ Every deployment pays a larger vector.
 That is a real cost and it is accepted, because it is paid once per item as a forward pass, against an NLLB generation measured in seconds to minutes.
 
 Dimension count is not the reason for the choice.
-`multilingual-e5-small` at 384 dimensions is a defensible pack in its own right and is expected to be one, for deployments where throughput matters more than headroom.
+`multilingual-e5-small` at 384 dimensions was expected to be a pack for deployments where throughput matters more than headroom.
+It was measured on 2026-11-23 and not adopted; see Evidence.
 The pack mechanism exists so that comparison is a benchmark result rather than an argument.
 
 The per-deployment choice this delivers is the point of the whole design.
@@ -147,3 +159,43 @@ They now come from a file that also carries the numbers that are only correct fo
 
 `benchmark/mobilization.py` becomes a per-pack gate.
 A pack without a recorded benchmark run in `docs/tuning_history.md` is not a pack anyone should deploy.
+
+## Evidence, 2026-11-23
+
+`intfloat/multilingual-e5-small` was measured against `all-MiniLM-L6-v2` on the local deployment (CPU only, Apple M3 Pro under Colima, 4 vCPU) and not adopted.
+Full tables are in `hardware.md` under "Embedding model gate" and the entry in `docs/tuning_history.md`; this section records what they change in this ADR.
+
+The data is 311 items with full text from BBC Hindi, NDTV, The Hindu and India Express, 40 of them relevant to "India Pakistan Border Tension", with 32 stories labelled so that coverage of one event shares a `story_id`.
+15 of those stories are covered in both Hindi and English.
+Labels were frozen in commit `d633959` before any run, and the go/no-go criteria were written into the plan before it.
+
+### Translation already does the cross-language work
+
+The premise of decision 1 is that an English-only model cannot place a Hindi item next to English coverage of the same story.
+Through the NLLB translation it can.
+Over the 127 Hindi-English same-story pairs, the probability that a same-story pair scores above a different-story pair is 0.993 for MiniLM on the translation and 0.994 for e5-small on the Hindi original.
+On clustering the 40 relevant items, MiniLM reaches a best pairwise F1 of 0.754, and e5-small reaches 0.564 on the original text and 0.692 on the translation.
+
+The case that prompted the measurement, Pakistani minister Musadik Malik's India visit covered by BBC Hindi and NDTV and never clustered, was lost at the topic relevance gate: 7 of 443 items passed the 0.35 cutoff, so clustering never saw the story.
+
+The cost argument of decision 1 is unaffected.
+Translation still sits on the embedding critical path, and a timed-out translation still loses the item; decision 7 addresses that without changing the embedding model.
+A deployment whose languages NLLB-200 does not cover, or does not cover well, still needs a multilingual pack, and decision 8 is how it would be chosen.
+
+### How much of an item is read matters more than which model reads it
+
+The context of this ADR did not mention the token limit.
+`all-MiniLM-L6-v2` reads 256 word pieces, the median item is about 2100 characters, and most of each article is never embedded.
+The e5 models stop at 512 tokens, so switching model alone does not remove truncation.
+
+Topic relevance average precision on full text is 0.504 for MiniLM at 256 tokens, 0.639 for MiniLM at 512, and 0.656 for e5-small at 512.
+Most of the gain comes from reading more of the item.
+Scoring the best 512-token window, or the mean of the windows, was worse than scoring the item whole, for e5-small.
+The same change in the other direction hurt clustering: MiniLM at 512 tokens clusters at a best F1 of 0.647 against 0.754 at 256.
+A pack may therefore need different sequence lengths for relevance and for clustering, which is why decision 2 now pins sequence length and chunking.
+
+### Memory is a property of every process that embeds
+
+e5-small peaks at 994 MiB of resident memory after its first encode, against 550 MiB for MiniLM, mostly because of its 250,000-token multilingual vocabulary.
+The scheduler that serves `/internal/embed` has a 1 GiB limit, so this pack would not have fit there without raising it.
+`multilingual-e5-base` was not measured; it is larger again and was not expected to fit the local deployment.
