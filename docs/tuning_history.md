@@ -400,6 +400,25 @@ A real detector labels Latin-script Hinglish `hi` routinely, so the production l
 
 ---
 
+## Embedding Model - multilingual-e5-small Evaluated, Not Adopted
+
+**Parameter:** `embedding_model` (`EMBEDDING_MODEL`) in `services/analyst/anveshak/analyst/settings.py`.
+**Change:** none. `all-MiniLM-L6-v2` stays; `intfloat/multilingual-e5-small` was measured and rejected.
+**Date:** 2026-11-23
+
+**Evidence:**
+- Full-text golden set `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`, 311 items, 40 relevant, labels frozen in `d633959` before any run. Full tables in `hardware.md`, "Embedding model gate".
+- Relevance AP on full text: MiniLM 256 tokens 0.504, MiniLM 512 tokens 0.639, e5 0.656 to 0.683.
+- Clustering best pairwise F1 on relevant items: MiniLM 0.754, e5 0.551 to 0.692.
+- Hindi-English same-story AUC: MiniLM on NLLB translation 0.993, e5 on the Hindi original 0.994.
+- e5-small peaks at 994 MiB RSS; the scheduler that serves `/internal/embed` is limited to 1 GiB.
+
+**Rationale:** the gate criteria were pinned before the run. e5 showed no cross-language gain, because translation already gives MiniLM near-perfect story matching, and it clustered worse. The relevance gain is mostly from reading more of each item, which MiniLM at 512 tokens also gets.
+
+**Revert risk:** adopting e5-small anyway means re-embedding all four vector columns and recalibrating every embedding threshold (its cosines sit near 0.8 to 0.9, not 0.3 to 0.7) for a model that measured worse at clustering.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |

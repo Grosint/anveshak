@@ -49,7 +49,8 @@ ITEM_SCOPES = ("relevant", "all")
 # Leiden starts from a random partition, so one run can flip a borderline
 # community. Each threshold is run once per seed and the results averaged.
 DEFAULT_SEEDS = (0, 1, 2, 3, 4)
-DEFAULT_THRESHOLDS = tuple(round(0.40 + 0.025 * i, 3) for i in range(21))
+# 0.40 to 0.975: MiniLM cosines peak near 0.7, e5 cosines sit in a high band near 0.9.
+DEFAULT_THRESHOLDS = tuple(round(0.40 + 0.025 * i, 3) for i in range(24))
 
 
 @dataclass(frozen=True)

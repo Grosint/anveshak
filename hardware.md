@@ -338,7 +338,50 @@ The gap between the lowest-scored relevant item and the highest-scored irrelevan
 At the 0.35 cutoff, 11 items pass, 10 of them relevant, so precision is 0.909 and recall is 1.000.
 At 0.30, 22 pass and precision falls to 0.455.
 Scoring each keyword separately, scoring the name alone, and the cached mDeBERTa NLI model as a zero-shot judge were all tried and were worse.
-A multilingual embedding model such as multilingual-e5-small is the next candidate; switching means re-embedding and re-clustering.
+A multilingual embedding model such as multilingual-e5-small was the next candidate; switching means re-embedding and re-clustering.
+
+**Embedding model gate, `intfloat/multilingual-e5-small` (2026-11-23): no-go.**
+Measured on `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`: 311 items with full `clean_text`, 40 relevant, 32 multi-item stories labelled with `story_id`, labels frozen in commit `d633959` before any run.
+28 of the 40 relevant items come from the pre-reset backup of 2026-11-21, because the live DB alone held about 13.
+Runs: `scripts/eval_relevance.py`, `scripts/eval_clustering.py` (five Leiden seeds per threshold) and `scripts/probe_embedding_cost.py`, inside `analyse-worker`.
+M1 is today's setup: MiniLM-L6 on the NLLB translation, 256 tokens.
+e5 runs use the `query: ` / `passage: ` prefixes and 512 tokens.
+
+Relevance (topic name plus keywords as the query), average precision and best F1:
+
+| Setup | AP full text | best F1 | AP old 1200-char set |
+|---|---|---|---|
+| M1 MiniLM, translation, 256 | 0.504 | 0.515 | 0.991 |
+| M2 MiniLM, translation, 512 | 0.639 | 0.602 | 0.991 |
+| E1 e5, original, whole | 0.656 | 0.645 | 0.935 |
+| E2 e5, original, best chunk | 0.566 | 0.644 | 0.935 |
+| E2 e5, original, mean of chunks | 0.534 | 0.633 | 0.935 |
+| E3 e5, translation, whole | 0.683 | 0.653 | 0.935 |
+
+Most of the full-text gain comes from reading more tokens: MiniLM at 512 (M2) is within 0.02 AP of e5 on the original (E1).
+Scoring by chunk is worse than scoring the whole item.
+e5 scores sit in a narrow band (relevant median 0.826, irrelevant 0.793), so a cutoff for e5 would sit near 0.82, not 0.35.
+
+Clustering, best pairwise F1 over thresholds 0.40 to 0.975 on the 40 relevant items, and same-story AUC over Hindi-English pairs of all 311 items (127 same-story pairs, 15 stories):
+
+| Setup | best F1, relevant | at threshold | cross-language AUC, all |
+|---|---|---|---|
+| M1 MiniLM, translation, 256 | 0.754 | 0.650 | 0.993 |
+| M2 MiniLM, translation, 512 | 0.647 | 0.625 | 0.993 |
+| E1 e5, original, `passage:` | 0.564 | 0.875 | 0.994 |
+| E1 e5, original, `query:` | 0.551 | 0.850 | 0.991 |
+| E2 e5, original, mean of chunks, `query:` | 0.609 | 0.925 | 0.982 |
+| E3 e5, translation, `query:` | 0.692 | 0.900 | 0.993 |
+
+MiniLM on the NLLB translation already separates same-story Hindi-English pairs (AUC 0.993), so e5 has no cross-language gain to offer on this data, and it clusters the relevant items worse.
+The Malik-visit miss of 2026-11-21 came from the relevance gate (7 of 443 items passed 0.35), not from clustering.
+
+Cost, 50 real items, 512 tokens: e5-small encodes at p50 110 ms and p95 142 ms on 2 threads in the worker, and peaks at 994 MiB RSS in a strict 1 GiB container (MiniLM: 550 MiB).
+The peak comes from the first encode, not the sequence length (960 MiB at 256 tokens), so the scheduler's 1 GiB `mem_limit` would not hold it.
+
+Against the criteria pinned in the plan before the run, e5-small fails cross-language AUC (no gain), clustering F1 (0.69 at best against 0.75) and the old-set check (AP down 0.056 against a 0.02 allowance).
+It passes on full-text relevance and on encode speed.
+The `BAAI/bge-large-en-v1.5` upgrade path above is English-only and conflicts with ADR 0007, and is not a fix for this either.
 
 ---
 
