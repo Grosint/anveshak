@@ -15,19 +15,31 @@ original text or its translation, and whether a long item is scored whole
 (truncated by the model), by its best token window, or by the mean of its
 window vectors.
 
-Use it before changing how relevance is scored, and keep the change only if it
-measurably widens the separation. Baselines and gate results go in hardware.md.
+Average precision carries a 95% bootstrap confidence interval over the items,
+seeded so a rerun gives the same interval (--resamples, --seed). Any
+--baseline-* flag scores a second configuration and prints its AP and the
+paired interval of the difference: both configurations are scored on the same
+resampled items. A baseline flag left out takes its default, not the
+candidate's value.
 
-Runs inside the analyst container, which has the encoder and its model cache:
+Use it before changing how relevance is scored. Baselines, the go/no-go rule
+and gate results go in hardware.md.
+
+Runs inside the analyst container, which has the encoder and its model cache.
+eval_bootstrap.py must sit next to it:
 
     docker compose -f infra/compose.yml cp scripts/eval_relevance.py \\
         analyse-worker:/tmp/eval_relevance.py
+    docker compose -f infra/compose.yml cp scripts/eval_bootstrap.py \\
+        analyse-worker:/tmp/eval_bootstrap.py
     docker compose -f infra/compose.yml cp tests/fixtures/relevance \\
         analyse-worker:/tmp/relevance
     docker compose -f infra/compose.yml exec analyse-worker \\
         python -I /tmp/eval_relevance.py /tmp/relevance/india_pakistan_border.jsonl \\
         --model intfloat/multilingual-e5-small --max-seq-length 512 \\
-        --query-prefix "query: " --passage-prefix "passage: " --scoring best-chunk
+        --query-prefix "query: " --passage-prefix "passage: " --scoring best-chunk \\
+        --baseline-model intfloat/multilingual-e5-small --baseline-max-seq-length 512 \\
+        --baseline-query-prefix "query: " --baseline-passage-prefix "passage: "
 
 A golden set is two files: NAME.jsonl, one item per line with at least
 "title", "text" and "relevant", and NAME.topic.json with the topic's "name"
@@ -41,11 +53,17 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
+
+# `python -I` leaves the script's directory off sys.path; the sibling module
+# lives there and nowhere else.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import eval_bootstrap  # noqa: E402
 
 Encoder = Callable[[list[str]], np.ndarray]
 # Splits one text into the passages a chunked scoring mode encodes.
@@ -56,6 +74,10 @@ SCORING_MODES = ("whole", "best-chunk", "mean-chunk")
 
 # Cutoffs the table reports, from 0.15 to 0.50 in steps of 0.025.
 DEFAULT_CUTOFFS = tuple(round(0.15 + 0.025 * i, 3) for i in range(15))
+
+# AP on ~100 items costs well under a millisecond, so many draws are cheap and
+# keep the interval's tails stable from one seed to the next.
+DEFAULT_RESAMPLES = 10_000
 
 
 @dataclass(frozen=True)
@@ -130,9 +152,33 @@ class Distribution:
 
 
 @dataclass(frozen=True)
+class Comparison:
+    """The baseline configuration's AP, and the candidate's AP minus it.
+
+    Both come from the same resampled items as the candidate's own interval.
+    """
+
+    baseline: eval_bootstrap.Estimate
+    difference: eval_bootstrap.Estimate
+
+
+@dataclass(frozen=True)
+class BootstrapRun:
+    """How the intervals were drawn: items resampled with replacement."""
+
+    resamples: int
+    seed: int
+    # Draws scored, and draws dropped because they held no relevant item.
+    kept: int
+    skipped: int
+
+
+@dataclass(frozen=True)
 class Evaluation:
     rows: tuple[CutoffRow, ...]
-    average_precision: float
+    average_precision: eval_bootstrap.Estimate
+    comparison: Comparison | None
+    bootstrap: BootstrapRun
     gap: float
     relevant: int
     total: int
@@ -272,16 +318,44 @@ def score_items(
     return [float(score) for score in vectors @ query]
 
 
+def average_precision(values: np.ndarray, truth: np.ndarray) -> float | None:
+    """Mean of precision at the rank of each relevant item; None with no relevant item."""
+    ranked = truth[np.argsort(-values, kind="stable")]
+    if not ranked.any():
+        return None
+    hits_so_far = np.cumsum(ranked)
+    ranks = np.arange(1, ranked.size + 1)
+    return float((hits_so_far / ranks)[ranked].mean())
+
+
+def _ap_statistic(values: np.ndarray, truth: np.ndarray) -> eval_bootstrap.Statistic:
+    return lambda indices: average_precision(values[indices], truth[indices])
+
+
 def evaluate(
     scores: Sequence[float],
     labels: Sequence[bool],
     cutoffs: Sequence[float] = DEFAULT_CUTOFFS,
+    *,
+    baseline_scores: Sequence[float] | None = None,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = eval_bootstrap.DEFAULT_SEED,
 ) -> Evaluation:
+    """Cutoff table and cutoff-free numbers, with a 95% bootstrap interval on AP.
+
+    With baseline_scores, the baseline configuration's scores for the same
+    items, the AP difference (these scores minus the baseline) gets a paired
+    interval: both are scored on the same resampled items.
+    """
     values = np.asarray(scores, dtype=np.float64)
     truth = np.asarray(labels, dtype=bool)
     relevant = int(truth.sum())
     if relevant == 0 or relevant == truth.size:
         raise ValueError("golden set needs both relevant and irrelevant items")
+    if baseline_scores is not None and len(baseline_scores) != truth.size:
+        raise ValueError(
+            f"baseline scores {len(baseline_scores)} items, the candidate {truth.size}"
+        )
 
     rows = []
     for cutoff in cutoffs:
@@ -298,16 +372,30 @@ def evaluate(
             )
         )
 
-    # Average precision: mean of precision at the rank of each relevant item.
-    ranked = truth[np.argsort(-values, kind="stable")]
-    hits_so_far = np.cumsum(ranked)
-    ranks = np.arange(1, ranked.size + 1)
-    average_precision = float((hits_so_far / ranks)[ranked].mean())
+    units = eval_bootstrap.item_units(truth.size)
+    comparison: Comparison | None = None
+    if baseline_scores is None:
+        single = eval_bootstrap.bootstrap(
+            units, _ap_statistic(values, truth), resamples=resamples, seed=seed
+        )
+        estimate, kept, skipped = single.estimate, single.kept, single.skipped
+    else:
+        paired = eval_bootstrap.paired_bootstrap(
+            units,
+            _ap_statistic(values, truth),
+            _ap_statistic(np.asarray(baseline_scores, dtype=np.float64), truth),
+            resamples=resamples,
+            seed=seed,
+        )
+        estimate, kept, skipped = paired.candidate, paired.kept, paired.skipped
+        comparison = Comparison(baseline=paired.baseline, difference=paired.difference)
 
     gap = float(values[truth].min() - values[~truth].max())
     return Evaluation(
         rows=tuple(rows),
-        average_precision=average_precision,
+        average_precision=estimate,
+        comparison=comparison,
+        bootstrap=BootstrapRun(resamples=resamples, seed=seed, kept=kept, skipped=skipped),
         gap=gap,
         relevant=relevant,
         total=int(truth.size),
@@ -347,21 +435,51 @@ def _fmt_distribution(label: str, dist: Distribution) -> str:
     return f"{label} p10 {dist.p10:.3f}  p50 {dist.p50:.3f}  p90 {dist.p90:.3f}"
 
 
+def configuration_header(*, model: str, query: str, config: str | None = None) -> list[str]:
+    """The lines that say which configuration a result belongs to."""
+    return [f"model: {model}", *(config.splitlines() if config else []), f"query: {query}"]
+
+
+def _bootstrap_line(evaluation: Evaluation) -> str:
+    run = evaluation.bootstrap
+    paired = " paired" if evaluation.comparison is not None else ""
+    line = f"bootstrap: {run.resamples}{paired} resamples of items, seed {run.seed}"
+    if run.skipped:
+        line += f", {run.skipped} dropped for holding no relevant item"
+    return line
+
+
+def _comparison_lines(comparison: Comparison) -> list[str]:
+    difference = comparison.difference
+    verdict = "excludes" if difference.interval.excludes_zero() else "includes"
+    return [
+        f"baseline average precision: {comparison.baseline.format()}",
+        f"AP difference (candidate - baseline): {difference.format(signed=True)},"
+        f" interval {verdict} zero",
+    ]
+
+
 def render(
     evaluation: Evaluation,
     *,
-    model: str,
-    query: str,
+    header: Sequence[str],
     calibrated_cutoff: float | None,
-    config: str | None = None,
+    baseline: Sequence[str] = (),
 ) -> str:
+    """The report for the configuration `header` names; `baseline` is the baseline's header.
+
+    The cutoff table and distributions are the candidate's; the baseline
+    contributes its AP and the difference.
+    """
     best = evaluation.best_f1
+    comparison = evaluation.comparison
     lines = [
-        f"model: {model}",
-        *([config] if config else []),
-        f"query: {query}",
+        *header,
+        *(f"baseline {line}" for line in baseline),
         f"items: {evaluation.total}, relevant: {evaluation.relevant}",
-        f"average precision: {evaluation.average_precision:.3f}",
+        f"average precision: {evaluation.average_precision.format()}",
+        *(_comparison_lines(comparison) if comparison is not None else []),
+        _bootstrap_line(evaluation),
         f"gap (lowest relevant - highest irrelevant): {evaluation.gap:+.3f}",
         f"best F1 {best.f1:.3f} at cutoff {best.cutoff:.3f}"
         f" (precision {best.precision:.3f}, recall {best.recall:.3f})",
@@ -467,77 +585,226 @@ def describe(options: ScoringOptions, max_seq_length: int | None) -> str:
     )
 
 
+@dataclass(frozen=True)
+class Configuration:
+    """One way of scoring the golden set: a loaded model and how it is used."""
+
+    model: str
+    encode: Encoder
+    query_builder: str = "joined"
+    options: ScoringOptions = field(default_factory=ScoringOptions)
+    chunker: Chunker | None = None
+    max_seq_length: int | None = None
+
+    def query(self, topic: Topic) -> str:
+        return QUERY_BUILDERS[self.query_builder](topic)
+
+    def header(self, topic: Topic) -> list[str]:
+        return configuration_header(
+            model=self.model,
+            query=self.query(topic),
+            config=describe(self.options, self.max_seq_length),
+        )
+
+    def score(self, topic: Topic, items: Sequence[GoldenItem]) -> list[float]:
+        return score_items(
+            items, self.query(topic), self.encode, options=self.options, chunker=self.chunker
+        )
+
+
 def run(
     golden: Path,
+    candidate: Configuration,
     *,
-    model: str,
-    query_builder: str,
-    encode: Encoder,
-    options: ScoringOptions | None = None,
-    chunker: Chunker | None = None,
-    max_seq_length: int | None = None,
+    baseline: Configuration | None = None,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = eval_bootstrap.DEFAULT_SEED,
 ) -> str:
-    options = options or ScoringOptions()
+    """Score the golden set with `candidate`, and compare it with `baseline` if given.
+
+    The comparison is paired: both configurations are scored on the same
+    resampled items.
+    """
     topic, items = load_golden(golden)
-    query = QUERY_BUILDERS[query_builder](topic)
-    scores = score_items(items, query, encode, options=options, chunker=chunker)
-    evaluation = evaluate(scores, [item.relevant for item in items])
+    scores = candidate.score(topic, items)
+    baseline_scores = baseline.score(topic, items) if baseline is not None else None
+    evaluation = evaluate(
+        scores,
+        [item.relevant for item in items],
+        baseline_scores=baseline_scores,
+        resamples=resamples,
+        seed=seed,
+    )
     return render(
         evaluation,
-        model=model,
-        query=query,
+        header=candidate.header(topic),
         calibrated_cutoff=calibrated_cutoff(scores),
-        config=describe(options, max_seq_length),
+        baseline=baseline.header(topic) if baseline is not None else (),
+    )
+
+
+@dataclass(frozen=True)
+class ConfigurationSpec:
+    """A configuration as the command line names it, before its model is loaded.
+
+    model None means EMBEDDING_MODEL.
+    """
+
+    model: str | None
+    query_builder: str
+    options: ScoringOptions
+    max_seq_length: int | None
+    chunk_tokens: int | None
+
+
+# Flag defaults, shared by the candidate's flags and the baseline's.
+_FLAG_DEFAULTS = {
+    "query": "joined",
+    "query_prefix": "",
+    "passage_prefix": "",
+    "text": "original",
+    "scoring": "whole",
+}
+BASELINE_PREFIX = "baseline-"
+# Every flag _add_configuration_flags adds, by argparse dest without the prefix.
+# Each baseline flag defaults to None, so a non-None value means it was given.
+CONFIGURATION_FLAGS = (
+    "model",
+    "query",
+    "max_seq_length",
+    "query_prefix",
+    "passage_prefix",
+    "text",
+    "scoring",
+    "chunk_tokens",
+)
+
+
+def _add_configuration_flags(parser: argparse.ArgumentParser, prefix: str = "") -> None:
+    """The flags that describe one configuration, each named with `prefix`.
+
+    Baseline flags default to None, so main can tell whether any was given.
+    """
+    who = "the baseline's " if prefix else ""
+
+    def default(name: str) -> str | None:
+        return None if prefix else _FLAG_DEFAULTS[name]
+
+    group = parser.add_argument_group("baseline configuration" if prefix else "configuration")
+    group.add_argument(
+        f"--{prefix}model", help=f"{who}sentence-transformers model (default: EMBEDDING_MODEL)"
+    )
+    group.add_argument(f"--{prefix}query", choices=sorted(QUERY_BUILDERS), default=default("query"))
+    group.add_argument(
+        f"--{prefix}max-seq-length",
+        type=int,
+        help=f"tokens {who or 'the '}model reads (default: the model's own)",
+    )
+    group.add_argument(
+        f"--{prefix}query-prefix",
+        default=default("query_prefix"),
+        help='e5 models expect "query: "',
+    )
+    group.add_argument(
+        f"--{prefix}passage-prefix",
+        default=default("passage_prefix"),
+        help='e5 models expect "passage: "',
+    )
+    group.add_argument(f"--{prefix}text", choices=TEXT_SOURCES, default=default("text"))
+    group.add_argument(f"--{prefix}scoring", choices=SCORING_MODES, default=default("scoring"))
+    group.add_argument(
+        f"--{prefix}chunk-tokens",
+        type=int,
+        help=f"tokens per chunk (default: max tokens - {CHUNK_HEADROOM_TOKENS}); stride is half",
     )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("golden", type=Path, help="path to NAME.jsonl")
-    parser.add_argument("--model", help="sentence-transformers model (default: EMBEDDING_MODEL)")
-    parser.add_argument("--query", choices=sorted(QUERY_BUILDERS), default="joined")
-    parser.add_argument(
-        "--max-seq-length", type=int, help="tokens the model reads (default: the model's own)"
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n")[0],
+        epilog=(
+            "Any --baseline-* flag scores a second configuration and compares the two by a"
+            " paired bootstrap. A baseline flag left out takes its default, not the"
+            " candidate's value."
+        ),
     )
-    parser.add_argument("--query-prefix", default="", help='e5 models expect "query: "')
-    parser.add_argument("--passage-prefix", default="", help='e5 models expect "passage: "')
-    parser.add_argument("--text", choices=TEXT_SOURCES, default="original")
-    parser.add_argument("--scoring", choices=SCORING_MODES, default="whole")
+    parser.add_argument("golden", type=Path, help="path to NAME.jsonl")
+    _add_configuration_flags(parser)
+    _add_configuration_flags(parser, BASELINE_PREFIX)
     parser.add_argument(
-        "--chunk-tokens",
+        "--resamples",
         type=int,
-        help=f"tokens per chunk (default: max tokens - {CHUNK_HEADROOM_TOKENS}); stride is half",
+        default=DEFAULT_RESAMPLES,
+        help=f"bootstrap draws of the items (default: {DEFAULT_RESAMPLES})",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=eval_bootstrap.DEFAULT_SEED, help="bootstrap RNG seed"
     )
     return parser
 
 
-def options_from_args(args: argparse.Namespace) -> ScoringOptions:
-    return ScoringOptions(
-        text=args.text,
-        scoring=args.scoring,
-        query_prefix=args.query_prefix,
-        passage_prefix=args.passage_prefix,
+def _spec(args: argparse.Namespace, prefix: str) -> ConfigurationSpec:
+    def value(name: str) -> Any:
+        return getattr(args, prefix.replace("-", "_") + name)
+
+    def flag(name: str) -> str:
+        given = value(name)
+        return _FLAG_DEFAULTS[name] if given is None else given
+
+    return ConfigurationSpec(
+        model=value("model"),
+        query_builder=flag("query"),
+        options=ScoringOptions(
+            text=flag("text"),
+            scoring=flag("scoring"),
+            query_prefix=flag("query_prefix"),
+            passage_prefix=flag("passage_prefix"),
+        ),
+        max_seq_length=value("max_seq_length"),
+        chunk_tokens=value("chunk_tokens"),
+    )
+
+
+def specs_from_args(
+    args: argparse.Namespace,
+) -> tuple[ConfigurationSpec, ConfigurationSpec | None]:
+    """The candidate configuration, and the baseline if any baseline flag was given."""
+    attribute = BASELINE_PREFIX.replace("-", "_")
+    given = any(getattr(args, attribute + name) is not None for name in CONFIGURATION_FLAGS)
+    return _spec(args, ""), _spec(args, BASELINE_PREFIX) if given else None
+
+
+def load_configuration(
+    spec: ConfigurationSpec,
+    *,
+    cache: dict[tuple[str, int | None, int | None], tuple[Encoder, Chunker, int]],
+) -> Configuration:
+    """Load the model `spec` names, reusing one already loaded with the same settings."""
+    model = spec.model or default_model()
+    key = (model, spec.max_seq_length, spec.chunk_tokens)
+    if key not in cache:
+        cache[key] = load_embedder(
+            model, max_seq_length=spec.max_seq_length, chunk_tokens=spec.chunk_tokens
+        )
+    encode, chunker, max_seq_length = cache[key]
+    return Configuration(
+        model=model,
+        encode=encode,
+        query_builder=spec.query_builder,
+        options=spec.options,
+        chunker=chunker,
+        max_seq_length=max_seq_length,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    args.model = args.model or default_model()
-    encode, chunker, max_seq_length = load_embedder(
-        args.model, max_seq_length=args.max_seq_length, chunk_tokens=args.chunk_tokens
-    )
+    candidate_spec, baseline_spec = specs_from_args(args)
+    cache: dict[tuple[str, int | None, int | None], tuple[Encoder, Chunker, int]] = {}
+    candidate = load_configuration(candidate_spec, cache=cache)
+    baseline = load_configuration(baseline_spec, cache=cache) if baseline_spec else None
 
-    print(
-        run(
-            args.golden,
-            model=args.model,
-            query_builder=args.query,
-            encode=encode,
-            options=options_from_args(args),
-            chunker=chunker,
-            max_seq_length=max_seq_length,
-        )
-    )
+    print(run(args.golden, candidate, baseline=baseline, resamples=args.resamples, seed=args.seed))
     return 0
 
 

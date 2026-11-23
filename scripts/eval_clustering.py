@@ -15,9 +15,10 @@ reports:
 Entity MinHash blending is left out: it does not depend on the embedding
 model, so it cannot change which model wins.
 
-Runs inside the analyst container, next to eval_relevance.py:
+Runs inside the analyst container, next to eval_relevance.py and eval_bootstrap.py:
 
     docker cp scripts/eval_relevance.py anveshak-analyse-worker-1:/tmp/
+    docker cp scripts/eval_bootstrap.py anveshak-analyse-worker-1:/tmp/
     docker cp scripts/eval_clustering.py anveshak-analyse-worker-1:/tmp/
     docker cp tests/fixtures/relevance anveshak-analyse-worker-1:/tmp/relevance
     docker exec anveshak-analyse-worker-1 python -I /tmp/eval_clustering.py \\

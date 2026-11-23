@@ -121,7 +121,7 @@ class TestEvaluate:
         assert (at_042.passing, at_042.precision, at_042.recall) == (2, 0.5, 0.5)
         assert (at_060.passing, at_060.precision, at_060.recall) == (0, None, 0.0)
         # Relevant items at ranks 1 and 3: (1/1 + 2/3) / 2.
-        assert evaluation.average_precision == pytest.approx(5 / 6)
+        assert evaluation.average_precision.value == pytest.approx(5 / 6)
         assert evaluation.gap == pytest.approx(0.4 - 0.45)
 
     def test_refuses_a_set_with_one_label(self):
@@ -129,30 +129,179 @@ class TestEvaluate:
             eval_relevance.evaluate([0.1, 0.2], [True, True])
 
 
+def _perfect_and_random(count: int = 60, relevant: int = 20, seed: int = 0):
+    """Labels, a scorer that ranks every relevant item first, and a random scorer."""
+    rng = np.random.default_rng(seed)
+    labels = [index < relevant for index in range(count)]
+    perfect = [1.0 + rng.random() if label else rng.random() for label in labels]
+    random = rng.random(count).tolist()
+    return labels, perfect, random
+
+
+class TestConfidenceIntervals:
+    """Every AP carries a 95% interval; two configurations compare by a paired bootstrap."""
+
+    def test_average_precision_carries_an_interval_around_it(self):
+        labels, _perfect, random = _perfect_and_random()
+
+        evaluation = eval_relevance.evaluate(random, labels, resamples=200)
+
+        ap = evaluation.average_precision
+        assert ap.interval.confidence == 0.95
+        assert ap.interval.low < ap.value < ap.interval.high
+        assert evaluation.comparison is None
+
+    def test_identical_score_vectors_give_a_difference_interval_of_zero(self):
+        labels, _perfect, random = _perfect_and_random()
+
+        evaluation = eval_relevance.evaluate(
+            random, labels, baseline_scores=list(random), resamples=200
+        )
+
+        comparison = evaluation.comparison
+        assert comparison is not None
+        assert comparison.baseline == evaluation.average_precision
+        assert comparison.difference.value == 0.0
+        assert comparison.difference.interval.low == 0.0
+        assert comparison.difference.interval.high == 0.0
+        assert not comparison.difference.interval.excludes_zero()
+
+    def test_perfect_scorer_against_random_scorer_excludes_zero(self):
+        labels, perfect, random = _perfect_and_random()
+
+        evaluation = eval_relevance.evaluate(perfect, labels, baseline_scores=random, resamples=200)
+
+        comparison = evaluation.comparison
+        assert comparison is not None
+        assert evaluation.average_precision.value == 1.0
+        # A random ranking of 20 relevant in 60 lands near the base rate of 1/3.
+        assert comparison.baseline.value < 0.6
+        assert comparison.difference.value == pytest.approx(1.0 - comparison.baseline.value)
+        assert comparison.difference.interval.low > 0.0
+        assert comparison.difference.interval.excludes_zero()
+
+    def test_the_same_seed_gives_the_same_interval_and_resamples_is_a_parameter(self):
+        labels, perfect, random = _perfect_and_random()
+
+        def run(seed: int, resamples: int):
+            return eval_relevance.evaluate(
+                perfect, labels, baseline_scores=random, resamples=resamples, seed=seed
+            )
+
+        first, again, other = run(5, 150), run(5, 150), run(6, 150)
+        assert first.comparison == again.comparison
+        assert first.average_precision == again.average_precision
+        assert first.comparison != other.comparison
+        assert (first.bootstrap.resamples, first.bootstrap.seed) == (150, 5)
+        assert first.bootstrap.kept + first.bootstrap.skipped == 150
+
+    def test_a_draw_with_no_relevant_item_is_dropped_not_scored(self):
+        # One relevant item in eight: about a third of the draws miss it.
+        labels = [index == 0 for index in range(8)]
+        scores = [0.9, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+
+        evaluation = eval_relevance.evaluate(scores, labels, resamples=300)
+
+        assert evaluation.bootstrap.skipped > 0
+        assert evaluation.bootstrap.kept + evaluation.bootstrap.skipped == 300
+        assert evaluation.average_precision.interval.low == 1.0
+
+    def test_baseline_scores_must_score_the_same_items(self):
+        labels, perfect, _random = _perfect_and_random()
+
+        with pytest.raises(ValueError, match="baseline"):
+            eval_relevance.evaluate(perfect, labels, baseline_scores=perfect[:-1])
+
+
+def _golden_encoder(*, separates: bool, seed: int = 0):
+    """Encodes the golden set's query as the first basis vector.
+
+    With separates, relevant texts land near the query and the rest away from
+    it; without, every text lands at the same distance plus noise, so the
+    ranking is random.
+    """
+    topic, items = eval_relevance.load_golden(GOLDEN)
+    query = eval_relevance.QUERY_BUILDERS["joined"](topic)
+    relevant = {item.text for item in items if item.relevant} if separates else set()
+    inner = _fake_encoder(relevant, seed=seed)
+
+    def encode(texts: list[str]) -> np.ndarray:
+        if texts == [query]:
+            vector = np.zeros(384)
+            vector[0] = 1.0
+            return vector[None, :]
+        return inner(texts)
+
+    return encode
+
+
 class TestRun:
     def test_runs_over_the_golden_set_with_a_mocked_encoder(self):
         topic, items = eval_relevance.load_golden(GOLDEN)
-        relevant = {item.text for item in items if item.relevant}
+        relevant = [item for item in items if item.relevant]
         query = eval_relevance.QUERY_BUILDERS["joined"](topic)
+        candidate = eval_relevance.Configuration(
+            model="fake", encode=_golden_encoder(separates=True)
+        )
 
-        def encode(texts: list[str]) -> np.ndarray:
-            if texts == [query]:
-                vector = np.zeros(384)
-                vector[0] = 1.0
-                return vector[None, :]
-            return inner(texts)
-
-        inner = _fake_encoder(relevant)
-
-        output = eval_relevance.run(GOLDEN, model="fake", query_builder="joined", encode=encode)
+        output = eval_relevance.run(GOLDEN, candidate, resamples=200)
 
         assert "model: fake" in output
         assert f"query: {query}" in output
         assert f"items: {len(items)}, relevant: {len(relevant)}" in output
-        # The fake encoder separates the labels perfectly.
-        assert "average precision: 1.000" in output
+        # The fake encoder separates the labels perfectly, in every draw too.
+        assert "average precision: 1.000 (95% CI 1.000 to 1.000)" in output
+        assert "bootstrap: 200 resamples of items, seed 0" in output
+        assert "baseline" not in output
         assert "calibration rule" in output
         assert "0.350" in output
+
+    def test_compares_a_perfect_configuration_against_a_random_one(self):
+        candidate = eval_relevance.Configuration(
+            model="fake-good", encode=_golden_encoder(separates=True)
+        )
+        baseline = eval_relevance.Configuration(
+            model="fake-random",
+            encode=_golden_encoder(separates=False, seed=1),
+            options=eval_relevance.ScoringOptions(passage_prefix="p: "),
+        )
+
+        output = eval_relevance.run(GOLDEN, candidate, baseline=baseline, resamples=200, seed=4)
+        lines = output.splitlines()
+
+        assert "model: fake-good" in lines
+        assert "baseline model: fake-random" in lines
+        assert "baseline prefixes: query '', passage 'p: '" in lines
+        assert any(line.startswith("baseline average precision: 0.") for line in lines)
+        (difference,) = [line for line in lines if line.startswith("AP difference")]
+        assert difference.startswith("AP difference (candidate - baseline): +0.")
+        assert difference.endswith(", interval excludes zero")
+        assert "bootstrap: 200 paired resamples of items, seed 4" in lines
+
+    def test_identical_configurations_differ_by_zero(self):
+        configuration = eval_relevance.Configuration(
+            model="fake", encode=_golden_encoder(separates=False)
+        )
+
+        output = eval_relevance.run(GOLDEN, configuration, baseline=configuration, resamples=100)
+
+        assert (
+            "AP difference (candidate - baseline): +0.000 (95% CI +0.000 to +0.000),"
+            " interval includes zero" in output
+        )
+
+    def test_render_states_draws_dropped_for_holding_no_relevant_item(self):
+        labels = [index == 0 for index in range(8)]
+        scores = [0.9, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+        evaluation = eval_relevance.evaluate(scores, labels, resamples=300)
+
+        output = eval_relevance.render(evaluation, header=["model: m"], calibrated_cutoff=None)
+
+        skipped = evaluation.bootstrap.skipped
+        assert (
+            f"bootstrap: 300 resamples of items, seed 0,"
+            f" {skipped} dropped for holding no relevant item" in output
+        )
 
 
 class TestTokenWindows:
@@ -273,7 +422,7 @@ class TestBestF1AndDistribution:
     def test_render_reports_best_f1_and_distribution(self):
         evaluation = eval_relevance.evaluate(self.SCORES, self.LABELS)
 
-        output = eval_relevance.render(evaluation, model="fake", query="q", calibrated_cutoff=None)
+        output = eval_relevance.render(evaluation, header=["model: fake"], calibrated_cutoff=None)
 
         assert "best F1 0.800 at cutoff 0.400 (precision 0.667, recall 1.000)" in output
         assert "relevant   p10 0.410  p50 0.450  p90 0.490" in output
@@ -312,7 +461,7 @@ class TestTokenizerChunker:
 
 
 class TestCommandLine:
-    def test_flags_become_scoring_options(self):
+    def test_flags_become_the_candidate_configuration(self):
         args = eval_relevance.build_parser().parse_args(
             [
                 "set.jsonl",
@@ -333,13 +482,54 @@ class TestCommandLine:
             ]
         )
 
-        assert eval_relevance.options_from_args(args) == eval_relevance.ScoringOptions(
-            text="translation",
-            scoring="best-chunk",
-            query_prefix="query: ",
-            passage_prefix="passage: ",
+        candidate, baseline = eval_relevance.specs_from_args(args)
+
+        assert candidate == eval_relevance.ConfigurationSpec(
+            model="intfloat/multilingual-e5-small",
+            query_builder="joined",
+            options=eval_relevance.ScoringOptions(
+                text="translation",
+                scoring="best-chunk",
+                query_prefix="query: ",
+                passage_prefix="passage: ",
+            ),
+            max_seq_length=512,
+            chunk_tokens=200,
         )
-        assert (args.max_seq_length, args.chunk_tokens) == (512, 200)
+        assert baseline is None
+        assert (args.resamples, args.seed) == (eval_relevance.DEFAULT_RESAMPLES, 0)
+
+    def test_baseline_flags_describe_a_second_configuration_with_its_own_defaults(self):
+        args = eval_relevance.build_parser().parse_args(
+            [
+                "set.jsonl",
+                "--model",
+                "intfloat/multilingual-e5-small",
+                "--query-prefix",
+                "query: ",
+                "--baseline-scoring",
+                "whole",
+                "--baseline-query",
+                "name",
+                "--resamples",
+                "500",
+                "--seed",
+                "3",
+            ]
+        )
+
+        candidate, baseline = eval_relevance.specs_from_args(args)
+
+        # A baseline flag left out takes its default, not the candidate's value.
+        assert baseline == eval_relevance.ConfigurationSpec(
+            model=None,
+            query_builder="name",
+            options=eval_relevance.ScoringOptions(scoring="whole"),
+            max_seq_length=None,
+            chunk_tokens=None,
+        )
+        assert candidate.options.query_prefix == "query: "
+        assert (args.resamples, args.seed) == (500, 3)
 
     def test_run_states_the_configuration_it_measured(self):
         topic, items = eval_relevance.load_golden(GOLDEN)
@@ -347,12 +537,14 @@ class TestCommandLine:
 
         output = eval_relevance.run(
             GOLDEN,
-            model="fake",
-            query_builder="joined",
-            encode=_fake_encoder(set()),
-            options=options,
-            chunker=_split_words,
-            max_seq_length=512,
+            eval_relevance.Configuration(
+                model="fake",
+                encode=_fake_encoder(set()),
+                options=options,
+                chunker=_split_words,
+                max_seq_length=512,
+            ),
+            resamples=50,
         )
 
         assert "max tokens: 512, text: original, scoring: best-chunk" in output
