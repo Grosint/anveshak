@@ -383,6 +383,43 @@ Against the criteria pinned in the plan before the run, e5-small fails cross-lan
 It passes on full-text relevance and on encode speed.
 The `BAAI/bge-large-en-v1.5` upgrade path above is English-only and conflicts with ADR 0007, and is not a fix for this either.
 
+**Relevance go/no-go rule (recorded 2026-11-24, before any baseline run).**
+This rule decides whether a change to topic relevance is better than the baseline it replaces.
+It follows ADR 0007 decision 8: the criteria are written down before the run, so the result cannot shape them.
+It is committed on its own, before the baseline of issue #104 is measured, and before any candidate is measured against that baseline.
+A relevance change is any change to how a Content Item is scored against its Topic, such as the embedding model, the sequence length, chunking, or how the topic query is built.
+
+What is measured, per labelled Topic:
+
+- Relevance is average precision (AP) from `scripts/eval_relevance.py`.
+  Its interval is a paired bootstrap at 95% confidence whose unit is the item: candidate and baseline are scored on the same resampled items, and the interval is of their difference.
+- Clustering is best pairwise F1 over the threshold sweep from `scripts/eval_clustering.py`, averaged over five Leiden seeds as today.
+  Its interval is a bootstrap at 95% confidence whose unit is the story: each resampled story carries all its items, and an item with no `story_id` is a one-item story.
+  The statistic on each draw is the same number the gate reports, best pairwise F1 over the sweep, so the best threshold is chosen again on every draw.
+  The clustering eval gains this bootstrap in issue #99; until then rule 2 cannot be applied.
+- Both bootstraps are seeded, and the record of every run names the seed and the number of resamples (ADR 0009).
+- The labelled Topics are every golden set frozen at the time of the run: today the full-text border set, `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`, joined by the Malik-visit set (#102) and the cyber fraud set (#103) once each is frozen in its own commit.
+
+The rule:
+
+1. **Gain on every Topic separately.**
+   A change counts as better only if, on each labelled Topic separately, the 95% interval of its AP gain over the baseline lies wholly above zero.
+   An interval that contains zero, or lies below it, on any one Topic means the change is not better.
+   "Excludes zero" is read as "lies above zero", because an interval wholly below zero also excludes it and records a loss.
+   A gain on one Topic never offsets a loss or a non-result on another.
+2. **Clustering floor.**
+   A change is rejected if, on any labelled Topic, its best pairwise F1 falls below the lower edge of the baseline's 95% interval for that Topic.
+   This applies whatever the relevance gain, so relevance work cannot quietly damage clustering.
+   The floor asks only that clustering not get worse beyond its noise; a relevance change does not have to improve clustering.
+3. **Pooled AP is a tiebreak only.**
+   Pooled AP is one AP over the items of all labelled Topics together, each item scored against its own Topic.
+   It is used only to choose between candidates that all pass rules 1 and 2, and the higher pooled AP wins.
+   No script computes it yet; it is added to `scripts/eval_relevance.py` before two passing candidates first need a tiebreak.
+   It never makes a change pass that fails rule 1 or 2, so a large Topic cannot dominate the verdict.
+
+When no candidate passes, the baseline stays.
+A change that is also a new embedding pack must, in addition, fit the memory of every process that loads its encoder, as decision 8 requires.
+
 ---
 
 ## pgvector Index — PostgreSQL

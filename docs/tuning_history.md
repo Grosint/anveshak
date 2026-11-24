@@ -419,6 +419,34 @@ A real detector labels Latin-script Hinglish `hi` routinely, so the production l
 
 ---
 
+## Topic Relevance - Go/No-Go Rule for Relevance Changes
+
+**Parameter:** none; this is the decision rule every later relevance change is judged by, whether it changes the embedding model, sequence length, chunking, or how the topic query is built.
+**Change:** no rule → the per-Topic rule below, with no setting changed.
+**Date:** 2026-11-24, recorded before the baseline of issue #104 and before any candidate run, following ADR 0007 decision 8.
+
+**Rule:** full text in `hardware.md`, "Relevance go/no-go rule".
+- Relevance is average precision from `scripts/eval_relevance.py`, with a paired bootstrap at 95% confidence that resamples items.
+- Clustering is best pairwise F1 from `scripts/eval_clustering.py`, averaged over five Leiden seeds, with a bootstrap at 95% confidence that resamples stories, each with all its items; an item with no `story_id` is a one-item story.
+- A change counts as better only if the 95% interval of its AP gain lies wholly above zero on each labelled Topic separately.
+- A change is rejected if its best pairwise F1 on any labelled Topic falls below the lower edge of the baseline's 95% interval for that Topic.
+- Pooled AP, one AP over the items of all labelled Topics with each item scored against its own Topic, only breaks a tie between candidates that all pass, and never makes a failing change pass.
+- When no candidate passes, the baseline stays.
+- The clustering bootstrap arrives in issue #99 and pooled AP is not computed by any script yet; both must exist before the rule they serve is applied.
+
+**Evidence:** the only full-text golden set has 40 relevant items in one Topic.
+On a set that small, AP is estimated in issue #93 to move by about 0.1 from which items happened to be labelled, so the measured 0.639, 0.656 and 0.683 of the e5-small gate above are probably indistinguishable.
+The paired bootstrap of issue #94 now gives every AP an interval, and the clustering eval gets the story bootstrap in issue #99.
+
+**Rationale:** the rule is fixed before any baseline or candidate is measured, so the result cannot shape it.
+Judging each Topic separately stops a gain on one Topic from hiding a loss on another, and stops the largest Topic from deciding the verdict, which a pooled score would allow.
+The clustering floor uses the baseline's interval rather than a required gain, because a relevance change only has to leave clustering no worse than its noise.
+Resampling stories rather than items for clustering keeps the items of one story together, as clustering sees them.
+
+**Revert risk:** without a rule fixed in advance, a relevance change is kept or dropped on a difference that may be labelling noise, and the criteria can drift towards whichever result the run produced.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |
