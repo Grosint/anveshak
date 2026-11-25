@@ -195,7 +195,7 @@ class TestLocalFilePathSupport:
         img = media_dir / "abc123.jpg"
         img.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-bytes")
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             download_media_asset(
                 url=str(img),
                 topic_id="test-topic",
@@ -218,7 +218,7 @@ class TestLocalFilePathSupport:
         # Path inside volume but file doesn't exist
         fake_path = str(tmp_path / "media" / "test-topic" / "nonexistent.jpg")
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             download_media_asset(
                 url=fake_path,
                 topic_id="test-topic",
@@ -242,7 +242,7 @@ class TestLocalFilePathSupport:
         # Try to access it via path traversal
         traversal_path = str(tmp_path / "media" / ".." / "outside" / "secret.jpg")
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             download_media_asset(
                 url=traversal_path,
                 topic_id="test-topic",
@@ -264,7 +264,7 @@ class TestLocalFilePathSupport:
             other = Path(other_dir) / "secret.jpg"
             other.write_bytes(b"not-in-volume")
 
-            result = asyncio.get_event_loop().run_until_complete(
+            result = asyncio.run(
                 download_media_asset(
                     url=str(other),
                     topic_id="test-topic",
@@ -285,7 +285,7 @@ class TestLocalFilePathSupport:
         vid = media_dir / "clip.mp4"
         vid.write_bytes(b"\x00\x00\x00\x1cftypisom" + b"\x00" * 100)
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             download_media_asset(
                 url=str(vid),
                 topic_id="test-topic",
@@ -310,7 +310,7 @@ class TestLocalFilePathSupport:
         img = media_dir / "abc123.jpg"
         img.write_bytes(b"\xff\xd8\xff\xe0whatsapp-image")
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             download_media_asset(
                 url=str(img),
                 topic_id="test-topic",
