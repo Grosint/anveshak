@@ -81,6 +81,9 @@ _JSON_DUMPS_NOT_A_DB_PARAM: dict[str, str] = {
     "scripts/test_analyst_models.py::sys.__stdout__.write(": "stdout report",
     "scripts/reextract_content.py::print(json.dumps(": "stdout summary",
     "scripts/delete_bundled_live_items.py::out.write(json.dumps(": "JSONL archive file",
+    'scripts/label_golden.py::json.dumps({"topic": meta': "labelling snapshot file",
+    'scripts/label_golden.py::"".join(json.dumps(item': "golden-set JSONL file",
+    "scripts/label_golden.py::json.dumps(meta, ensure_ascii=False, indent=2)": "golden-set topic file",
 }
 
 
