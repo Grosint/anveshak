@@ -102,15 +102,16 @@ SQL_FIND_TOPIC = """
 """
 
 # Every Content Item of the Topic: collected for it, or linked to it by
-# backfill. low_quality items are left out, as relevance scoring leaves them out.
+# backfill. low_quality items are kept, so every item collected is labelled,
+# and each carries its content_quality so an eval can leave them out as the
+# analyst does.
 SQL_TOPIC_ITEMS = """
     SELECT ci.id, ci.title, ci.url, ci.source_id, s.name AS source, ci.language,
-           ci.published_at, ci.clean_text, ci.translated_text
+           ci.published_at, ci.clean_text, ci.translated_text, ci.content_quality
     FROM content_items ci
     JOIN sources s ON s.id = ci.source_id
     WHERE (ci.topic_id = $1
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.content_quality <> 'low_quality'
     ORDER BY COALESCE(ci.published_at, ci.captured_at), ci.id
 """
 
@@ -216,6 +217,7 @@ def _live_item(row: Mapping[str, Any]) -> dict[str, Any]:
         "story_id": None,
         "text": row["clean_text"],
         "translated_text": row["translated_text"],
+        "content_quality": row["content_quality"],
     }
 
 
@@ -239,7 +241,7 @@ async def read_topic(postgres_url: str, topic: str) -> tuple[dict[str, Any], lis
         "keywords": list(row["keywords"]),
         "provenance": (
             f"Content Items of Topic {row['name']!r} (id {row['id']}) in the live database, "
-            f"exported {exported}, low_quality items left out."
+            f"exported {exported}, low_quality items included."
         ),
     }
     return meta, items

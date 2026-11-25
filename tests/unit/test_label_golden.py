@@ -333,6 +333,7 @@ def _live_row(item_id: str, **fields) -> dict:
         "published_at": datetime(2026, 11, 24, 9, 30, tzinfo=UTC),
         "clean_text": f"Full text of {item_id}. " * 100,
         "translated_text": None,
+        "content_quality": "ok",
     }
     row.update(fields)
     return row
@@ -448,8 +449,22 @@ class TestExportFromLiveTopic:
         ]
         assert "items: 2 (relevant), stories with 2+ items: 1" in output
 
-    def test_leaves_out_low_quality_items_as_relevance_scoring_does(self) -> None:
-        assert "content_quality <> 'low_quality'" in label_golden.SQL_TOPIC_ITEMS
+    def test_keeps_low_quality_items_and_records_the_verdict(
+        self, tmp_path: Path, live: Callable[[list[dict], list[dict]], FakePool]
+    ) -> None:
+        live([TOPIC_ROW], [_live_row("a"), _live_row("b", content_quality="low_quality")])
+        sheet = tmp_path / "cyber.csv"
+        out = tmp_path / "golden" / "cyber.jsonl"
+        label_golden.main(["export", "--topic", "Cyber Fraud", "--out", str(sheet)])
+        _fill(sheet, {"a": (True, None), "b": (False, None)})
+
+        label_golden.main(["import", "--sheet", str(sheet), "--out", str(out)])
+
+        assert [(r["id"], r["content_quality"]) for r in _rows(out)] == [
+            ("a", "ok"),
+            ("b", "low_quality"),
+        ]
+        assert "low_quality" not in label_golden.SQL_TOPIC_ITEMS
 
     @pytest.mark.parametrize(
         ("topics", "message"),
