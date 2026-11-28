@@ -94,6 +94,11 @@ It carries the arc and its phases, the collection targets, the report points, an
 The expectations are written before the run, which is what makes a Signal that does not fire a finding to investigate rather than a threshold to tune away.
 Lives in `infra/configs/corpora/`, and is read by `scripts/build_corpus.py` and `scripts/assert_demo_run.py`.
 
+**Story Recall** - The share of labelled stories with two or more independent Sources where at least two of those Sources land in one Narrative Cluster.
+Reported by every Replay whose Corpus carries `story_id` labels, with the passed and failed stories named, and absent rather than zero when the Corpus labels none.
+Independence counts Sources, not platforms, as ISC does, so one outlet twice in a cluster does not make a story pass.
+See [docs/replay.md](docs/replay.md#story-recall).
+
 ---
 
 ## Narrative Detection

@@ -8,6 +8,7 @@ either a date or an item.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,8 +44,6 @@ UNDATED_LINE = (
 
 def _line(**overrides: object) -> str:
     """A dated line with the given top-level keys replaced or added."""
-    import json
-
     item = json.loads(DATED_LINE)
     for key, value in overrides.items():
         if value is None:
@@ -80,6 +79,35 @@ class TestParsingAWellFormedItem:
         assert item.language is None
         assert item.discovery is None
         assert item.body_source is None
+        assert item.story_id is None
+
+    def test_it_reads_a_story_label(self):
+        item = parse_corpus_line(_line(story_id="malik-visit"), 1)
+
+        assert item.story_id == "malik-visit"
+
+
+class TestStoryLabels:
+    """story_id names the story an item reports, for story recall in a Replay."""
+
+    @pytest.mark.parametrize(
+        "story_id",
+        ["", "Malik-Visit", "malik visit", "malik--visit", "-malik", 7, True, ["malik-visit"]],
+    )
+    def test_a_story_id_that_is_not_lower_case_words_joined_by_hyphens_is_refused(
+        self, story_id: object
+    ):
+        with pytest.raises(CorpusFormatError) as exc:
+            parse_corpus_line(_line(story_id=story_id), 4)
+
+        assert "line 4" in str(exc.value)
+        assert "story_id" in str(exc.value)
+
+    def test_null_reads_as_no_story(self):
+        item = json.loads(DATED_LINE)
+        item["story_id"] = None
+
+        assert parse_corpus_line(json.dumps(item), 1).story_id is None
 
     def test_source_credibility_is_optional(self):
         item = parse_corpus_line(DATED_LINE, 1)

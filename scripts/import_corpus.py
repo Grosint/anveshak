@@ -83,6 +83,7 @@ ITEM_KEYS = frozenset(
         "published_at_signal",
         "discovery",
         "body_source",
+        "story_id",
     }
 )
 REQUIRED_ITEM_KEYS = frozenset({"url", "text", "source"})
@@ -112,6 +113,12 @@ ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 # operator's console when an error quotes the line back. Tab, newline and
 # carriage return are left alone, because real bodies contain them.
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# The rule scripts/label_golden.py holds a golden set's story_id to, so a label
+# carried from a golden set into a corpus means the same thing in both. A
+# story_id is quoted back in a Replay summary as the name of a story that
+# failed, so it is held to a shape that cannot carry anything but a name.
+STORY_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 # Every bound here reports itself, so a refusal never reads downstream as a
 # corpus that simply had less in it. The figures are generous against a real
@@ -210,6 +217,9 @@ class CorpusItem:
     language: Optional[str] = None
     discovery: Optional[str] = None
     body_source: Optional[str] = None
+    # The story the item reports, labelled by a person. Read only by story
+    # recall at the end of a Replay; the import itself ignores it.
+    story_id: Optional[str] = None
 
 
 def _require_mapping(value: Any, field: str, line_number: int) -> dict[str, Any]:
@@ -346,6 +356,12 @@ def parse_corpus_line(line: str, line_number: int) -> CorpusItem:
         if value is not None and not isinstance(value, str):
             raise CorpusFormatError(f"line {line_number}: {field} must be a string")
 
+    story_id = obj.get("story_id")
+    if story_id is not None and not (isinstance(story_id, str) and STORY_ID.fullmatch(story_id)):
+        raise CorpusFormatError(
+            f"line {line_number}: story_id {story_id!r} is not lower-case words joined by hyphens"
+        )
+
     return CorpusItem(
         url=obj["url"].strip(),
         text=obj["text"],
@@ -357,6 +373,7 @@ def parse_corpus_line(line: str, line_number: int) -> CorpusItem:
         language=obj.get("language"),
         discovery=obj.get("discovery"),
         body_source=obj.get("body_source"),
+        story_id=story_id,
     )
 
 
@@ -539,6 +556,39 @@ async def verify_topic_access(
         raise TopicAccessError(f"No topic {topic_id} in organisation {org_id}")
 
 
+def to_raw_item(item: CorpusItem, *, captured_at: datetime) -> RawItem:
+    """The RawItem a corpus item is ingested as.
+
+    The one place a corpus item becomes a row's input, so anything that needs
+    to find the row an item became, such as story recall, derives the same
+    content hash the import stored.
+    """
+    # Discovery mechanism and body origin are evidence claims, not trivia: a
+    # sitemap date is day-granular where a feed asserts an instant, and an
+    # archived body is the article as published where a fetched one is the
+    # article as it stands today. The columns have nowhere to put them, so
+    # they ride in the labels next to the date signal.
+    provenance = {
+        key: value
+        for key, value in (
+            ("discovery", item.discovery),
+            ("body_source", item.body_source),
+        )
+        if value is not None
+    }
+    return RawItem(
+        raw_text=item.text,
+        url=item.url,
+        platform=item.source.platform,
+        captured_at=captured_at,
+        source_handle=item.source.handle,
+        language=item.language,
+        published_at=item.published_at,
+        published_at_signal=item.published_at_signal,
+        extra_labels=provenance or None,
+    )
+
+
 async def import_corpus(
     items: Sequence[CorpusItem],
     *,
@@ -572,32 +622,7 @@ async def import_corpus(
         if item.published_at is None:
             undated += 1
 
-        # Discovery mechanism and body origin are evidence claims, not trivia: a
-        # sitemap date is day-granular where a feed asserts an instant, and an
-        # archived body is the article as published where a fetched one is the
-        # article as it stands today. The columns have nowhere to put them, so
-        # they ride in the labels next to the date signal.
-        provenance = {
-            key: value
-            for key, value in (
-                ("discovery", item.discovery),
-                ("body_source", item.body_source),
-            )
-            if value is not None
-        }
-
-        raw = RawItem(
-            raw_text=item.text,
-            url=item.url,
-            platform=item.source.platform,
-            captured_at=run_captured_at,
-            source_handle=item.source.handle,
-            language=item.language,
-            published_at=item.published_at,
-            published_at_signal=item.published_at_signal,
-            extra_labels=provenance or None,
-        )
-
+        raw = to_raw_item(item, captured_at=run_captured_at)
         hashes.add(raw.content_hash())
 
         if await ingest_raw_item(

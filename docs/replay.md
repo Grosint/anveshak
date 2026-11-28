@@ -129,12 +129,55 @@ The database URL comes from the environment and never from a flag, because a DSN
 Progress is one line per stage, carrying `[3/17]` and the stage's dates, so a stage that hangs is obvious in a run that takes hours.
 A stage reports items imported, items already present, clusters, Signals and Candidate Topics, and reports the number still unembedded when the analyst worker stopped making progress: the quality gate skips embedding for boilerplate, and those items never cluster.
 
-Exit codes: `0` success, `1` a stage or the corpus failed, `2` the Replay was refused by a guard.
+Exit codes: `0` success, `1` a stage or the corpus failed, `2` the Replay was refused by a guard, `3` the run completed and a `--must-pass` story failed.
+
+## Story recall
+
+Item and Signal counts say how much a Replay produced.
+Story recall says whether it produced what an analyst needs: a story several outlets reported, held together in one Narrative Cluster, where its independent source count can fire a Signal.
+Issue #97.
+
+It is read from the corpus `story_id` labels, see [the corpus format](corpus_format.md#item-fields), and from the Narrative Clusters the last stage leaves.
+The code is `scripts/story_recall.py`.
+
+- A story counts when its items come from two or more Sources.
+- A counted story passes when at least two of its Sources have an item in one live Narrative Cluster.
+- Story recall is the share of counted stories that passed.
+
+Independence counts Sources, not platforms, as the independent source count does.
+Two items from one outlet in one cluster are one Source repeating itself, so they do not make a story pass.
+A Source is a handle on a platform, the key the ingest path looks one up by.
+
+Which stories count is decided by the corpus, and whether they pass by the database.
+A story whose second Source was dropped at ingest therefore still counts, and fails, rather than leaving the denominator quietly.
+Two items with identical bodies are one row by the dedup rule, carrying the first Source, so they cannot pass a story between them either.
+
+The near-duplicate exclusion the cluster's independent source count applies is not applied here.
+Story recall asks whether clustering kept the story together, and a republished copy clustered beside its original is clustering doing that.
+Whether the copy also counts towards a Signal is the independent source count's question.
+
+The summary names every story, so a missed one can be opened and inspected:
+
+```text
+  story recall: 0.33, 1 of 3 multi-Source stories in one Narrative Cluster
+    passed: kept-together
+    failed: malik-visit, split-apart
+    one Source only, not counted: lone-source
+    must-pass malik-visit: FAILED
+```
+
+`--must-pass STORY_ID` names a story that has to stay together, and is repeatable.
+Each one is reported by name, and the run exits `3` if any failed.
+A must-pass story the corpus does not label, or labels with one Source only, is refused before the reset, because it can never pass and a Replay takes hours to find that out.
+
+A corpus with no `story_id` reports no story recall rather than zero, so an unlabelled Replay does not read as one where clustering kept nothing.
+The same holds where the labels exist but no story has two Sources.
 
 ## Testing
 
 - `tests/unit/test_replay_driver.py` for staging, refusals and the reset order
 - `tests/unit/test_live_pass_suspension.py` for the suspended live passes
-- `tests/integration/test_replay_driver.py` for the database seam: Signals dated to their stage, a Candidate Topic that waits for the persistence gate, and a reset plus re-run reproducing the first run's counts
+- `tests/unit/test_story_recall.py` for the story recall rules
+- `tests/integration/test_replay_driver.py` for the database seam: Signals dated to their stage, a Candidate Topic that waits for the persistence gate, a reset plus re-run reproducing the first run's counts, and story recall over a corpus of known stories
 
 The integration test injects embeddings rather than waiting for the analyst worker, which is what makes clustering deterministic enough to compare two runs.

@@ -31,7 +31,14 @@ import pytest
 from anveshak.clock import ClockSettings
 
 from scripts.import_corpus import load_corpus
-from scripts.replay_corpus import ReplayRefusedError, plan_stages, reset_org_state, run_replay
+from scripts.replay_corpus import (
+    EmbedFn,
+    ReplayRefusedError,
+    plan_stages,
+    reset_org_state,
+    run_replay,
+)
+from scripts.story_recall import StoryRecall
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -230,6 +237,8 @@ async def _replay(
     *,
     now: datetime | None = None,
     allow_shared_host: bool = True,
+    embed: EmbedFn | None = None,
+    must_pass: tuple[str, ...] = (),
 ):
     return await run_replay(
         load_corpus(corpus),
@@ -239,7 +248,8 @@ async def _replay(
         # Nothing here depends on a worker running: the jobs a stage enqueues
         # are labelling and cross-verification, both enrichment.
         arq_pool=AsyncMock(),
-        embed=_make_embed(_base_vector()),
+        embed=embed or _make_embed(_base_vector()),
+        must_pass=must_pass,
         now=now or datetime.now(UTC),
         # The test database is shared with every other integration test, so it
         # always has another organisation's Topics on it. A dedicated Replay
@@ -461,3 +471,158 @@ class TestRefusals:
 
         with pytest.raises(TopicAccessError):
             await _replay(db_pool, corpus, watch_space, "org-integration-test")
+
+
+# ---------------------------------------------------------------------------
+# Story recall - issue #97
+# ---------------------------------------------------------------------------
+
+# Each story's items are written about one theme, and the embedding below puts
+# every item of a theme near that theme's own vector. Themes are far apart, so
+# Leiden forms one cluster per theme with two or more items, and a theme of one
+# item forms none. The outcome of each story is therefore decided here, by
+# which themes its Sources were given, rather than by a model.
+#
+#   kept-together     outlets a and b, one theme              passes
+#   split-apart       outlet a on one theme, b on another     fails
+#   one-outlet-twice  outlet a twice on one theme, b apart    fails: one Source
+#   lone-source       outlet c twice                          not counted
+#
+# Outlet c fills the split themes with an unlabelled item each, so every
+# labelled item is in a real cluster and a fail means "a different cluster"
+# rather than "no cluster".
+SQL_UNEMBEDDED_STAGE_TEXT = """
+    SELECT id, raw_text FROM content_items
+    WHERE topic_id = $1 AND captured_at = $2 AND embedding IS NULL
+    ORDER BY id
+"""
+SQL_SET_EMBEDDING = "UPDATE content_items SET embedding = $2::vector WHERE id = $1"
+SQL_UNCLUSTERED = """
+    SELECT COUNT(*) FROM content_items
+    WHERE topic_id = $1 AND narrative_cluster_id IS NULL
+"""
+
+STORY_ITEMS: tuple[tuple[str | None, str, str], ...] = (
+    ("kept-together", "a", "kept"),
+    ("kept-together", "b", "kept"),
+    ("split-apart", "a", "split-one"),
+    (None, "c", "split-one"),
+    ("split-apart", "b", "split-two"),
+    (None, "c", "split-two"),
+    ("one-outlet-twice", "a", "twice"),
+    ("one-outlet-twice", "a", "twice"),
+    ("one-outlet-twice", "b", "twice-apart"),
+    (None, "c", "twice-apart"),
+    ("lone-source", "c", "lone"),
+    ("lone-source", "c", "lone"),
+)
+
+
+def _theme_marker(theme: str) -> str:
+    return f"[theme:{theme}]"
+
+
+def _make_theme_embed():
+    """Embed every item near its theme's own seeded vector."""
+    themes = sorted({theme for _, _, theme in STORY_ITEMS})
+    bases = {}
+    for index, theme in enumerate(themes):
+        rng = random.Random(9700 + index)
+        bases[theme] = _l2_normalize([rng.gauss(0, 1) for _ in range(384)])
+
+    async def embed(pool, topic_id: str, captured_at: datetime) -> int:
+        rows = await pool.fetch(SQL_UNEMBEDDED_STAGE_TEXT, topic_id, captured_at)
+        for row in rows:
+            theme = next(t for t in themes if _theme_marker(t) in row["raw_text"])
+            rng = random.Random(row["id"])
+            vector = _l2_normalize([x + rng.uniform(-0.02, 0.02) for x in bases[theme]])
+            await pool.execute(
+                SQL_SET_EMBEDDING,
+                row["id"],
+                "[" + ",".join(f"{x:.8f}" for x in vector) + "]",
+            )
+        return 0
+
+    return embed
+
+
+@pytest.fixture
+def story_corpus(tmp_path, token) -> Path:
+    """One week of four labelled stories across three outlets."""
+    lines = []
+    for index, (story, letter, theme) in enumerate(STORY_ITEMS):
+        line = {
+            "url": f"https://outlet-{letter}-{token}.example/story-{index}",
+            "text": (
+                f"Reporting on {theme} {_theme_marker(theme)}. "
+                f"Distinct article {index} from outlet {letter} {token}."
+            ),
+            "language": "en",
+            "published_at": (WEEK_ONE + timedelta(hours=index)).isoformat(),
+            "published_at_signal": "jsonld_date_published",
+            "source": {
+                "handle": f"https://outlet-{letter}-{token}.example/feed",
+                "name": f"Outlet {letter.upper()}",
+                "platform": "web",
+            },
+        }
+        if story is not None:
+            line["story_id"] = story
+        lines.append(line)
+    path = tmp_path / "story_corpus.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    return path
+
+
+class TestStoryRecall:
+    async def test_a_labelled_replay_reports_which_stories_stayed_together(
+        self, db_pool, story_corpus, watch_space, replay_org
+    ) -> None:
+        summary = await _replay(
+            db_pool,
+            story_corpus,
+            watch_space,
+            replay_org,
+            embed=_make_theme_embed(),
+            must_pass=("split-apart", "kept-together"),
+        )
+
+        # Every theme has two items, so every item is in a cluster, and each
+        # failure below is a story split across clusters rather than one
+        # clustering never reached.
+        unclustered = await db_pool.fetchval(SQL_UNCLUSTERED, watch_space)
+        assert unclustered == 0
+
+        recall = summary.story_recall
+        assert isinstance(recall, StoryRecall)
+        assert recall.passed == ("kept-together",)
+        assert recall.failed == ("one-outlet-twice", "split-apart")
+        assert recall.single_source == ("lone-source",)
+        assert recall.recall == pytest.approx(1 / 3)
+        assert recall.must_pass == (("split-apart", False), ("kept-together", True))
+
+    async def test_an_unlabelled_replay_reports_no_story_recall(
+        self, db_pool, corpus, watch_space, replay_org
+    ) -> None:
+        summary = await _replay(db_pool, corpus, watch_space, replay_org)
+
+        assert summary.story_recall is None
+
+    async def test_a_must_pass_story_the_corpus_cannot_score_is_refused_before_the_reset(
+        self, db_pool, story_corpus, watch_space, replay_org
+    ) -> None:
+        await _replay(db_pool, story_corpus, watch_space, replay_org, embed=_make_theme_embed())
+        before = await _counts(db_pool, replay_org, watch_space)
+
+        with pytest.raises(ReplayRefusedError) as exc:
+            await _replay(
+                db_pool,
+                story_corpus,
+                watch_space,
+                replay_org,
+                embed=_make_theme_embed(),
+                must_pass=("malik-visit",),
+            )
+
+        assert "malik-visit" in str(exc.value)
+        assert await _counts(db_pool, replay_org, watch_space) == before

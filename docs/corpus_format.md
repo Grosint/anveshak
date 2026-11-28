@@ -26,6 +26,12 @@ A partial import is a dataset nobody can reproduce from the file, which defeats 
 | `language` | no | ISO 639-1. Omitted means the analyst pipeline detects it. |
 | `discovery` | no | How the item was found, for example `archive_sitemap`, `paginated_feed`, `topic_feed`. Stored in the content labels. |
 | `body_source` | no | Where the body came from, `publisher` or `archive`. Stored in the content labels. |
+| `story_id` | no | The story the item reports, as a person labelled it. Lower-case words joined by hyphens, such as `malik-visit`. Read only by story recall at the end of a Replay, never stored. |
+
+Items that report the same story share a `story_id`, across outlets.
+It is the same label, under the same rule, as `story_id` in a golden set from `scripts/label_golden.py`, so a labelled set carries into a corpus unchanged.
+An item with no `story_id`, or a `null` one, belongs to no story.
+See [Story recall](replay.md#story-recall).
 
 The `source` object takes `handle`, `name` and `platform`, all required, and an optional `credibility_score`.
 `handle` matches `sources.url_or_handle`, because that is what the ingest path looks a Source up by.

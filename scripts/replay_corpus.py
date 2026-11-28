@@ -123,10 +123,22 @@ from scripts.import_corpus import (  # noqa: E402
     load_corpus,
     verify_topic_access,
 )
+from scripts.story_recall import (  # noqa: E402
+    StoryRecall,
+    StoryRecallError,
+    measure_story_recall,
+    story_recall_lines,
+    verify_must_pass,
+)
 
 log = structlog.get_logger(__name__)
 
 REPORTER_QUEUE = "arq:reporter"
+
+# The run completed, and a story named with --must-pass did not stay in one
+# Narrative Cluster. Distinct from a stage failure, because every artifact the
+# run produced is intact; it is the outcome that is wrong.
+EXIT_MUST_PASS_FAILED = 3
 
 # Weekly. See the module docstring for why not daily.
 DEFAULT_STAGE_DAYS = 7
@@ -845,6 +857,9 @@ class ReplaySummary:
 
     stages: tuple[StageResult, ...]
     reset: dict[str, int]
+    # Whether each labelled multi-source story ended up in one Narrative
+    # Cluster. None when the corpus labels no story, never a recall of zero.
+    story_recall: StoryRecall | None = None
 
     @property
     def imported(self) -> int:
@@ -956,13 +971,22 @@ async def run_replay(
     now: datetime | None = None,
     clock_settings: ClockSettings | None = None,
     allow_shared_host: bool = False,
+    must_pass: Sequence[str] = (),
 ) -> ReplaySummary:
     """Reset, then Replay a corpus stage by stage into one Topic.
 
     allow_shared_host permits a run where another organisation has an active
     Topic. Off by default, because the Signal detectors are deployment-wide.
+
+    must_pass names labelled stories reported individually as passed or
+    failed. Each must be a story the corpus labels with two or more Sources,
+    checked before the reset, so a typo cannot cost a run.
     """
     verify_replay_permitted(clock_settings)
+    try:
+        verify_must_pass(items, must_pass)
+    except StoryRecallError as exc:
+        raise ReplayRefusedError(str(exc)) from exc
     await verify_topic_access(pool, topic_id=topic_id, org_id=org_id)
     await verify_sole_tenant(pool, org_id, allow_shared_host=allow_shared_host)
 
@@ -1007,7 +1031,23 @@ async def run_replay(
         )
         results.append(result)
 
-    return ReplaySummary(stages=tuple(results), reset=reset)
+    # Read off the clusters the last stage left, which are what an analyst
+    # opening the Topic after the Replay would see.
+    story_recall = await measure_story_recall(pool, topic_id, items, must_pass=must_pass)
+    if story_recall is None:
+        log.info(
+            "replay.story_recall_absent",
+            topic_id=topic_id,
+            reason="no corpus item carries a story_id",
+        )
+    elif story_recall.recall is None:
+        log.info(
+            "replay.story_recall_absent",
+            topic_id=topic_id,
+            single_source_stories=len(story_recall.single_source),
+            reason="no labelled story has two or more Sources",
+        )
+    return ReplaySummary(stages=tuple(results), reset=reset, story_recall=story_recall)
 
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1075,7 @@ async def _run(args: argparse.Namespace) -> int:
             report_dates=args.report_dates,
             report_types=tuple(args.report_types) or (DEFAULT_REPORT_TYPE,),
             allow_shared_host=args.allow_shared_host,
+            must_pass=tuple(args.must_pass),
         )
     except ReplayStageError as exc:
         # Stages already run stay in the database. Recovery is a re-run, which
@@ -1058,6 +1099,10 @@ async def _run(args: argparse.Namespace) -> int:
     )
     if summary.reports:
         print("  reports: " + ", ".join(summary.reports), flush=True)
+    for line in story_recall_lines(summary.story_recall):
+        print(f"  {line}", flush=True)
+    if summary.story_recall is not None and summary.story_recall.must_pass_failed:
+        return EXIT_MUST_PASS_FAILED
     return 0
 
 
@@ -1100,6 +1145,17 @@ def main() -> int:
         help=(
             "Report format to generate at every report date. Repeatable, so one "
             f"run produces a report point in each format (default: {DEFAULT_REPORT_TYPE})."
+        ),
+    )
+    parser.add_argument(
+        "--must-pass",
+        dest="must_pass",
+        action="append",
+        default=[],
+        metavar="STORY_ID",
+        help=(
+            "A labelled story that must end up in one Narrative Cluster. "
+            "Reported by name, and the run exits 3 if it does not. Repeatable."
         ),
     )
     parser.add_argument(
