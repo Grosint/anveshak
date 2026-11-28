@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,7 @@ def _load_script():
 
 
 eval_clustering = _load_script()
+eval_relevance = eval_clustering.eval_relevance
 
 # Four unit vectors in 2D. Pairwise cosines:
 # 0-1 0.80, 0-2 0.60, 0-3 0.00, 1-2 0.96, 1-3 0.60, 2-3 0.80
@@ -193,43 +195,200 @@ TABLE = {
 def _table_encode(seen: list[str]):
     def encode(texts):
         seen.extend(texts)
-        vectors = np.asarray([TABLE[text] for text in texts], dtype=float)
+        vectors = np.asarray([TABLE[text.removeprefix("query: ")] for text in texts], dtype=float)
         return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
 
     return encode
 
 
+def _configuration(
+    encode: Callable[[list[str]], np.ndarray], model: str = "fake"
+) -> eval_relevance.Configuration:
+    return eval_relevance.Configuration(model=model, encode=encode, max_seq_length=512)
+
+
+def _same_vector_encode(texts: list[str]) -> np.ndarray:
+    # Every item looks alike, so everything clusters together.
+    return np.ones((len(texts), 3)) / np.sqrt(3)
+
+
 class TestRun:
-    def _run(self, tmp_path, items: str, seen: list[str]) -> str:
+    def _run(self, tmp_path, items: str = "relevant", **kwargs) -> str:
         golden = tmp_path / "set.jsonl"
         _write_golden(golden)
-        return eval_clustering.run(
-            golden,
-            model="fake",
-            encode=_table_encode(seen),
-            options=eval_clustering.eval_relevance.ScoringOptions(),
-            chunker=None,
-            max_seq_length=512,
-            thresholds=[0.9],
-            items=items,
-        )
+        kwargs.setdefault("candidate", _configuration(_table_encode([])))
+        return eval_clustering.run(golden, thresholds=[0.9], items=items, resamples=200, **kwargs)
 
     def test_reports_auc_and_sweep_for_the_relevant_items_only(self, tmp_path):
         seen: list[str] = []
 
-        output = self._run(tmp_path, "relevant", seen)
+        output = self._run(tmp_path, candidate=_configuration(_table_encode(seen)))
 
         assert not {"c1", "c2"} & set(seen)
         assert "items: 4 (relevant), stories with 2+ items: 2" in output
         assert "same-story pair AUC, all pairs: 1.000" in output
         # Cross-language pairs: a1-a2 same story, a2-b1 and a2-b2 not.
         assert "same-story pair AUC, cross-language pairs: 1.000" in output
-        assert "best F1 1.000 at threshold 0.900" in output
 
     def test_all_items_brings_in_the_off_topic_stories(self, tmp_path):
         seen: list[str] = []
 
-        output = self._run(tmp_path, "all", seen)
+        output = self._run(tmp_path, "all", candidate=_configuration(_table_encode(seen)))
 
         assert {"c1", "c2"} <= set(seen)
         assert "items: 6 (all), stories with 2+ items: 3" in output
+
+    def test_reports_best_f1_with_its_interval_over_resampled_stories(self, tmp_path):
+        output = self._run(tmp_path)
+
+        # Every redraw of whole stories still clusters perfectly.
+        assert "best F1 1.000 (95% CI 1.000 to 1.000) at threshold 0.900" in output
+        assert "bootstrap: 200 resamples of stories, seed 0" in output
+        assert "difference" not in output
+
+    def test_a_worse_baseline_shows_in_the_difference(self, tmp_path):
+        output = self._run(tmp_path, baseline=_configuration(_same_vector_encode, "flat"))
+
+        assert "baseline model: flat" in output
+        # One cluster of a1 a2 b1 b2: 6 predicted pairs, 2 true, 2 in both.
+        assert "baseline best F1 0.500 (95% CI" in output
+        assert "best F1 difference (candidate - baseline): +0.500 (95% CI" in output
+        assert "bootstrap: 200 paired resamples of stories, seed 0" in output
+
+    def test_identical_configurations_differ_by_an_interval_at_zero(self, tmp_path):
+        flat = _configuration(_same_vector_encode, "flat")
+
+        output = self._run(tmp_path, "all", candidate=flat, baseline=flat)
+
+        # Alone, the best F1 swings with the draw: one cluster of all six items
+        # scores 1/3 on the full set and 1.0 on a draw of one story.
+        assert "best F1 0.333 (95% CI 0.333 to 1.000)" in output
+        # Paired, the two configurations swing together.
+        assert (
+            "best F1 difference (candidate - baseline): +0.000 (95% CI +0.000 to +0.000),"
+            " interval includes zero"
+        ) in output
+
+    def test_the_same_seed_gives_the_same_interval(self, tmp_path):
+        baseline = _configuration(_same_vector_encode, "flat")
+
+        first = self._run(tmp_path, "all", baseline=baseline, seed=5)
+        again = self._run(tmp_path, "all", baseline=baseline, seed=5)
+
+        assert first == again
+
+
+class TestStoryUnits:
+    def test_resampling_draws_whole_stories(self):
+        story_ids = ["A", None, "B", "A", "C", "B", None, "A"]
+        units = eval_clustering.story_units(story_ids)
+        draws: list[np.ndarray] = []
+
+        def record(indices: np.ndarray) -> float:
+            draws.append(indices.copy())
+            return 0.0
+
+        eval_clustering.eval_bootstrap.bootstrap(units, record, resamples=200, seed=3)
+
+        members = {"A": [0, 3, 7], "B": [2, 5], "C": [4]}
+        for indices in draws[1:]:
+            counts = np.bincount(indices, minlength=len(story_ids))
+            for items in members.values():
+                # Every item of a story is drawn the same number of times.
+                assert len(set(counts[items])) == 1
+
+    def test_each_one_off_is_a_story_of_its_own(self):
+        units = eval_clustering.story_units(["A", None, "A", None])
+
+        assert sorted(map(sorted, units)) == [[0, 2], [1], [3]]
+
+
+class TestBestF1Statistic:
+    STORIES = ["A", "A", "B", "B", None]
+
+    def test_a_story_drawn_twice_counts_its_pairs_without_pairing_an_item_with_itself(self):
+        # Predicted cluster {0,1,2}. Story A drawn twice, B and the one-off once.
+        # As copies 0 1 0' 1' 2 3 4, less the two pairs of an item with its copy:
+        # predicted pairs C(5,2) - 2 = 8, true pairs (C(4,2) - 2) + 1 = 5,
+        # pairs in both C(4,2) - 2 = 4, so F1 = 2 * 4 / (8 + 5).
+        runs = eval_clustering.ClusterRuns(
+            thresholds=(0.5,), seeds=(0,), partitions=(({7: [0, 1, 2]},),)
+        )
+        statistic = eval_clustering.best_f1_statistic(runs, self.STORIES)
+
+        assert statistic(np.array([0, 1, 0, 1, 2, 3, 4])) == pytest.approx(8 / 13)
+
+    def test_full_set_averages_the_seeds_and_takes_the_best_threshold(self):
+        # F1 of {0,1,2} is 0.4 (TestPartitionAgreement), of {0,1} {2,3} 1.0, of no
+        # cluster 0. Seed means: 0.7 at 0.5, 0.2 at 0.6.
+        runs = eval_clustering.ClusterRuns(
+            thresholds=(0.5, 0.6),
+            seeds=(0, 1),
+            partitions=(
+                ({7: [0, 1, 2]}, {0: [0, 1], 1: [2, 3]}),
+                ({}, {7: [0, 1, 2]}),
+            ),
+        )
+        statistic = eval_clustering.best_f1_statistic(runs, self.STORIES)
+
+        assert statistic(np.arange(5)) == pytest.approx(0.7)
+
+
+class TestMain:
+    @pytest.fixture
+    def loaded(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int | None]]:
+        """The (model, max_seq_length) of every model main loads, served by the table."""
+        calls: list[tuple[str, int | None]] = []
+
+        def load_embedder(
+            model: str, *, max_seq_length: int | None, chunk_tokens: int | None
+        ) -> tuple[Callable[[list[str]], np.ndarray], None, int]:
+            calls.append((model, max_seq_length))
+            return _table_encode([]), None, max_seq_length or 256
+
+        monkeypatch.setattr(eval_clustering.eval_relevance, "load_embedder", load_embedder)
+        return calls
+
+    def _golden(self, tmp_path) -> str:
+        golden = tmp_path / "set.jsonl"
+        _write_golden(golden)
+        return str(golden)
+
+    def test_prints_best_f1_with_its_interval(self, tmp_path, capsys, loaded):
+        code = eval_clustering.main(
+            [self._golden(tmp_path), "--model", "m", "--resamples", "50", "--seed", "4"]
+        )
+
+        output = capsys.readouterr().out
+        assert code == 0
+        assert loaded == [("m", None)]
+        assert "best F1 1.000 (95% CI 1.000 to 1.000)" in output
+        assert "bootstrap: 50 resamples of stories, seed 4" in output
+        assert "baseline" not in output
+
+    def test_a_baseline_flag_compares_against_a_second_configuration(
+        self, tmp_path, capsys, loaded
+    ):
+        eval_clustering.main(
+            [
+                self._golden(tmp_path),
+                "--model",
+                "m",
+                "--max-seq-length",
+                "512",
+                "--item-prefix",
+                "query: ",
+                "--baseline-model",
+                "m",
+                "--resamples",
+                "50",
+            ]
+        )
+
+        output = capsys.readouterr().out
+        # The baseline takes the default length and prefix, not the candidate's.
+        assert loaded == [("m", 512), ("m", None)]
+        assert "item prefix: 'query: '" in output
+        assert "baseline item prefix: ''" in output
+        assert "best F1 difference (candidate - baseline): +0.000" in output
+        assert "50 paired resamples of stories" in output

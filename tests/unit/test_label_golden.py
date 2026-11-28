@@ -482,12 +482,13 @@ class TestExportFromLiveTopic:
         topic, items = eval_clustering.eval_relevance.load_golden(out)
         output = eval_clustering.run(
             out,
-            model="fake",
-            encode=lambda texts: np.tile([1.0, 0.0], (len(texts), 1)),
-            options=eval_clustering.eval_relevance.ScoringOptions(),
-            chunker=None,
-            max_seq_length=512,
+            eval_clustering.eval_relevance.Configuration(
+                model="fake",
+                encode=lambda texts: np.tile([1.0, 0.0], (len(texts), 1)),
+                max_seq_length=512,
+            ),
             thresholds=[0.9],
+            resamples=100,
         )
 
         assert topic.name == "Cyber Fraud"

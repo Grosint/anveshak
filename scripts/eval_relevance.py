@@ -765,19 +765,32 @@ def _spec(args: argparse.Namespace, prefix: str) -> ConfigurationSpec:
     )
 
 
+def baseline_given(args: argparse.Namespace, flags: Sequence[str]) -> bool:
+    """Whether any of the baseline's `flags` (argparse dests without the prefix) was given.
+
+    Baseline flags default to None, so a non-None value means it was given.
+    """
+    attribute = BASELINE_PREFIX.replace("-", "_")
+    return any(getattr(args, attribute + name) is not None for name in flags)
+
+
 def specs_from_args(
     args: argparse.Namespace,
 ) -> tuple[ConfigurationSpec, ConfigurationSpec | None]:
     """The candidate configuration, and the baseline if any baseline flag was given."""
-    attribute = BASELINE_PREFIX.replace("-", "_")
-    given = any(getattr(args, attribute + name) is not None for name in CONFIGURATION_FLAGS)
+    given = baseline_given(args, CONFIGURATION_FLAGS)
     return _spec(args, ""), _spec(args, BASELINE_PREFIX) if given else None
+
+
+# Loaded models by (model, max_seq_length, chunk_tokens), so two configurations
+# that differ only in how they use a model load it once.
+EmbedderCache = dict[tuple[str, int | None, int | None], tuple[Encoder, Chunker, int]]
 
 
 def load_configuration(
     spec: ConfigurationSpec,
     *,
-    cache: dict[tuple[str, int | None, int | None], tuple[Encoder, Chunker, int]],
+    cache: EmbedderCache,
 ) -> Configuration:
     """Load the model `spec` names, reusing one already loaded with the same settings."""
     model = spec.model or default_model()
@@ -800,7 +813,7 @@ def load_configuration(
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     candidate_spec, baseline_spec = specs_from_args(args)
-    cache: dict[tuple[str, int | None, int | None], tuple[Encoder, Chunker, int]] = {}
+    cache: EmbedderCache = {}
     candidate = load_configuration(candidate_spec, cache=cache)
     baseline = load_configuration(baseline_spec, cache=cache) if baseline_spec else None
 
