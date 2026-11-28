@@ -49,15 +49,19 @@ will not replace a golden set already there, since it may be frozen, unless
         --sheet /tmp/labelling/cyber_fraud.csv \\
         --out tests/fixtures/relevance/cyber_fraud.jsonl
 
-prelabel asks the local model, qwen2 by default, for its own relevance verdict
-on every item of a sheet's snapshot, and writes NAME.prelabels.json beside the
-sheet; see prelabel_relevance.py. Run it while or before you label, but do not
-open the file until you have imported: the verdicts are there to catch your
-misses afterwards, never to lead you. Export and import never read the file,
-so no verdict reaches the sheet, the snapshot or the golden set. It runs only
-on the analyst's OLLAMA_HOST and OLLAMA_MODEL, refuses a run with
-LLM_CLOUD_ENABLED set, and lists every item whose answer did not validate as
-missing. A rerun resumes, asking only items with no verdict yet.
+prelabel asks the deployment's model for its own relevance verdict on every
+item of a sheet's snapshot, and writes NAME.prelabels.json beside the sheet;
+see prelabel_relevance.py. Run it while or before you label, but do not open
+the file until you have imported: the verdicts are there to catch your misses
+afterwards, never to lead you, and the terminal shows only progress. Export
+and import never read the file, so no verdict reaches the sheet, the snapshot
+or the golden set. The model is whichever provider the LLM settings resolve
+to through the cloud guard: local Ollama (OLLAMA_HOST, OLLAMA_MODEL), or the
+cloud model where LLM_CLOUD_ENABLED is permitted for ENVIRONMENT. Pass
+--env-file .env to use the deployment's settings; a variable set in the
+environment wins over the file. Do not source .env in a shell instead: the
+shell strips the quotes from its JSON list values. Every item whose answer did not validate is listed as missing. A
+rerun resumes, asking only items with no verdict yet.
 
 compare reads an imported golden set and the verdict file and writes, as CSV
 on stdout or to --out, exactly the items where the model and the maintainer
@@ -67,7 +71,7 @@ frozen: reconcile by editing the sheet and importing again.
 
     OLLAMA_HOST=http://localhost:11434 \\
         uv run python scripts/label_golden.py prelabel \\
-        --sheet /tmp/labelling/cyber_fraud.csv
+        --sheet /tmp/labelling/cyber_fraud.csv --env-file .env
 
     uv run python scripts/label_golden.py compare \\
         --golden tests/fixtures/relevance/cyber_fraud.jsonl \\
@@ -479,7 +483,7 @@ def import_command(args: argparse.Namespace) -> int:
 def prelabel_command(args: argparse.Namespace) -> int:
     # Imported here so export and import still need only the standard library.
     import prelabel_relevance as prelabel
-    from anveshak.llm import CloudProviderRefusedError, LLMProviderSettings, generate
+    from anveshak.llm import CloudProviderRefusedError, generate
 
     snapshot_file = snapshot_path(args.sheet)
     if not snapshot_file.exists():
@@ -489,17 +493,20 @@ def prelabel_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.env_file is not None and not args.env_file.is_file():
+        print(f"not pre-labelled: {args.env_file} is not a file", file=sys.stderr)
+        return 1
     try:
-        local = prelabel.local_model()
-    except prelabel.PrelabelRefusedError as error:
+        resolved = prelabel.resolve_model(args.env_file)
+    except CloudProviderRefusedError as error:
         print(f"not pre-labelled: {error}", file=sys.stderr)
         return 1
     snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
     out = prelabel.verdicts_path(args.sheet)
-    record = prelabel.empty_record(local.model, snapshot["topic"])
+    record = prelabel.empty_record(resolved, snapshot["topic"])
     if out.exists() and not args.force:
         existing = json.loads(out.read_text(encoding="utf-8"))
-        reason = prelabel.why_not_resumable(existing, local.model, snapshot["topic"])
+        reason = prelabel.why_not_resumable(existing, resolved, snapshot["topic"])
         if reason is not None:
             print(
                 f"not pre-labelled: {out} cannot be resumed, {reason}; pass --force to start over",
@@ -507,20 +514,19 @@ def prelabel_command(args: argparse.Namespace) -> int:
             )
             return 1
         record = existing
-    # Cloud off whatever the environment says: local_model() has refused a
-    # cloud configuration already, and this keeps generate() from ever
-    # resolving one. The local path checks the host on every call.
-    local_only = LLMProviderSettings(llm_cloud_enabled=False)
 
     async def ask(prompt: str) -> str:
+        # The guarded path: generate() resolves the provider again on every
+        # call, and the local path checks the host on every call.
         return await generate(
             prompt,
-            local_model=local.model,
-            local_host=local.host,
+            local_model=resolved.model,
+            local_host=resolved.host,
             local_timeout_s=args.timeout_s,
             # temperature 0 so a rerun asks the same question the same way.
             local_options={"num_predict": args.max_tokens, "temperature": 0},
-            settings=local_only,
+            max_tokens=args.max_tokens,
+            settings=resolved.llm,
         )
 
     try:
@@ -540,7 +546,8 @@ def prelabel_command(args: argparse.Namespace) -> int:
     prelabel.write_record(out, record)
     missing = record["missing"]
     print(
-        f"{out}: {len(record['verdicts'])} verdict(s) from {local.model}, {len(missing)} missing",
+        f"{out}: {len(record['verdicts'])} verdict(s) from the {resolved.provider} model "
+        f"{resolved.model}, {len(missing)} missing",
         file=sys.stderr,
     )
     for item_id, reason in missing.items():
@@ -669,6 +676,12 @@ def build_parser() -> argparse.ArgumentParser:
     pre.add_argument("--max-chars", type=positive_int, default=DEFAULT_PRELABEL_MAX_CHARS)
     pre.add_argument("--max-tokens", type=positive_int, default=DEFAULT_PRELABEL_MAX_TOKENS)
     pre.add_argument("--timeout-s", type=positive_int, default=DEFAULT_PRELABEL_TIMEOUT_S)
+    pre.add_argument(
+        "--env-file",
+        type=Path,
+        help="read LLM and Ollama settings from this file too, such as .env; "
+        "the environment wins over it",
+    )
     pre.add_argument("--force", action="store_true", help="discard earlier verdicts")
     pre.set_defaults(handler=prelabel_command)
     cmp = commands.add_parser(

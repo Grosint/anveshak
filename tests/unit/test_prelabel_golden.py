@@ -105,6 +105,7 @@ def local_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OLLAMA_HOST", OLLAMA_HOST)
     monkeypatch.setenv("OLLAMA_MODEL", OLLAMA_MODEL)
     monkeypatch.setenv("LLM_CLOUD_ENABLED", "false")
+    monkeypatch.delenv("LLM_CLOUD_API_KEY", raising=False)
 
 
 @pytest.fixture
@@ -251,25 +252,166 @@ class TestPrelabel:
         assert fake.payloads[0]["options"]["temperature"] == 0
 
 
-class TestLocalOnly:
-    def test_refuses_when_cloud_inference_is_enabled_and_calls_nothing(
+CLOUD_URL = "https://llm.example.com/v1/messages"
+CLOUD_MODEL = "cloud-model-1"
+
+
+@pytest.fixture
+def cloud_env(monkeypatch: pytest.MonkeyPatch, local_env: None) -> None:
+    """A development deployment whose LLM calls go to a cloud provider."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("LLM_CLOUD_ENABLED", "true")
+    monkeypatch.setenv("LLM_CLOUD_PROVIDER", "example")
+    monkeypatch.setenv("LLM_CLOUD_MODEL", CLOUD_MODEL)
+    monkeypatch.setenv("LLM_CLOUD_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_CLOUD_BASE_URL", CLOUD_URL)
+    monkeypatch.setenv("LLM_CLOUD_ALLOWED_ENVIRONMENTS", '["development"]')
+
+
+def _cloud(monkeypatch: pytest.MonkeyPatch, answer: Callable[[str], str]) -> list[httpx.Request]:
+    """A cloud provider in the content-block dialect behind every httpx.AsyncClient."""
+    requests: list[httpx.Request] = []
+    real_client = httpx.AsyncClient
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        return httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": answer(prompt)}], "stop_reason": "end_turn"},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(*a, **{**kw, "transport": httpx.MockTransport(handle)}),
+    )
+    return requests
+
+
+class TestProvider:
+    """The pass uses whichever provider the deployment's LLM settings resolve to."""
+
+    def test_a_permitted_cloud_provider_answers_and_is_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cloud_env: None
+    ) -> None:
+        sheet = _export(tmp_path, [_item("a"), _item("b")])
+        requests = _cloud(monkeypatch, lambda prompt: _answer(_item_of(prompt) == "a"))
+
+        assert label_golden.main(["prelabel", "--sheet", str(sheet)]) == 0
+
+        assert [str(request.url) for request in requests] == [CLOUD_URL] * 2
+        assert {json.loads(r.content)["model"] for r in requests} == {CLOUD_MODEL}
+        written = _verdicts(sheet)
+        assert (written["provider"], written["model"]) == ("cloud", CLOUD_MODEL)
+        assert {k: v["relevant"] for k, v in written["verdicts"].items()} == {
+            "a": True,
+            "b": False,
+        }
+
+    def test_the_local_provider_is_recorded_too(
+        self, tmp_path: Path, ollama: Callable[..., FakeOllama]
+    ) -> None:
+        sheet = _export(tmp_path, [_item("a")])
+        ollama(lambda prompt: _answer(True))
+
+        assert label_golden.main(["prelabel", "--sheet", str(sheet)]) == 0
+
+        assert (_verdicts(sheet)["provider"], _verdicts(sheet)["model"]) == ("local", OLLAMA_MODEL)
+
+    def test_cloud_outside_the_allowed_environments_is_refused_and_calls_nothing(
         self,
         tmp_path: Path,
-        ollama: Callable[..., FakeOllama],
         monkeypatch: pytest.MonkeyPatch,
+        cloud_env: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         sheet = _export(tmp_path, [_item("a")])
-        fake = ollama(lambda prompt: _answer(True))
-        monkeypatch.setenv("LLM_CLOUD_ENABLED", "true")
+        requests = _cloud(monkeypatch, lambda prompt: _answer(True))
+        monkeypatch.setenv("ENVIRONMENT", "production")
 
         assert label_golden.main(["prelabel", "--sheet", str(sheet)]) == 1
 
-        assert fake.requests == []
+        assert requests == []
         assert not sheet.with_suffix(".prelabels.json").exists()
-        assert "LLM_CLOUD_ENABLED" in capsys.readouterr().err
+        assert "LLM_CLOUD_ALLOWED_ENVIRONMENTS" in capsys.readouterr().err
 
-    def test_refuses_a_host_off_the_deployment_boundary(
+    def test_a_resume_after_the_provider_changed_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ollama: Callable[..., FakeOllama],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        sheet = _export(tmp_path, [_item("a"), _item("b")])
+        ollama(lambda prompt: "garbage" if _item_of(prompt) == "b" else _answer(True))
+        assert label_golden.main(["prelabel", "--sheet", str(sheet)]) == 0
+        monkeypatch.setenv("ENVIRONMENT", "development")
+        monkeypatch.setenv("LLM_CLOUD_ENABLED", "true")
+        monkeypatch.setenv("LLM_CLOUD_PROVIDER", "example")
+        monkeypatch.setenv("LLM_CLOUD_MODEL", OLLAMA_MODEL)
+        monkeypatch.setenv("LLM_CLOUD_API_KEY", "test-key")
+        monkeypatch.setenv("LLM_CLOUD_BASE_URL", CLOUD_URL)
+        monkeypatch.setenv("LLM_CLOUD_ALLOWED_ENVIRONMENTS", '["development"]')
+        requests = _cloud(monkeypatch, lambda prompt: _answer(False))
+
+        assert label_golden.main(["prelabel", "--sheet", str(sheet)]) == 1
+
+        assert requests == []
+        assert "local" in capsys.readouterr().err
+
+    def test_an_env_file_is_read_as_the_deployment_reads_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_env: None
+    ) -> None:
+        """JSON list values survive, which sourcing the file in a shell does not."""
+        monkeypatch.delenv("LLM_CLOUD_ENABLED")
+        env_file = tmp_path / "deploy.env"
+        env_file.write_text(
+            "ENVIRONMENT=development\n"
+            "LLM_CLOUD_ENABLED=true\n"
+            "LLM_CLOUD_PROVIDER=example\n"
+            f"LLM_CLOUD_MODEL={CLOUD_MODEL}\n"
+            "LLM_CLOUD_API_KEY=test-key\n"
+            f"LLM_CLOUD_BASE_URL={CLOUD_URL}\n"
+            'LLM_CLOUD_ALLOWED_ENVIRONMENTS=["development","test"]\n'
+            'LLM_CLOUD_EXTRA_HEADERS={"x-version":"1"}\n'
+            'STANCE_SUPPORTED_LANGUAGES=["en","hi"]\n',
+            encoding="utf-8",
+        )
+        sheet = _export(tmp_path, [_item("a")])
+        requests = _cloud(monkeypatch, lambda prompt: _answer(True))
+
+        args = ["prelabel", "--sheet", str(sheet), "--env-file", str(env_file)]
+        assert label_golden.main(args) == 0
+
+        assert [str(request.url) for request in requests] == [CLOUD_URL]
+        assert requests[0].headers["x-version"] == "1"
+        assert _verdicts(sheet)["model"] == CLOUD_MODEL
+
+    def test_the_environment_wins_over_the_env_file(
+        self, tmp_path: Path, ollama: Callable[..., FakeOllama]
+    ) -> None:
+        env_file = tmp_path / "deploy.env"
+        env_file.write_text("OLLAMA_MODEL=other:1b\nLLM_CLOUD_ENABLED=true\n", encoding="utf-8")
+        sheet = _export(tmp_path, [_item("a")])
+        fake = ollama(lambda prompt: _answer(True))
+
+        args = ["prelabel", "--sheet", str(sheet), "--env-file", str(env_file)]
+        assert label_golden.main(args) == 0
+
+        assert {payload["model"] for payload in fake.payloads} == {OLLAMA_MODEL}
+
+    def test_a_missing_env_file_is_refused(
+        self, tmp_path: Path, local_env: None, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        sheet = _export(tmp_path, [_item("a")])
+
+        args = ["prelabel", "--sheet", str(sheet), "--env-file", str(tmp_path / "nope.env")]
+        assert label_golden.main(args) == 1
+
+        assert "nope.env" in capsys.readouterr().err
+
+    def test_refuses_a_local_host_off_the_deployment_boundary(
         self,
         tmp_path: Path,
         ollama: Callable[..., FakeOllama],

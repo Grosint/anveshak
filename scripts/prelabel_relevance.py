@@ -1,18 +1,21 @@
-"""An independent relevance verdict from the local model for each exported item - #101.
+"""An independent relevance verdict from the deployment's model for each exported item - #101.
 
-The maintainer labels relevance blind. This pass asks the local model, qwen2 by
-default, the same question of every item in a labelling snapshot, so that after
-the maintainer has imported their labels the two can be compared and the
-model can catch an item the maintainer missed. The model decides no label: its
-verdicts go to a file of their own, NAME.prelabels.json beside the sheet,
-which neither export nor import reads.
+The maintainer labels relevance blind. This pass asks a model the same question
+of every item in a labelling snapshot, so that after the maintainer has
+imported their labels the two can be compared and the model can catch an item
+the maintainer missed. The model decides no label: its verdicts go to a file
+of their own, NAME.prelabels.json beside the sheet, which neither export nor
+import reads.
 
-The model runs on the Ollama endpoint and model the analyst settings name
-(OLLAMA_HOST, OLLAMA_MODEL), and only there. A run with LLM_CLOUD_ENABLED set
-is refused rather than sent anywhere, since a pre-label measured on a cloud
-model says nothing about the local one, and real collected text never leaves
-the deployment (rule 10). The host itself must be localhost or an internal
-name, which the provider checks on every call.
+The model is whichever provider the deployment's LLM settings resolve to,
+through the guarded anveshak.llm.generate (ADR 0002): local Ollama, qwen2 by
+default, on OLLAMA_HOST and OLLAMA_MODEL; or, where LLM_CLOUD_ENABLED is set
+and ENVIRONMENT is on LLM_CLOUD_ALLOWED_ENVIRONMENTS, the cloud model
+LLM_CLOUD_MODEL. A cloud configuration the guard refuses, as in production,
+stops the run before any item is sent (rule 10), and so does a local host off
+the deployment boundary. The verdict file records the provider and model.
+A pre-label is a second opinion to reconcile against, not a measurement of the
+analyst, so it need not come from the model the analyst runs.
 
 Every answer is parsed through RelevanceVerdict before it is kept (rule 9). An
 answer that does not validate, a call that fails, and an answer cut off at its
@@ -21,7 +24,7 @@ token budget are recorded as missing with the reason, never guessed.
 The verdict file is rewritten after every item, so a run stopped part way loses
 at most the item in hand. Rerun the same command and it asks only the items
 with no verdict yet, including those missing from the last run, provided the
-model, prompt and Topic are unchanged; pass --force to start over.
+provider, model, prompt and Topic are unchanged; pass --force to start over.
 """
 
 from __future__ import annotations
@@ -71,10 +74,6 @@ PROMPT_SHA256 = hashlib.sha256(PROMPT.encode("utf-8")).hexdigest()
 _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]+?)\s*```", re.IGNORECASE)
 
 
-class PrelabelRefusedError(RuntimeError):
-    """The run would not be the local model the analyst runs."""
-
-
 class RelevanceVerdict(BaseModel):
     """One model answer, validated before use. Rule 9: never trust a raw LLM string.
 
@@ -89,32 +88,44 @@ class RelevanceVerdict(BaseModel):
 
 
 @dataclass(frozen=True)
-class LocalModel:
-    """The endpoint and model the analyst settings name."""
+class ResolvedModel:
+    """The provider the deployment's LLM settings resolve to, and its model."""
 
-    host: str
+    provider: str
     model: str
+    # Ollama's endpoint; the cloud path reads its own from `llm`.
+    host: str
+    # Passed to every generate() call, so each call resolves the provider
+    # from the same settings, env file included.
+    llm: Any
 
 
-def local_model() -> LocalModel:
-    """OLLAMA_HOST and OLLAMA_MODEL as the analyst reads them, or a refusal.
+def resolve_model(env_file: Path | None = None) -> ResolvedModel:
+    """The provider and model generate() will use, resolved once before any item.
+
+    `env_file` is read as pydantic-settings reads one, so a JSON list value
+    survives, and a variable set in the environment wins over the file.
 
     Raises:
-        PrelabelRefusedError: LLM_CLOUD_ENABLED is set, so the deployment's
-            inference is not the local model at all.
+        CloudProviderRefusedError: the configuration asks for a cloud model
+            where the guard does not permit one, or is incomplete.
     """
     from anveshak.analyst.settings import AnalystSettings
-    from anveshak.llm import LLMProviderSettings
+    from anveshak.llm import LLMProviderSettings, resolve_provider
 
-    if LLMProviderSettings().llm_cloud_enabled:
-        raise PrelabelRefusedError(
-            "LLM_CLOUD_ENABLED is true. Pre-labels come from the local model only: "
-            "a verdict from a cloud model says nothing about the one the analyst "
-            "runs, and collected text never leaves the deployment (rule 10). "
-            "Unset it for this run."
-        )
-    settings = AnalystSettings()
-    return LocalModel(host=settings.ollama_host, model=settings.ollama_model)
+    llm = LLMProviderSettings(_env_file=env_file)  # type: ignore[call-arg]
+    provider = resolve_provider(llm)
+
+    class AnalystFromFile(AnalystSettings):
+        # An env file holds every service's variables, and AnalystSettings
+        # refuses a key from a file it does not know. Environment variables
+        # it ignores either way, so ignoring the file's extras changes nothing
+        # else about how the analyst reads its settings.
+        model_config = {**AnalystSettings.model_config, "extra": "ignore"}
+
+    analyst = AnalystFromFile(_env_file=env_file)  # type: ignore[call-arg]
+    model = llm.llm_cloud_model if provider == "cloud" else analyst.ollama_model
+    return ResolvedModel(provider=provider, model=model, host=analyst.ollama_host, llm=llm)
 
 
 def build_prompt(topic: Mapping[str, Any], item: Mapping[str, Any], max_chars: int) -> str:
@@ -165,9 +176,10 @@ def verdicts_path(sheet: Path) -> Path:
     return sheet.with_suffix(".prelabels.json")
 
 
-def empty_record(model: str, topic: Mapping[str, Any]) -> dict[str, Any]:
+def empty_record(resolved: ResolvedModel, topic: Mapping[str, Any]) -> dict[str, Any]:
     return {
-        "model": model,
+        "provider": resolved.provider,
+        "model": resolved.model,
         "prompt_sha256": PROMPT_SHA256,
         "topic": dict(topic),
         "verdicts": {},
@@ -192,15 +204,19 @@ def same_topic(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
 
 
 def why_not_resumable(
-    record: Mapping[str, Any], model: str, topic: Mapping[str, Any]
+    record: Mapping[str, Any], resolved: ResolvedModel, topic: Mapping[str, Any]
 ) -> str | None:
     """Why an existing verdict file cannot be resumed, or None when it can.
 
     Each check stops a resumed run from mixing verdicts given to two different
-    questions: another model, another prompt, or another Topic.
+    questions: another provider or model, another prompt, or another Topic.
     """
-    if record.get("model") != model:
-        return f"it holds verdicts from {record.get('model')!r}, not {model!r}"
+    held = (record.get("provider"), record.get("model"))
+    if held != (resolved.provider, resolved.model):
+        return (
+            f"it holds verdicts from the {held[0]} model {held[1]!r}, not the "
+            f"{resolved.provider} model {resolved.model!r}"
+        )
     if record.get("prompt_sha256") != PROMPT_SHA256:
         return "it holds verdicts given to a different prompt"
     if not same_topic(record.get("topic") or {}, topic):
