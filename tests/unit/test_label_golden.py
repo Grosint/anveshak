@@ -12,7 +12,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -100,9 +100,7 @@ class TestExportFromGoldenSet:
         ]
         assert rows[0]["text excerpt"] == "Full text of a."
 
-    def test_relevant_and_story_id_are_empty_even_when_the_set_is_labelled(
-        self, tmp_path: Path
-    ) -> None:
+    def test_relevant_is_empty_even_when_the_set_is_labelled(self, tmp_path: Path) -> None:
         out = tmp_path / "sheet.csv"
 
         assert label_golden.main(["export", "--golden", str(FULLTEXT), "--out", str(out)]) == 0
@@ -110,7 +108,21 @@ class TestExportFromGoldenSet:
         _header, rows = _read_csv(out)
         assert len(rows) == len(_rows(FULLTEXT))
         assert {r["relevant"] for r in rows} == {""}
-        assert {r["story_id"] for r in rows} == {""}
+
+    def test_story_id_is_drafted_from_the_items_never_from_earlier_labels(
+        self, tmp_path: Path
+    ) -> None:
+        unlabelled = _golden(
+            tmp_path,
+            [{**item, "relevant": None, "story_id": None} for item in _rows(FULLTEXT)],
+            topic=json.loads(FULLTEXT.with_suffix(".topic.json").read_text(encoding="utf-8")),
+        )
+
+        drafts = _drafts(FULLTEXT, tmp_path / "labelled")
+
+        assert drafts == _drafts(unlabelled, tmp_path)
+        labels = {r["story_id"] for r in _rows(FULLTEXT) if r["story_id"]}
+        assert not labels & set(drafts.values())
 
     def test_excerpt_is_the_opening_of_the_text_on_one_line(self, tmp_path: Path) -> None:
         text = "First line\n\n  second   line. " + "word " * 200
@@ -124,6 +136,40 @@ class TestExportFromGoldenSet:
         assert "\n" not in excerpt
         assert len(excerpt) <= 401
         assert excerpt.endswith("…")
+
+
+def _drafts(golden: Path, tmp_path: Path) -> dict[str, str]:
+    """The story_id the export drafts for each item, by id."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    sheet = tmp_path / "drafts.csv"
+    assert label_golden.main(["export", "--golden", str(golden), "--out", str(sheet)]) == 0
+    return {row["id"]: row["story_id"] for row in _read_csv(sheet)[1]}
+
+
+def _together(drafts: dict[str, str], a: str, b: str) -> bool:
+    return bool(drafts[a]) and drafts[a] == drafts[b]
+
+
+# Items of the frozen border set, named by the story the maintainer gave them.
+NITISH_SETU = ("196e68f8-956d-43e1-9d76-c0cd65a2be97", "407f4425-0a40-4698-8b48-371873a97917")
+MANIPUR_HOOCH = ("14f41326-4cc5-4bdb-a33c-2c0d3cb70026", "69433498-707c-499c-856d-fe92712e8d52")
+# The Hindi BBC item and an English The Hindu item of one story.
+SIANG_DAM = ("341bbbaa-605a-45fb-974f-6f4db98240b4", "2d5e9aaf-3cbe-44d9-a152-5a3da8faab07")
+MALIK_VISIT = "06fbd725-99a5-42d0-890f-fceaf237f93e"
+
+
+class TestDraftStoryGroups:
+    """The export drafts story_id so the maintainer corrects groups, not builds them."""
+
+    def test_known_stories_of_the_border_set_are_drafted_plausibly(self, tmp_path: Path) -> None:
+        drafts = _drafts(FULLTEXT, tmp_path)
+
+        assert _together(drafts, *NITISH_SETU)
+        assert _together(drafts, *MANIPUR_HOOCH)
+        assert _together(drafts, *SIANG_DAM)
+        assert not _together(drafts, NITISH_SETU[0], SIANG_DAM[1])
+        assert not _together(drafts, MALIK_VISIT, MANIPUR_HOOCH[0])
+        assert not _together(drafts, MANIPUR_HOOCH[1], NITISH_SETU[1])
 
 
 def _fill(sheet: Path, labels: dict[str, tuple[bool, str | None]]) -> None:
@@ -339,6 +385,9 @@ def _live_row(item_id: str, **fields) -> dict:
     return row
 
 
+Live = Callable[[list[dict], list[dict]], "FakePool"]
+
+
 @pytest.fixture
 def live(monkeypatch: pytest.MonkeyPatch) -> Callable[[list[dict], list[dict]], FakePool]:
     """Point the export at a fake pool, as POSTGRES_URL would at a real one."""
@@ -359,7 +408,7 @@ def live(monkeypatch: pytest.MonkeyPatch) -> Callable[[list[dict], list[dict]], 
 
 class TestExportFromLiveTopic:
     def test_writes_the_agreed_columns_for_every_item_of_the_topic(
-        self, tmp_path: Path, live
+        self, tmp_path: Path, live: Live
     ) -> None:
         pool = live([TOPIC_ROW], [_live_row("a"), _live_row("b", source="ETCISO", url=None)])
         sheet = tmp_path / "cyber.csv"
@@ -378,7 +427,7 @@ class TestExportFromLiveTopic:
         assert pool.closed
 
     def test_round_trip_keeps_text_translation_source_and_publication_time(
-        self, tmp_path: Path, live
+        self, tmp_path: Path, live: Live
     ) -> None:
         hindi = "सीमा पर गोलीबारी। " * 80
         live(
@@ -594,3 +643,181 @@ def test_import_does_not_replace_a_golden_set_without_force(
 
     assert label_golden.main(["import", "--sheet", str(sheet), "--out", str(out), "--force"]) == 0
     assert _rows(out)[0]["relevant"] is True
+
+
+MALIK_TITLE = "Pakistan minister Musadik Malik visits Purana Qila during SCO forum in Delhi"
+MALIK_TEXT = (
+    "Pakistan's minister Musadik Malik toured the Purana Qila on Sunday, a day after he "
+    "addressed the SCO Civilisational Dialogue Forum in New Delhi."
+)
+UNRELATED = [
+    ("Monsoon rain floods Chennai streets", "Heavy rain flooded Chennai and Kanchipuram."),
+    ("Sensex climbs on HDFC and ICICI gains", "The Sensex rose as HDFC Bank and ICICI rallied."),
+    ("Kohli scores century against Australia", "Virat Kohli hit a century in Perth."),
+]
+
+
+def _story_rows(days: list[float]) -> list[dict]:
+    """One story told on each of `days` after 20 November, among unrelated items."""
+    start = datetime(2026, 11, 20, 6, 0, tzinfo=UTC)
+    rows = [
+        _live_row(
+            f"malik-{n}",
+            title=MALIK_TITLE,
+            clean_text=MALIK_TEXT,
+            published_at=start + timedelta(days=day),
+        )
+        for n, day in enumerate(days)
+    ]
+    rows += [
+        _live_row(f"other-{n}", title=title, clean_text=text, published_at=start)
+        for n, (title, text) in enumerate(UNRELATED)
+    ]
+    return rows
+
+
+def _live_drafts(tmp_path: Path, live: Live, rows: list[dict]) -> dict[str, str]:
+    live([TOPIC_ROW], rows)
+    sheet = tmp_path / "live.csv"
+    assert label_golden.main(["export", "--topic", "t-1", "--out", str(sheet)]) == 0
+    return {row["id"]: row["story_id"] for row in _read_csv(sheet)[1]}
+
+
+class TestDraftWindow:
+    def test_one_story_within_three_days_is_drafted_together(
+        self, tmp_path: Path, live: Live
+    ) -> None:
+        drafts = _live_drafts(tmp_path, live, _story_rows([0, 2.5]))
+
+        assert _together(drafts, "malik-0", "malik-1")
+
+    def test_items_more_than_three_days_apart_are_never_drafted_together(
+        self, tmp_path: Path, live: Live
+    ) -> None:
+        drafts = _live_drafts(tmp_path, live, _story_rows([0, 3.5]))
+
+        assert not _together(drafts, "malik-0", "malik-1")
+
+    def test_a_chain_of_close_items_never_spans_more_than_three_days(
+        self, tmp_path: Path, live: Live
+    ) -> None:
+        drafts = _live_drafts(tmp_path, live, _story_rows([0, 2.5, 5]))
+
+        assert not _together(drafts, "malik-0", "malik-2")
+        assert _together(drafts, "malik-0", "malik-1") or _together(drafts, "malik-1", "malik-2")
+
+    def test_one_story_told_twice_a_week_apart_gets_two_draft_ids(
+        self, tmp_path: Path, live: Live
+    ) -> None:
+        drafts = _live_drafts(tmp_path, live, _story_rows([0, 1, 8, 9]))
+
+        first, second = drafts["malik-0"], drafts["malik-2"]
+        assert first == drafts["malik-1"] and second == drafts["malik-3"]
+        assert first.startswith("draft-") and second == f"{first}-2"
+
+    def test_a_one_off_item_has_an_empty_story_id(self, tmp_path: Path, live: Live) -> None:
+        drafts = _live_drafts(tmp_path, live, _story_rows([0, 1]))
+
+        assert [drafts[f"other-{n}"] for n in range(len(UNRELATED))] == ["", "", ""]
+        assert drafts["malik-0"].startswith("draft-")
+
+
+class TestImportOfDrafts:
+    def test_refuses_a_draft_group_left_as_drafted(
+        self, tmp_path: Path, live: Live, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        live([TOPIC_ROW], _story_rows([0, 1]))
+        sheet = tmp_path / "live.csv"
+        out = tmp_path / "golden" / "live.jsonl"
+        assert label_golden.main(["export", "--topic", "t-1", "--out", str(sheet)]) == 0
+        _edit(sheet, lambda rows: None)
+        draft = _read_csv(sheet)[1][0]["story_id"]
+
+        assert label_golden.main(["import", "--sheet", str(sheet), "--out", str(out)]) == 1
+
+        err = capsys.readouterr().err
+        assert f"story_id {draft!r} on rows 2-3 is a draft" in err
+        assert len(err.splitlines()) == 2
+        assert not out.exists()
+
+    def test_keeps_a_draft_group_once_the_maintainer_has_named_it(
+        self, tmp_path: Path, live: Live
+    ) -> None:
+        live([TOPIC_ROW], _story_rows([0, 1]))
+        sheet = tmp_path / "live.csv"
+        out = tmp_path / "golden" / "live.jsonl"
+        assert label_golden.main(["export", "--topic", "t-1", "--out", str(sheet)]) == 0
+
+        def name_the_story(rows: list[dict[str, str]]) -> None:
+            for row in rows:
+                row["story_id"] = row["story_id"] and "malik-visit"
+
+        _edit(sheet, name_the_story)
+
+        assert label_golden.main(["import", "--sheet", str(sheet), "--out", str(out)]) == 0
+        assert [r["story_id"] for r in _rows(out)] == [
+            "malik-visit",
+            "malik-visit",
+            None,
+            None,
+            None,
+        ]
+
+
+TITLES = [
+    "Faridabad police freeze accounts of loan app gang",
+    "Noida pensioner loses savings to fake courier call",
+    "Hyderabad techie duped by crypto trading group",
+    "Pune student targeted with sextortion video",
+    "Jaipur jeweller hit by SIM swap fraud",
+    "Lucknow doctor falls for digital arrest scam",
+    "Kochi retiree tricked by electricity bill message",
+    "Indore trader loses money to fake GST refund",
+    "Patna youth lured by work-from-home task scam",
+    "Surat firm paid fake invoice after email spoof",
+]
+PROMO = "FCRF Launches Certified Chief Risk Officer (CRO) Program for India's Risk Leaders."
+
+
+def test_a_line_one_source_prints_under_every_article_drafts_no_story(
+    tmp_path: Path, live: Live
+) -> None:
+    start = datetime(2026, 11, 23, 6, 0, tzinfo=UTC)
+    rows = [
+        _live_row(
+            f"the420-{n}",
+            source="the420",
+            source_id="src-the420",
+            title=title,
+            clean_text=f"{title}. {PROMO} Amar Ujala Network reports police are probing it.",
+            published_at=start + timedelta(hours=n),
+        )
+        for n, title in enumerate(TITLES)
+    ]
+    rows += [
+        _live_row(
+            f"other-{n}", source_id=f"src-{n}", title=title, clean_text=text, published_at=start
+        )
+        for n, (title, text) in enumerate(UNRELATED)
+    ]
+
+    drafts = _live_drafts(tmp_path, live, rows)
+
+    assert {drafts[f"the420-{n}"] for n in range(len(TITLES))} == {""}
+
+
+def test_a_golden_set_mixing_times_with_and_without_an_offset_still_drafts(
+    tmp_path: Path,
+) -> None:
+    items = [
+        _item("a", title=MALIK_TITLE, text=MALIK_TEXT, published_at="2026-11-20T06:00:00"),
+        _item("b", title=MALIK_TITLE, text=MALIK_TEXT, published_at="2026-11-21T06:00:00+00:00"),
+        *(
+            _item(f"other-{n}", title=title, text=text, published_at=None)
+            for n, (title, text) in enumerate(UNRELATED)
+        ),
+    ]
+
+    drafts = _drafts(_golden(tmp_path, items), tmp_path)
+
+    assert _together(drafts, "a", "b")

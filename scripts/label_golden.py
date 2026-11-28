@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Label a golden set in a spreadsheet, then import the labels back - issue #96.
+"""Label a golden set in a spreadsheet, then import the labels back - #96, #100.
 
 The relevance and clustering evals read a golden set: NAME.jsonl, one item per
 line, and NAME.topic.json with the Topic's name and keywords. Labelling 300
@@ -8,9 +8,13 @@ spot stories, so this script moves a set out to a CSV and back.
 
 export writes NAME.csv with the columns id, source, title, text excerpt, link,
 relevant and story_id, from an existing golden set or from the live Content
-Items of a Topic. relevant and story_id are always empty, even when the set
-being exported is already labelled, so the maintainer labels blind and no
-earlier label or model leads them. Beside the sheet it writes
+Items of a Topic. relevant is always empty, even when the set being exported
+is already labelled, so the maintainer labels relevance blind and no earlier
+label or model leads them. story_id holds a draft story group from draft_stories.py,
+built from the items alone and never from an earlier label: items whose titles
+and named entities overlap, published within about three days of each other.
+Every draft id starts with "draft-", and an item alike to no other gets none.
+The draft is for correcting, not for keeping. Beside the sheet it writes
 NAME.snapshot.json, which holds the Topic and every item whole, with relevant
 and story_id set to null. A scraped cell that opens with =, +, -, @ or a
 control character is written with a leading apostrophe, so the spreadsheet
@@ -26,9 +30,12 @@ ignored. The import refuses the whole sheet, writing nothing, when any row has
 an empty or unreadable relevant value, an unknown or repeated id, or a
 story_id that is not lower-case words joined by hyphens, or when an item of
 the snapshot has no row; every offending row is named by its spreadsheet row
-number. A story_id on one item only is kept, since the evals treat it as a
-one-off, and reported in case it is a typo. Import will not replace a golden
-set already there, since it may be frozen, unless --force.
+number. It refuses a story_id still starting with "draft-" too, so a drafted
+group reaches a golden set only once the maintainer has checked and renamed
+it. A story_id on one item only is kept, since
+the evals treat it as a one-off, and reported in case it is a typo. Import
+will not replace a golden set already there, since it may be frozen, unless
+--force.
 
     uv run python scripts/label_golden.py export \\
         --golden tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl \\
@@ -62,6 +69,12 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# `python -I` leaves the script's directory off sys.path; the sibling module
+# lives there and nowhere else.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import draft_stories  # noqa: E402
 
 COLUMNS = ("id", "source", "title", "text excerpt", "link", "relevant", "story_id")
 
@@ -179,10 +192,11 @@ def as_text(cell: str | None) -> str:
 
 
 def write_sheet(path: Path, items: Sequence[dict[str, Any]]) -> None:
+    drafts = draft_stories.draft_story_ids(items)
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(COLUMNS)
-        for item in items:
+        for item, draft in zip(items, drafts, strict=True):
             writer.writerow(
                 [
                     item["id"],
@@ -191,7 +205,7 @@ def write_sheet(path: Path, items: Sequence[dict[str, Any]]) -> None:
                     as_text(excerpt(item["text"])),
                     item.get("url"),
                     "",
-                    "",
+                    draft or "",
                 ]
             )
 
@@ -288,6 +302,14 @@ def _empty_rows(numbers: Sequence[int]) -> str:
     return f"relevant is empty on {len(numbers)} rows: {_row_ranges(numbers)}"
 
 
+def _draft_problem(story: str, numbers: Sequence[int]) -> str:
+    rows = f"row {numbers[0]}" if len(numbers) == 1 else f"rows {_row_ranges(numbers)}"
+    return (
+        f"story_id {story!r} on {rows} is a draft; check the group, then give it "
+        "the story's name or clear it"
+    )
+
+
 def labelled_items(
     items: Sequence[dict[str, Any]], rows: Sequence[dict[str, str]]
 ) -> list[dict[str, Any]]:
@@ -299,6 +321,8 @@ def labelled_items(
     known = {item["id"] for item in items}
     problems: list[str] = []
     empty: list[int] = []
+    # Draft groups left as drafted, with their rows: one line per group.
+    drafts: dict[str, list[int]] = {}
     labels: dict[str, tuple[bool, str | None]] = {}
     first_row: dict[str, int] = {}
     for number, row in enumerate(rows, start=FIRST_ROW):
@@ -322,11 +346,14 @@ def labelled_items(
             problems.append(
                 f"{where}: story_id {story!r} is not lower-case words joined by hyphens"
             )
+        elif story is not None and story.startswith(draft_stories.DRAFT_PREFIX):
+            drafts.setdefault(story, []).append(number)
         # A bad row has added a problem, and any problem raises before labels is read.
         if relevant is not None:
             labels[item_id] = (relevant, story)
     if empty:
         problems.insert(0, _empty_rows(empty))
+    problems.extend(_draft_problem(story, numbers) for story, numbers in drafts.items())
     problems.extend(
         f"{item['id']}: no row in the sheet" for item in items if item["id"] not in first_row
     )
