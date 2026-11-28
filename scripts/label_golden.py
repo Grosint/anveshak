@@ -49,6 +49,30 @@ will not replace a golden set already there, since it may be frozen, unless
         --sheet /tmp/labelling/cyber_fraud.csv \\
         --out tests/fixtures/relevance/cyber_fraud.jsonl
 
+prelabel asks the local model, qwen2 by default, for its own relevance verdict
+on every item of a sheet's snapshot, and writes NAME.prelabels.json beside the
+sheet; see prelabel_relevance.py. Run it while or before you label, but do not
+open the file until you have imported: the verdicts are there to catch your
+misses afterwards, never to lead you. Export and import never read the file,
+so no verdict reaches the sheet, the snapshot or the golden set. It runs only
+on the analyst's OLLAMA_HOST and OLLAMA_MODEL, refuses a run with
+LLM_CLOUD_ENABLED set, and lists every item whose answer did not validate as
+missing. A rerun resumes, asking only items with no verdict yet.
+
+compare reads an imported golden set and the verdict file and writes, as CSV
+on stdout or to --out, exactly the items where the model and the maintainer
+differ, with both values and the model's reason. Items with no verdict are
+named on stderr rather than listed. The maintainer's label is always the one
+frozen: reconcile by editing the sheet and importing again.
+
+    OLLAMA_HOST=http://localhost:11434 \\
+        uv run python scripts/label_golden.py prelabel \\
+        --sheet /tmp/labelling/cyber_fraud.csv
+
+    uv run python scripts/label_golden.py compare \\
+        --golden tests/fixtures/relevance/cyber_fraud.jsonl \\
+        --verdicts /tmp/labelling/cyber_fraud.prelabels.json
+
 relevant accepts yes/no, y/n, true/false and 1/0 in any case. Save the sheet
 as CSV UTF-8 so Devanagari survives the spreadsheet. A live export needs the
 workspace (uv run) for the database pool; a golden-set export and an import
@@ -68,7 +92,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 # `python -I` leaves the script's directory off sys.path; the sibling module
 # lives there and nowhere else.
@@ -133,6 +157,16 @@ SQL_TOPIC_ITEMS = """
 # capital is refused rather than folded, so two spellings of one story cannot
 # become two stories.
 STORY_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+# Defaults of the prelabel command. They live here rather than in
+# prelabel_relevance so the parser builds without pydantic installed.
+# Item text sent to the model: the opening of an article carries its subject,
+# and a CPU run over hundreds of items pays for every character.
+DEFAULT_PRELABEL_MAX_CHARS = 3000
+# A verdict is a short JSON object; the budget leaves room for its reason.
+DEFAULT_PRELABEL_MAX_TOKENS = 256
+# One CPU answer under load; a slower call is recorded as missing.
+DEFAULT_PRELABEL_TIMEOUT_S = 300
 
 # The header is the spreadsheet's row 1, so the first item is row 2.
 FIRST_ROW = 2
@@ -442,6 +476,177 @@ def import_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def prelabel_command(args: argparse.Namespace) -> int:
+    # Imported here so export and import still need only the standard library.
+    import prelabel_relevance as prelabel
+    from anveshak.llm import CloudProviderRefusedError, LLMProviderSettings, generate
+
+    snapshot_file = snapshot_path(args.sheet)
+    if not snapshot_file.exists():
+        print(
+            f"not pre-labelled: {snapshot_file} is missing; it holds the full items and "
+            "is written by export beside the sheet",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        local = prelabel.local_model()
+    except prelabel.PrelabelRefusedError as error:
+        print(f"not pre-labelled: {error}", file=sys.stderr)
+        return 1
+    snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
+    out = prelabel.verdicts_path(args.sheet)
+    record = prelabel.empty_record(local.model, snapshot["topic"])
+    if out.exists() and not args.force:
+        existing = json.loads(out.read_text(encoding="utf-8"))
+        reason = prelabel.why_not_resumable(existing, local.model, snapshot["topic"])
+        if reason is not None:
+            print(
+                f"not pre-labelled: {out} cannot be resumed, {reason}; pass --force to start over",
+                file=sys.stderr,
+            )
+            return 1
+        record = existing
+    # Cloud off whatever the environment says: local_model() has refused a
+    # cloud configuration already, and this keeps generate() from ever
+    # resolving one. The local path checks the host on every call.
+    local_only = LLMProviderSettings(llm_cloud_enabled=False)
+
+    async def ask(prompt: str) -> str:
+        return await generate(
+            prompt,
+            local_model=local.model,
+            local_host=local.host,
+            local_timeout_s=args.timeout_s,
+            # temperature 0 so a rerun asks the same question the same way.
+            local_options={"num_predict": args.max_tokens, "temperature": 0},
+            settings=local_only,
+        )
+
+    try:
+        asyncio.run(
+            prelabel.prelabel(
+                snapshot["topic"],
+                snapshot["items"],
+                ask,
+                record,
+                max_chars=args.max_chars,
+                save=lambda current: prelabel.write_record(out, current),
+            )
+        )
+    except CloudProviderRefusedError as error:
+        print(f"not pre-labelled: {error}", file=sys.stderr)
+        return 1
+    prelabel.write_record(out, record)
+    missing = record["missing"]
+    print(
+        f"{out}: {len(record['verdicts'])} verdict(s) from {local.model}, {len(missing)} missing",
+        file=sys.stderr,
+    )
+    for item_id, reason in missing.items():
+        print(f"  missing {item_id}: {reason}", file=sys.stderr)
+    return 0
+
+
+DISAGREEMENT_COLUMNS: list[str] = ["id", "title", "maintainer", "model", "model reason"]
+
+
+def _yes_no(value: bool) -> str:
+    return "yes" if value else "no"
+
+
+def disagreements(
+    items: Sequence[dict[str, Any]], verdicts: Mapping[str, Any]
+) -> list[dict[str, str]]:
+    """The items whose label and validated verdict differ, in the set's order, with both."""
+    rows = []
+    for item in items:
+        verdict = verdicts.get(item["id"])
+        if verdict is None or verdict.relevant == item["relevant"]:
+            continue
+        rows.append(
+            {
+                "id": as_text(item["id"]),
+                "title": as_text(item.get("title")),
+                "maintainer": _yes_no(item["relevant"]),
+                "model": _yes_no(verdict.relevant),
+                # The reason is model output about scraped text, so it is
+                # escaped like any scraped cell.
+                "model reason": as_text(verdict.reason),
+            }
+        )
+    return rows
+
+
+def _write_disagreements(handle: TextIO, rows: Sequence[dict[str, str]]) -> None:
+    writer = csv.DictWriter(handle, fieldnames=DISAGREEMENT_COLUMNS)
+    writer.writeheader()
+    writer.writerows(rows)
+
+
+def compare_command(args: argparse.Namespace) -> int:
+    # Imported here so export and import still need only the standard library.
+    import prelabel_relevance as prelabel
+
+    try:
+        meta, items = read_golden(args.golden)
+        record = prelabel.read_verdict_file(args.verdicts)
+    except (ExportError, prelabel.VerdictFileError) as error:
+        print(f"not compared: {error}", file=sys.stderr)
+        return 1
+    unlabelled = [item["id"] for item in items if not isinstance(item.get("relevant"), bool)]
+    if unlabelled:
+        print(f"not compared: {args.golden} is not fully labelled:", file=sys.stderr)
+        for item_id in unlabelled:
+            print(f"  {item_id}: relevant is not true or false", file=sys.stderr)
+        return 1
+    if not prelabel.same_topic(meta, record.topic):
+        print(
+            f"not compared: {args.verdicts} holds verdicts for topic "
+            f"{record.topic.get('name')!r} {record.topic.get('keywords')}, but {args.golden} "
+            f"is {meta.get('name')!r} {meta.get('keywords')}",
+            file=sys.stderr,
+        )
+        return 1
+    model, verdicts = record.model, record.verdicts
+    for item_id, problem in record.invalid.items():
+        print(f"{item_id}: {problem}, so it is not compared", file=sys.stderr)
+    rows = disagreements(items, verdicts)
+    if args.out is not None:
+        with args.out.open("w", encoding="utf-8-sig", newline="") as handle:
+            _write_disagreements(handle, rows)
+    else:
+        _write_disagreements(sys.stdout, rows)
+    compared = sum(1 for item in items if item["id"] in verdicts)
+    print(
+        f"{len(rows)} of {compared} compared items disagree with {model}; "
+        "the maintainer's label is the one frozen",
+        file=sys.stderr,
+    )
+    unasked = [item["id"] for item in items if item["id"] not in verdicts]
+    if unasked:
+        print(
+            f"{len(unasked)} item(s) have no verdict from {model}: {', '.join(unasked)}",
+            file=sys.stderr,
+        )
+    known = {item["id"] for item in items}
+    stray = sorted((set(verdicts) | set(record.invalid)) - known)
+    if stray:
+        print(
+            f"{len(stray)} verdict(s) are for items not in the set: {', '.join(stray)}",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def positive_int(value: str) -> int:
+    """An argparse type: a budget of zero or less means no budget at all to Ollama."""
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"{value} is not a positive whole number")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -457,6 +662,22 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--out", type=Path, required=True)
     imp.add_argument("--force", action="store_true", help="replace an existing golden set")
     imp.set_defaults(handler=import_command)
+    pre = commands.add_parser(
+        "prelabel", help="ask the local model for a relevance verdict on every item"
+    )
+    pre.add_argument("--sheet", type=Path, required=True, help="a sheet written by export")
+    pre.add_argument("--max-chars", type=positive_int, default=DEFAULT_PRELABEL_MAX_CHARS)
+    pre.add_argument("--max-tokens", type=positive_int, default=DEFAULT_PRELABEL_MAX_TOKENS)
+    pre.add_argument("--timeout-s", type=positive_int, default=DEFAULT_PRELABEL_TIMEOUT_S)
+    pre.add_argument("--force", action="store_true", help="discard earlier verdicts")
+    pre.set_defaults(handler=prelabel_command)
+    cmp = commands.add_parser(
+        "compare", help="list the items where the model and the imported labels differ"
+    )
+    cmp.add_argument("--golden", type=Path, required=True, help="an imported NAME.jsonl")
+    cmp.add_argument("--verdicts", type=Path, required=True, help="a NAME.prelabels.json")
+    cmp.add_argument("--out", type=Path, help="write the list here instead of stdout")
+    cmp.set_defaults(handler=compare_command)
     return parser
 
 
