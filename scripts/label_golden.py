@@ -20,6 +20,10 @@ and story_id set to null. A scraped cell that opens with =, +, -, @ or a
 control character is written with a leading apostrophe, so the spreadsheet
 shows it as text rather than running it as a formula. Export will not replace
 a sheet or snapshot already there, since it may hold labels, unless --force.
+--ids FILE narrows the export to the items listed there, one id per line, so a
+set bounded by a collection window or a named subject is exported whole and
+nothing else; drafts are built among those items only. A listed id the source
+does not hold is refused, never skipped.
 
 import reads the filled sheet and its snapshot and writes NAME.jsonl plus
 NAME.topic.json. Every field of an item comes from the snapshot except the two
@@ -220,6 +224,29 @@ def read_golden(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if problems:
         raise ExportError(f"{path} cannot be labelled:\n  " + "\n  ".join(problems))
     return meta, items
+
+
+def read_ids(path: Path) -> list[str]:
+    """The item ids listed one per line; blank lines and # comments are skipped."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    ids = [line for line in lines if line and not line.startswith("#")]
+    if not ids:
+        raise ExportError(f"{path} lists no id")
+    return ids
+
+
+def only_listed(items: Sequence[dict[str, Any]], ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The items whose id is listed, in their own order.
+
+    A listed id the source does not hold is refused rather than dropped, since
+    it means the list was built against a different set than the one exported.
+    """
+    known = {item["id"] for item in items}
+    missing = sorted(set(ids) - known)
+    if missing:
+        raise ExportError(f"{len(missing)} listed id(s) are not in the set: {', '.join(missing)}")
+    wanted = set(ids)
+    return [item for item in items if item["id"] in wanted]
 
 
 def as_text(cell: str | None) -> str:
@@ -441,6 +468,11 @@ def export_command(args: argparse.Namespace) -> int:
             meta, items = read_golden(args.golden)
         else:
             meta, items = asyncio.run(read_topic(str(postgres_url), args.topic))
+        if args.ids is not None:
+            items = only_listed(items, read_ids(args.ids))
+            narrowed = f"Narrowed to the {len(items)} items listed in {args.ids.name}."
+            earlier = meta.get("provenance")
+            meta = {**meta, "provenance": f"{earlier} {narrowed}" if earlier else narrowed}
     except ExportError as error:
         print(f"not exported: {error}", file=sys.stderr)
         return 1
@@ -661,6 +693,12 @@ def build_parser() -> argparse.ArgumentParser:
     source = export.add_mutually_exclusive_group(required=True)
     source.add_argument("--golden", type=Path, help="an existing NAME.jsonl")
     source.add_argument("--topic", help="a Topic id or name; reads POSTGRES_URL")
+    export.add_argument(
+        "--ids",
+        type=Path,
+        help="export only the items listed in this file, one id per line, "
+        "such as those inside a collection window",
+    )
     export.add_argument("--out", type=Path, required=True)
     export.add_argument("--force", action="store_true", help="replace an existing sheet")
     export.set_defaults(handler=export_command)

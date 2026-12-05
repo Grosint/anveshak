@@ -548,6 +548,77 @@ class TestExportFromLiveTopic:
         assert "POSTGRES_URL" in capsys.readouterr().err
 
 
+class TestExportOnlyListedIds:
+    """--ids narrows an export to a chosen set, such as a collection window."""
+
+    def test_keeps_only_the_listed_items_in_sheet_and_snapshot(self, tmp_path: Path) -> None:
+        golden = _golden(tmp_path, [_item("a"), _item("b"), _item("c")])
+        ids = tmp_path / "ids.txt"
+        ids.write_text("c\n\n# window plus backlog\na\n", encoding="utf-8")
+        sheet = tmp_path / "sheet.csv"
+
+        assert (
+            label_golden.main(
+                ["export", "--golden", str(golden), "--ids", str(ids), "--out", str(sheet)]
+            )
+            == 0
+        )
+
+        assert [row["id"] for row in _read_csv(sheet)[1]] == ["a", "c"]
+        snapshot = json.loads(label_golden.snapshot_path(sheet).read_text(encoding="utf-8"))
+        assert [item["id"] for item in snapshot["items"]] == ["a", "c"]
+        assert snapshot["topic"]["provenance"] == "Narrowed to the 2 items listed in ids.txt."
+
+    def test_a_narrowed_export_imports(self, tmp_path: Path) -> None:
+        golden = _golden(tmp_path, [_item("a"), _item("b")])
+        ids = tmp_path / "ids.txt"
+        ids.write_text("b\n", encoding="utf-8")
+        sheet = tmp_path / "sheet.csv"
+        label_golden.main(
+            ["export", "--golden", str(golden), "--ids", str(ids), "--out", str(sheet)]
+        )
+        _edit(sheet, lambda rows: rows[0].update(relevant="yes"))
+        out = tmp_path / "out.jsonl"
+
+        assert label_golden.main(["import", "--sheet", str(sheet), "--out", str(out)]) == 0
+        assert [item["id"] for item in _rows(out)] == ["b"]
+
+    def test_refuses_an_id_the_source_does_not_hold(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        golden = _golden(tmp_path, [_item("a")])
+        ids = tmp_path / "ids.txt"
+        ids.write_text("a\nzz\nyy\n", encoding="utf-8")
+        sheet = tmp_path / "sheet.csv"
+
+        assert (
+            label_golden.main(
+                ["export", "--golden", str(golden), "--ids", str(ids), "--out", str(sheet)]
+            )
+            == 1
+        )
+        err = capsys.readouterr().err
+        assert "2 listed id(s) are not in the set: yy, zz" in err
+        assert not sheet.exists()
+
+    def test_refuses_an_empty_list(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        golden = _golden(tmp_path, [_item("a")])
+        ids = tmp_path / "ids.txt"
+        ids.write_text("# nothing\n", encoding="utf-8")
+        sheet = tmp_path / "sheet.csv"
+
+        assert (
+            label_golden.main(
+                ["export", "--golden", str(golden), "--ids", str(ids), "--out", str(sheet)]
+            )
+            == 1
+        )
+        assert "lists no id" in capsys.readouterr().err
+        assert not sheet.exists()
+
+
 class TestExportRefuses:
     def test_a_set_whose_items_carry_no_id(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
