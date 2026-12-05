@@ -420,6 +420,80 @@ The rule:
 When no candidate passes, the baseline stays.
 A change that is also a new embedding pack must, in addition, fit the memory of every process that loads its encoder, as decision 8 requires.
 
+**Relevance and clustering baseline on three Topics (2026-12-05, issue #104).**
+This is the measured starting point every later relevance change is judged against under the go/no-go rule above.
+No setting changed.
+
+Conditions (ADR 0009):
+
+- Labels: the full-text border set `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl` frozen in `d633959`; the Malik-visit set `tests/fixtures/relevance/malik_visit.jsonl` frozen in `ba056e8`; the cyber fraud set `tests/fixtures/relevance/cyber_fraud.jsonl` frozen in `d89abba`.
+- Model `all-MiniLM-L6-v2` on the stored NLLB translation (`--text translation`), scoring the whole item, query built from the Topic name plus keywords (`--query joined`), at 256 tokens (today's setup) against 512 tokens.
+- Relevance: `scripts/eval_relevance.py`, paired bootstrap over items.
+  Clustering: `scripts/eval_clustering.py` on the relevant items only (`--items relevant`), thresholds 0.400 to 0.975 in steps of 0.025, Leiden seeds 0 to 4, paired bootstrap over stories.
+- Both bootstraps: 10,000 resamples, seed 0, 95% intervals.
+- Runs inside `analyse-worker` (image `anveshak-analyst:latest`, 4 CPUs, 6 GiB limit, sentence-transformers 3.4.1, torch 2.14.1+cpu) on Colima, 4 vCPU and 12 GiB, on an Apple M3 Pro.
+- Eval scripts as last changed in `4b12be8`.
+
+The border numbers reproduce the earlier embedding model gate exactly (AP 0.504 at 256 and 0.639 at 512, F1 0.754 and 0.647), so the bootstrap changed nothing in the point estimates.
+
+Relevance, average precision with its 95% interval:
+
+| Topic | items, relevant | AP at 256 | AP at 512 | 512 minus 256 |
+|---|---|---|---|---|
+| Border | 311, 40 | 0.504 (0.352 to 0.661) | 0.639 (0.485 to 0.768) | +0.134 (+0.038 to +0.222), above zero |
+| Malik visit | 311, 23 | 0.941 (0.852 to 0.997) | 0.954 (0.877 to 1.000) | +0.013 (-0.008 to +0.046), contains zero |
+| Cyber fraud | 172, 43 | 0.893 (0.810 to 0.951) | 0.894 (0.814 to 0.951) | +0.002 (-0.029 to +0.031), contains zero |
+
+Clustering, best pairwise F1 over the threshold sweep with its 95% interval, on the relevant items:
+
+| Topic | relevant items, stories of 2+ | F1 at 256 | F1 at 512 | 512 minus 256 |
+|---|---|---|---|---|
+| Border | 40, 7 | 0.754 (0.635 to 1.000) at 0.650 | 0.647 (0.572 to 1.000) at 0.625 | -0.106 (-0.194 to +0.030), contains zero |
+| Malik visit | 23, 2 | 0.866 (0.866 to 1.000) at 0.600 | 0.723 (0.723 to 1.000) at 0.700 | -0.144 (-0.144 to +0.000), contains zero at its edge |
+| Cyber fraud | 43, 4 | 0.333 (0.024 to 0.857) at 0.875 | 0.357 (0.010 to 0.923) at 0.850 | +0.024 (-0.267 to +0.258), contains zero |
+
+What the baseline shows:
+
+- **The clustering drop from 256 to 512 tokens is not distinguishable from zero** on any Topic.
+  On the border set the point estimate is a drop of 0.106, but its interval reaches +0.030.
+  On the Malik set the interval reaches zero only at its upper edge.
+  Its 23 relevant items form exactly two stories, the visit (17) and the SCO forum (6), so a story bootstrap can draw only three distinct sets and its intervals are degenerate: that set cannot settle a clustering question.
+  The two-vector design of Phase 3 cannot rest on a measured clustering loss at 512 tokens; it would have to be justified on its own measurement.
+- **Under the go/no-go rule, 512 tokens is not better than 256.**
+  Rule 1 fails: the AP gain lies above zero on the border Topic only, and contains zero on the Malik and cyber fraud Topics.
+  Rule 2 fails on the Malik Topic only: F1 at 512 is 0.723 against the lower edge 0.866 of the 256 interval, a floor taken from the degenerate two-story bootstrap above.
+  It passes on the border (0.647 against 0.635) and cyber fraud (0.357 against 0.024) Topics.
+  The baseline, MiniLM at 256 tokens, stays.
+- The narrow named-subject Topic and the cyber fraud domain are already ranked well at 256 tokens (AP about 0.9); the broad border Topic is where relevance is weak.
+- Best relevance F1 at 512 tokens sits at cutoffs of 0.354 (border), 0.470 (Malik) and 0.490 (cyber fraud), against the live 0.35.
+- The clustering intervals are wide on every Topic, because the relevant items hold few multi-item stories (7, 2 and 4).
+  A clustering floor taken from them is loose on the border and cyber fraud Topics and degenerate on the Malik Topic, so more labelled multi-item stories are needed before rule 2 can be trusted to reject or admit a modest clustering change.
+
+**Story recall Replay (2026-12-05, issue #104).**
+The Replay Corpora, `corpora/border_malik_stories.jsonl` and `corpora/cyber_fraud_stories.jsonl`, are built from the frozen golden sets and carry their `story_id`; each file states its provenance in its header.
+They were replayed by `scripts/replay_corpus.py` at commit `44d6023`, at today's settings (MiniLM at 256 tokens, topic relevance cutoff 0.35), into the two live Topics of the development stack.
+The stack was backed up first and restored afterwards.
+Each Replay used one-week stages, and every item was embedded except one cyber fraud item the analyst worker skipped once its queue was empty.
+
+| Corpus | Topic | items, stages | multi-Source stories | story recall | Signals |
+|---|---|---|---|---|---|
+| `corpora/border_malik_stories.jsonl` | India Pakistan Border Tension | 311, 5 | 28 | 0.14 (4 of 28) | 2 |
+| `corpora/cyber_fraud_stories.jsonl` | Cyber Fraud India | 172, 1 | 4 | 0.25 (1 of 4) | 1 |
+
+- **Must-pass `musadik-malik-sco-visit`: passed.**
+  It was replayed into the border Topic, where the miss of 2026-11-21 happened; only 4 of its 17 items cleared that Topic's 0.35 gate (their scores ran from 0.19 to 0.43), and NDTV, The Hindu and BBC items of it landed in one Narrative Cluster.
+  That cluster also holds 5 items of the `rahul-gandhi-chicago-remarks` story, so the pass rests on a mixed cluster, not a clean one.
+- Border stories passed: `lateef-bhat-killing`, `musadik-malik-sco-visit`, `nia-surinder-singh-rail-blast`, `rahul-gandhi-chicago-remarks`.
+  The other 24 failed, among them the border-relevant `kishtwar-spo-killing` (2 of 3 items over the gate) and `nia-anti-terror-conference` (none over it).
+  Most failed stories are off the border Topic, so the relevance gate is right to drop them; recall over all 28 is the analyst-facing number, not a clustering score.
+- 14 of the 39 border-relevant URLs cleared the 0.35 gate, and 13 irrelevant ones cleared it too.
+- Cyber fraud stories: `rbi-draft-fraud-safeguards` passed.
+  `prayagraj-mule-account-gang`, the other multi-Source story with relevant items, failed: both its items cleared the gate (0.61 and 0.65), but only one was clustered.
+  `cisco-openai-shirudo` and `crowdstrike-zscaler-deal` failed and are off the Topic.
+- All 43 relevant cyber fraud items cleared the 0.35 gate, and so did 33 irrelevant ones.
+- The first two attempts at the border Replay clustered nothing: a stage stopped waiting after 180 seconds with no item finishing, while the worker was still translating Hindi chunks.
+  `44d6023` fixed the wait, and only the run after it is recorded here.
+
 ---
 
 ## pgvector Index — PostgreSQL

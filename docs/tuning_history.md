@@ -447,6 +447,30 @@ Resampling stories rather than items for clustering keeps the items of one story
 
 ---
 
+## Topic Relevance - Measured Baseline on Three Topics
+
+**Parameter:** none; this is the baseline the go/no-go rule above compares every relevance change against.
+**Change:** none. `all-MiniLM-L6-v2` at 256 tokens and the topic relevance cutoff of 0.35 stay.
+**Date:** 2026-12-05, issue #104.
+
+**Evidence:** full tables and conditions in `hardware.md`, "Relevance and clustering baseline on three Topics" and "Story recall Replay".
+- Labels: border set frozen in `d633959`, Malik-visit set in `ba056e8`, cyber fraud set in `d89abba`.
+- MiniLM on the NLLB translation, query of Topic name plus keywords, 256 against 512 tokens; bootstraps of 10,000 resamples, seed 0, 95% intervals; Leiden seeds 0 to 4; run in `analyse-worker` (4 CPUs, 6 GiB) on an Apple M3 Pro under Colima.
+- AP at 256 tokens: border 0.504 (0.352 to 0.661), Malik visit 0.941 (0.852 to 0.997), cyber fraud 0.893 (0.810 to 0.951).
+- AP gain at 512 tokens: border +0.134 (+0.038 to +0.222); Malik visit +0.013 (-0.008 to +0.046); cyber fraud +0.002 (-0.029 to +0.031).
+- Clustering best pairwise F1 at 256 tokens: border 0.754 (0.635 to 1.000), Malik visit 0.866 (0.866 to 1.000, degenerate: two stories), cyber fraud 0.333 (0.024 to 0.857).
+- F1 change at 512 tokens: border -0.106 (-0.194 to +0.030), Malik visit -0.144 (-0.144 to +0.000), cyber fraud +0.024 (-0.267 to +0.258).
+- Story recall in a Replay at today's settings: border corpus 0.14 (4 of 28 multi-Source stories), must-pass `musadik-malik-sco-visit` passed; cyber fraud corpus 0.25 (1 of 4).
+
+**Rationale:** the clustering drop from 256 to 512 tokens is not distinguishable from zero on any Topic, so the earlier single-number reading of it (0.754 against 0.647) was within noise.
+Under the go/no-go rule, 512 tokens is not better: its AP gain lies above zero on the border Topic only (rule 1 fails), and on the Malik Topic its F1 falls below that Topic's floor (rule 2 fails there), a floor taken from a two-story bootstrap that cannot settle a clustering question.
+The baseline stays at 256 tokens.
+The Malik-visit must-pass story passed only through a cluster it shares with another story, with 4 of its 17 items over the 0.35 cutoff, so it is a fragile pass rather than a fixed failure.
+
+**Revert risk:** none; nothing changed. A later change judged against a different baseline, or without these intervals, is judged on noise.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |
