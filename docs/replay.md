@@ -129,6 +129,12 @@ The database URL comes from the environment and never from a flag, because a DSN
 Progress is one line per stage, carrying `[3/17]` and the stage's dates, so a stage that hangs is obvious in a run that takes hours.
 A stage reports items imported, items already present, clusters, Signals and Candidate Topics, and reports the number still unembedded when the analyst worker stopped making progress: the quality gate skips embedding for boilerplate, and those items never cluster.
 
+A stage waits for its embeddings with no overall limit, because a busy week with Hindi items takes hours on CPU.
+It stops when no item has finished for three minutes and the analyst queue is empty, with no job running, since the worker then has nothing left to do.
+While the queue still holds work, one long article translating chunk by chunk can take several minutes without finishing, so the wait goes on.
+Only half an hour with no item finished while work is still queued ends it, with `worker=busy` in the `replay.embeddings_incomplete` warning, since that is a hung worker.
+A Replay therefore needs the analyst queue to itself: jobs queued by an earlier, interrupted run sit ahead of the new stage's jobs, and the run waits behind them.
+
 Exit codes: `0` success, `1` a stage or the corpus failed, `2` the Replay was refused by a guard, `3` the run completed and a `--must-pass` story failed.
 
 ## Story recall

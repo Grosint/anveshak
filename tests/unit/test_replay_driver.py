@@ -11,10 +11,13 @@ are the pure parts, so they run without Docker.
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from anveshak.clock import ClockSettings
+from anveshak.jobs import ANALYST_QUEUE
+from structlog.testing import capture_logs
 
 from scripts.import_corpus import CorpusItem, CorpusSource, ImportSummary
 from scripts.replay_corpus import (
@@ -22,9 +25,12 @@ from scripts.replay_corpus import (
     DetectionCounts,
     ReplayRefusedError,
     Stage,
+    analyst_busy,
     plan_stages,
+    run_replay,
     run_stage,
     verify_replay_permitted,
+    wait_for_embeddings,
 )
 
 pytestmark = pytest.mark.unit
@@ -336,3 +342,188 @@ class TestStageReportTypes:
         # twice meant, and both cost a language model run on CPU.
         generated = await self._run(monkeypatch, ("intelligence_brief", "intelligence_brief"))
         assert generated == ["intelligence_brief"]
+
+
+# ---------------------------------------------------------------------------
+# Waiting for a stage's embeddings
+# ---------------------------------------------------------------------------
+
+
+class _UnembeddedCounts:
+    """A pool whose unembedded count steps through a script, one value per poll."""
+
+    def __init__(self, counts: list[int]) -> None:
+        self._counts = counts
+        self.polls = 0
+
+    async def fetchval(self, *args: object) -> int:
+        value = self._counts[min(self.polls, len(self._counts) - 1)]
+        self.polls += 1
+        return value
+
+
+def _busy(answers: bool | list[bool]):
+    calls = iter(answers) if isinstance(answers, list) else None
+
+    async def busy() -> bool:
+        if calls is None:
+            return bool(answers)
+        return next(calls, False)
+
+    return busy
+
+
+@pytest.fixture
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("scripts.replay_corpus.asyncio.sleep", instant)
+
+
+@pytest.mark.usefixtures("no_sleep")
+class TestWaitForEmbeddings:
+    """A stage waits while the analyst worker still has its work, and no longer.
+
+    Translating one long Hindi item on CPU takes minutes with no item finishing,
+    so silence alone is not a stall while the analyst queue still holds work.
+    """
+
+    NOW = datetime(2026, 11, 28, tzinfo=UTC)
+
+    async def _wait(self, counts: list[int], busy: object = None, **kwargs: int) -> tuple[int, int]:
+        pool = _UnembeddedCounts(counts)
+        remaining = await wait_for_embeddings(
+            pool,  # type: ignore[arg-type]
+            "topic",
+            self.NOW,
+            busy=busy,  # type: ignore[arg-type]
+            poll_s=5,
+            **kwargs,
+        )
+        return remaining, pool.polls
+
+    async def test_stops_after_the_idle_stall_when_the_worker_has_nothing_left(self) -> None:
+        remaining, polls = await self._wait([3, 3], busy=_busy(False), stall_s=180)
+
+        assert remaining == 3
+        assert polls == 1 + 180 // 5
+
+    async def test_waits_through_a_quiet_spell_while_the_worker_is_busy(self) -> None:
+        # 10 minutes of silence while one item translates, then it finishes.
+        counts = [2] * (1 + 600 // 5) + [0]
+
+        remaining, _ = await self._wait(counts, busy=_busy(True), stall_s=180)
+
+        assert remaining == 0
+
+    async def test_gives_up_on_a_busy_worker_that_never_finishes_an_item(self) -> None:
+        with capture_logs() as logs:
+            remaining, polls = await self._wait(
+                [4, 4], busy=_busy(True), stall_s=180, busy_stall_s=1800
+            )
+
+        assert remaining == 4
+        assert polls == 1 + 1800 // 5
+        [warning] = [entry for entry in logs if entry["event"] == "replay.embeddings_incomplete"]
+        assert warning["worker"] == "busy"
+
+    async def test_a_stage_that_keeps_progressing_has_no_overall_limit(self) -> None:
+        # One item every 100 seconds for 300 items: over eight hours of steady work.
+        counts = [n for n in range(300, -1, -1) for _ in range(20)]
+
+        remaining, _ = await self._wait(counts, busy=_busy(True), stall_s=180)
+
+        assert remaining == 0
+
+    async def test_without_a_busy_check_silence_is_a_stall(self) -> None:
+        remaining, polls = await self._wait([5, 5], busy=None, stall_s=180)
+
+        assert remaining == 5
+        assert polls == 1 + 180 // 5
+
+
+class _FakeArq:
+    def __init__(self, queued: int, in_progress: list[str]) -> None:
+        self.queued = queued
+        self.in_progress = in_progress
+        self.zcard_keys: list[str] = []
+
+    async def zcard(self, key: str) -> int:
+        self.zcard_keys.append(key)
+        return self.queued
+
+    async def scan_iter(self, match: str, count: int = 100):  # noqa: ANN201
+        for key in self.in_progress:
+            if key.startswith(match.rstrip("*")):
+                yield key
+
+
+class TestAnalystBusy:
+    async def test_queued_analyst_jobs_are_busy(self) -> None:
+        arq = _FakeArq(queued=3, in_progress=[])
+
+        assert await analyst_busy(arq) is True  # type: ignore[arg-type]
+        assert arq.zcard_keys == [ANALYST_QUEUE]
+
+    async def test_a_job_in_progress_is_busy(self) -> None:
+        arq = _FakeArq(queued=0, in_progress=["arq:in-progress:analyse_content:abc"])
+
+        assert await analyst_busy(arq) is True  # type: ignore[arg-type]
+
+    async def test_an_empty_queue_with_nothing_running_is_idle(self) -> None:
+        arq = _FakeArq(queued=0, in_progress=["arq:job:unrelated"])
+
+        assert await analyst_busy(arq) is False  # type: ignore[arg-type]
+
+
+class TestReplayWaitsOnTheAnalystQueue:
+    """The CLI path passes no embed, so the default must be the queue-aware wait."""
+
+    async def test_each_stage_asks_the_analyst_queue(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[object] = []
+
+        async def allow(*args: object, **kwargs: object) -> None:
+            return None
+
+        async def fake_reset(*args: object, **kwargs: object) -> dict[str, int]:
+            return {}
+
+        async def fake_stage(stage: Stage, *, embed: object, **kwargs: object) -> object:
+            seen.append(embed)
+            return StageResultStub()
+
+        async def no_recall(*args: object, **kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr("scripts.replay_corpus.verify_topic_access", allow)
+        monkeypatch.setattr("scripts.replay_corpus.verify_sole_tenant", allow)
+        monkeypatch.setattr("scripts.replay_corpus.reset_org_state", fake_reset)
+        monkeypatch.setattr("scripts.replay_corpus.run_stage", fake_stage)
+        monkeypatch.setattr("scripts.replay_corpus.measure_story_recall", no_recall)
+        arq = _FakeArq(queued=2, in_progress=[])
+
+        await run_replay(
+            [_item(FOUNDED)],
+            topic_id="topic",
+            org_id="org-demo",
+            pool=None,  # type: ignore[arg-type]
+            arq_pool=arq,  # type: ignore[arg-type]
+            now=FOUNDED + timedelta(days=30),
+            clock_settings=_settings(),
+        )
+
+        [embed] = seen
+        assert isinstance(embed, functools.partial)
+        assert embed.func is wait_for_embeddings
+        assert await embed.keywords["busy"]() is True
+        assert arq.zcard_keys == [ANALYST_QUEUE]
+
+
+class StageResultStub:
+    imported = 1
+    duplicates = 0
+    clusters = 0
+    signals = 0
+    candidates = 0
+    unembedded = 0

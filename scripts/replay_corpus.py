@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import math
 import os
 import sys
@@ -67,6 +68,7 @@ import structlog
 from anveshak.db import create_db_pool
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
+from arq.constants import in_progress_key_prefix
 
 
 def _repo_root() -> Path:
@@ -110,7 +112,7 @@ from anveshak.analyst.signal_engine import (  # noqa: E402
 from anveshak.analyst.situation_naming import enqueue_due_namings  # noqa: E402
 from anveshak.analyst.situations import bind_situations  # noqa: E402
 from anveshak.clock import ClockSettings, describe_clock  # noqa: E402
-from anveshak.jobs import ANALYST_CONTROL_QUEUE  # noqa: E402
+from anveshak.jobs import ANALYST_CONTROL_QUEUE, ANALYST_QUEUE  # noqa: E402
 from anveshak.models.report import ReportType  # noqa: E402
 from anveshak.reporter.db import create_report_row  # noqa: E402
 
@@ -150,15 +152,20 @@ DEFAULT_REPORT_TYPE = "intelligence_brief"
 REPORT_TYPES = tuple(member.value for member in ReportType)
 DEFAULT_REPORT_CREDIBILITY_MIN = 30.0
 
-# A stage's embedding wait. Generous: translation costs roughly 30s per article
-# on CPU, and a busy week of a large corpus is a few hundred items.
-EMBED_TIMEOUT_S = 1800
+# A stage's embedding wait has no overall limit: translation costs roughly 30s
+# per chunk on CPU, a long Hindi article is several chunks, and a busy week of
+# a large corpus is a few hundred items, so a steadily progressing stage may
+# take hours. What ends the wait is progress stopping.
 EMBED_POLL_S = 5
 # Items that fail the analyst's quality gate are never embedded and never
-# marked, so a wait for "zero unembedded" would burn the whole timeout at every
-# stage. Progress stopping for this long means the worker is done with what it
-# can do, and the rest is reported rather than waited on.
+# marked, so a wait for "zero unembedded" would never end. Progress stopping
+# for this long while the analyst queue is empty means the worker is done with
+# what it can do, and the rest is reported rather than waited on.
 EMBED_STALL_S = 180
+# Progress stopping for this long while the analyst queue still holds work
+# means the worker is hung. One item finishing its chunks takes minutes, never
+# this long, since every analyst job is bounded by its own job timeout.
+EMBED_BUSY_STALL_S = 1800
 
 # One report at a time, and generously bounded: report generation is the
 # slowest thing in the arc on CPU, and concurrent generations are known to
@@ -617,46 +624,68 @@ def _rows_affected(status: str) -> int:
 EmbedFn = Callable[[asyncpg.Pool, str, datetime], Awaitable[int]]
 
 
+BusyFn = Callable[[], Awaitable[bool]]
+
+
+async def analyst_busy(arq_pool: ArqRedis) -> bool:
+    """Whether the analyst worker still has work: a queued job or one running.
+
+    A running job of any queue counts, since its key names no queue. That
+    errs towards waiting, which the busy stall still bounds.
+    """
+    if await arq_pool.zcard(ANALYST_QUEUE):
+        return True
+    async for _key in arq_pool.scan_iter(match=f"{in_progress_key_prefix}*", count=100):
+        return True
+    return False
+
+
 async def wait_for_embeddings(
     pool: asyncpg.Pool,
     topic_id: str,
     captured_at: datetime,
     *,
-    timeout_s: int = EMBED_TIMEOUT_S,
+    busy: BusyFn | None = None,
     poll_s: int = EMBED_POLL_S,
     stall_s: int = EMBED_STALL_S,
+    busy_stall_s: int = EMBED_BUSY_STALL_S,
 ) -> int:
     """Wait for the analyst worker to embed the stage's items.
 
     Returns how many are still unembedded. Never raises: an item the quality
     gate skipped is never embedded and never marked, so a wait for zero would
-    burn the timeout at every stage. Progress stalling means the worker has
-    done what it can, and the remainder is reported rather than waited on.
+    never end. Progress stopping for stall_s while the worker is idle means it
+    has done what it can, and the remainder is reported rather than waited on.
+    While busy says the worker still has work, a quiet spell is one long item
+    translating, and only busy_stall_s without progress ends the wait. With no
+    busy check, the worker is taken to be idle.
     """
-    waited = 0
     stalled = 0
     remaining = await _unembedded(pool, topic_id, captured_at)
     while remaining:
         await asyncio.sleep(poll_s)
-        waited += poll_s
         current = await _unembedded(pool, topic_id, captured_at)
         stalled = stalled + poll_s if current == remaining else 0
         remaining = current
-        if remaining == 0:
-            break
-        if stalled >= stall_s or waited >= timeout_s:
-            log.warning(
-                "replay.embeddings_incomplete",
-                topic_id=topic_id,
-                remaining=remaining,
-                waited_s=waited,
-                reason=(
-                    "the analyst worker stopped making progress; the quality "
-                    "gate skips embedding for boilerplate, and those items "
-                    "never cluster"
-                ),
-            )
-            break
+        if remaining == 0 or stalled < stall_s:
+            continue
+        working = busy is not None and await busy()
+        if working and stalled < busy_stall_s:
+            continue
+        log.warning(
+            "replay.embeddings_incomplete",
+            topic_id=topic_id,
+            remaining=remaining,
+            stalled_s=stalled,
+            worker="busy" if working else "idle",
+            reason=(
+                "the analyst worker still has work but finished no item, so it " "looks hung"
+                if working
+                else "the analyst worker stopped making progress; the quality "
+                "gate skips embedding for boilerplate, and those items never cluster"
+            ),
+        )
+        break
     return remaining
 
 
@@ -966,7 +995,7 @@ async def run_replay(
     arq_pool: ArqRedis,
     stage_days: int = DEFAULT_STAGE_DAYS,
     report_dates: Iterable[date] = (),
-    embed: EmbedFn = wait_for_embeddings,
+    embed: EmbedFn | None = None,
     report_types: Sequence[str] = (DEFAULT_REPORT_TYPE,),
     now: datetime | None = None,
     clock_settings: ClockSettings | None = None,
@@ -1008,6 +1037,12 @@ async def run_replay(
         flush=True,
     )
 
+    if embed is None:
+        # The analyst queue tells a long translation from a worker with nothing
+        # left, so the wait asks it before calling a quiet spell a stall.
+        embed = functools.partial(
+            wait_for_embeddings, busy=functools.partial(analyst_busy, arq_pool)
+        )
     corpus_start = stages[0].start
     results: list[StageResult] = []
     for stage in stages:
