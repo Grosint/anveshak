@@ -426,13 +426,15 @@ No setting changed.
 
 Conditions (ADR 0009):
 
-- Labels: the full-text border set `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl` frozen in `d633959`; the Malik-visit set `tests/fixtures/relevance/malik_visit.jsonl` frozen in `ba056e8`; the cyber fraud set `tests/fixtures/relevance/cyber_fraud.jsonl` frozen in `d89abba`.
+- Labels: the full-text border set `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`, whose content was last changed in `d2f9845` and declared frozen by the empty commit `d633959`; the Malik-visit set `tests/fixtures/relevance/malik_visit.jsonl` frozen in `ba056e8`; the cyber fraud set `tests/fixtures/relevance/cyber_fraud.jsonl` frozen in `d89abba`.
 - Model `all-MiniLM-L6-v2` on the stored NLLB translation (`--text translation`), scoring the whole item, query built from the Topic name plus keywords (`--query joined`), at 256 tokens (today's setup) against 512 tokens.
 - Relevance: `scripts/eval_relevance.py`, paired bootstrap over items.
   Clustering: `scripts/eval_clustering.py` on the relevant items only (`--items relevant`), thresholds 0.400 to 0.975 in steps of 0.025, Leiden seeds 0 to 4, paired bootstrap over stories.
 - Both bootstraps: 10,000 resamples, seed 0, 95% intervals.
 - Runs inside `analyse-worker` (image `anveshak-analyst:latest`, 4 CPUs, 6 GiB limit, sentence-transformers 3.4.1, torch 2.14.1+cpu) on Colima, 4 vCPU and 12 GiB, on an Apple M3 Pro.
 - Eval scripts as last changed in `4b12be8`.
+- The Malik and cyber fraud labels were labelled blind by the maintainer, then reconciled against claude-haiku-5-5 verdicts through the cloud guard of ADR 0002 (each call logged with its payload hash), at the maintainer's choice because local qwen2 on CPU timed out; the model decided no label.
+- The Malik numbers are from a run after the freeze in `ba056e8`; an earlier run on the unreconciled labels (24 relevant) is superseded.
 
 The border numbers reproduce the earlier embedding model gate exactly (AP 0.504 at 256 and 0.639 at 512, F1 0.754 and 0.647), so the bootstrap changed nothing in the point estimates.
 
@@ -471,7 +473,8 @@ What the baseline shows:
 
 **Story recall Replay (2026-12-05, issue #104).**
 The Replay Corpora, `corpora/border_malik_stories.jsonl` and `corpora/cyber_fraud_stories.jsonl`, are built from the frozen golden sets and carry their `story_id`; each file states its provenance in its header.
-They were replayed by `scripts/replay_corpus.py` at commit `44d6023`, at today's settings (MiniLM at 256 tokens, topic relevance cutoff 0.35), into the two live Topics of the development stack.
+The border corpus carries the story groups of the Malik-visit set, the maintainer's newer grouping of the same 311 items; the older grouping of the border set (frozen with it in `d633959`) differs on 160 items and is not what this Replay measured.
+They were replayed by `scripts/replay_corpus.py` at commit `44d6023`, at the stack's settings of the day (`all-MiniLM-L6-v2` at 256 tokens on the NLLB translation, topic relevance cutoff 0.35 on both Topics, `TRANSLATION_MAX_CHARS=1500`), into the two live Topics of the development stack, on the same machine and `analyse-worker` image as the baseline above.
 The stack was backed up first and restored afterwards.
 Each Replay used one-week stages, and every item was embedded except one cyber fraud item the analyst worker skipped once its queue was empty.
 

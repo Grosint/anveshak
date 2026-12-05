@@ -454,7 +454,7 @@ Resampling stories rather than items for clustering keeps the items of one story
 **Date:** 2026-12-05, issue #104.
 
 **Evidence:** full tables and conditions in `hardware.md`, "Relevance and clustering baseline on three Topics" and "Story recall Replay".
-- Labels: border set frozen in `d633959`, Malik-visit set in `ba056e8`, cyber fraud set in `d89abba`.
+- Labels: border set last changed in `d2f9845` and declared frozen in `d633959`, Malik-visit set in `ba056e8`, cyber fraud set in `d89abba`.
 - MiniLM on the NLLB translation, query of Topic name plus keywords, 256 against 512 tokens; bootstraps of 10,000 resamples, seed 0, 95% intervals; Leiden seeds 0 to 4; run in `analyse-worker` (4 CPUs, 6 GiB) on an Apple M3 Pro under Colima.
 - AP at 256 tokens: border 0.504 (0.352 to 0.661), Malik visit 0.941 (0.852 to 0.997), cyber fraud 0.893 (0.810 to 0.951).
 - AP gain at 512 tokens: border +0.134 (+0.038 to +0.222); Malik visit +0.013 (-0.008 to +0.046); cyber fraud +0.002 (-0.029 to +0.031).

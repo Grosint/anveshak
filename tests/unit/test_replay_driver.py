@@ -12,6 +12,7 @@ are the pure parts, so they run without Docker.
 from __future__ import annotations
 
 import functools
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -22,6 +23,7 @@ from structlog.testing import capture_logs
 from scripts.import_corpus import CorpusItem, CorpusSource, ImportSummary
 from scripts.replay_corpus import (
     RESET_STATEMENTS,
+    BusyFn,
     DetectionCounts,
     ReplayRefusedError,
     Stage,
@@ -362,7 +364,7 @@ class _UnembeddedCounts:
         return value
 
 
-def _busy(answers: bool | list[bool]):
+def _busy(answers: bool | list[bool]) -> BusyFn:
     calls = iter(answers) if isinstance(answers, list) else None
 
     async def busy() -> bool:
@@ -391,13 +393,15 @@ class TestWaitForEmbeddings:
 
     NOW = datetime(2026, 11, 28, tzinfo=UTC)
 
-    async def _wait(self, counts: list[int], busy: object = None, **kwargs: int) -> tuple[int, int]:
+    async def _wait(
+        self, counts: list[int], busy: BusyFn | None = None, **kwargs: int
+    ) -> tuple[int, int]:
         pool = _UnembeddedCounts(counts)
         remaining = await wait_for_embeddings(
             pool,  # type: ignore[arg-type]
             "topic",
             self.NOW,
-            busy=busy,  # type: ignore[arg-type]
+            busy=busy,
             poll_s=5,
             **kwargs,
         )
@@ -453,7 +457,7 @@ class _FakeArq:
         self.zcard_keys.append(key)
         return self.queued
 
-    async def scan_iter(self, match: str, count: int = 100):  # noqa: ANN201
+    async def scan_iter(self, match: str, count: int = 100) -> AsyncIterator[str]:
         for key in self.in_progress:
             if key.startswith(match.rstrip("*")):
                 yield key
@@ -491,7 +495,7 @@ class TestReplayWaitsOnTheAnalystQueue:
 
         async def fake_stage(stage: Stage, *, embed: object, **kwargs: object) -> object:
             seen.append(embed)
-            return StageResultStub()
+            return _StageResultStub()
 
         async def no_recall(*args: object, **kwargs: object) -> None:
             return None
@@ -520,7 +524,7 @@ class TestReplayWaitsOnTheAnalystQueue:
         assert arq.zcard_keys == [ANALYST_QUEUE]
 
 
-class StageResultStub:
+class _StageResultStub:
     imported = 1
     duplicates = 0
     clusters = 0

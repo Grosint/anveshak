@@ -166,6 +166,8 @@ EMBED_STALL_S = 180
 # means the worker is hung. One item finishing its chunks takes minutes, never
 # this long, since every analyst job is bounded by its own job timeout.
 EMBED_BUSY_STALL_S = 1800
+# Keys fetched per SCAN round trip when looking for a running job.
+IN_PROGRESS_SCAN_COUNT = 100
 
 # One report at a time, and generously bounded: report generation is the
 # slowest thing in the arc on CPU, and concurrent generations are known to
@@ -635,7 +637,9 @@ async def analyst_busy(arq_pool: ArqRedis) -> bool:
     """
     if await arq_pool.zcard(ANALYST_QUEUE):
         return True
-    async for _key in arq_pool.scan_iter(match=f"{in_progress_key_prefix}*", count=100):
+    async for _key in arq_pool.scan_iter(
+        match=f"{in_progress_key_prefix}*", count=IN_PROGRESS_SCAN_COUNT
+    ):
         return True
     return False
 
@@ -679,7 +683,7 @@ async def wait_for_embeddings(
             stalled_s=stalled,
             worker="busy" if working else "idle",
             reason=(
-                "the analyst worker still has work but finished no item, so it " "looks hung"
+                "the analyst worker still has work but finished no item, so it looks hung"
                 if working
                 else "the analyst worker stopped making progress; the quality "
                 "gate skips embedding for boilerplate, and those items never cluster"
