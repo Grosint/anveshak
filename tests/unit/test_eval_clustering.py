@@ -12,6 +12,7 @@ import importlib.util
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, NoReturn
 
 import numpy as np
 import pytest
@@ -202,9 +203,12 @@ def _table_encode(seen: list[str]):
 
 
 def _configuration(
-    encode: Callable[[list[str]], np.ndarray], model: str = "fake"
-) -> eval_relevance.Configuration:
-    return eval_relevance.Configuration(model=model, encode=encode, max_seq_length=512)
+    encode: Callable[[list[str]], np.ndarray], model: str = "fake", weight: float = 0.0
+) -> Any:  # eval_clustering.ClusterConfiguration
+    return eval_clustering.ClusterConfiguration(
+        embedding=eval_relevance.Configuration(model=model, encode=encode, max_seq_length=512),
+        entity_blend_weight=weight,
+    )
 
 
 def _same_vector_encode(texts: list[str]) -> np.ndarray:
@@ -312,7 +316,10 @@ class TestBestF1Statistic:
         # predicted pairs C(5,2) - 2 = 8, true pairs (C(4,2) - 2) + 1 = 5,
         # pairs in both C(4,2) - 2 = 4, so F1 = 2 * 4 / (8 + 5).
         runs = eval_clustering.ClusterRuns(
-            thresholds=(0.5,), seeds=(0,), partitions=(({7: [0, 1, 2]},),)
+            thresholds=(0.5,),
+            seeds=(0,),
+            partitions=(({7: [0, 1, 2]},),),
+            similarity=np.eye(5),
         )
         statistic = eval_clustering.best_f1_statistic(runs, self.STORIES)
 
@@ -328,26 +335,36 @@ class TestBestF1Statistic:
                 ({7: [0, 1, 2]}, {0: [0, 1], 1: [2, 3]}),
                 ({}, {7: [0, 1, 2]}),
             ),
+            similarity=np.eye(5),
         )
         statistic = eval_clustering.best_f1_statistic(runs, self.STORIES)
 
         assert statistic(np.arange(5)) == pytest.approx(0.7)
 
 
+@pytest.fixture
+def loaded_models(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int | None]]:
+    """The (model, max_seq_length) of every model main loads, served by the table.
+
+    The analyst's NER is the fake one, so no spaCy model is needed.
+    """
+    calls: list[tuple[str, int | None]] = []
+
+    def load_embedder(
+        model: str, *, max_seq_length: int | None, chunk_tokens: int | None
+    ) -> tuple[Callable[[list[str]], np.ndarray], None, int]:
+        calls.append((model, max_seq_length))
+        return _table_encode([]), None, max_seq_length or 256
+
+    monkeypatch.setattr(eval_clustering.eval_relevance, "load_embedder", load_embedder)
+    monkeypatch.setattr(eval_clustering, "analyst_ner", lambda: FAKE_NER)
+    return calls
+
+
 class TestMain:
     @pytest.fixture
-    def loaded(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int | None]]:
-        """The (model, max_seq_length) of every model main loads, served by the table."""
-        calls: list[tuple[str, int | None]] = []
-
-        def load_embedder(
-            model: str, *, max_seq_length: int | None, chunk_tokens: int | None
-        ) -> tuple[Callable[[list[str]], np.ndarray], None, int]:
-            calls.append((model, max_seq_length))
-            return _table_encode([]), None, max_seq_length or 256
-
-        monkeypatch.setattr(eval_clustering.eval_relevance, "load_embedder", load_embedder)
-        return calls
+    def loaded(self, loaded_models: list[tuple[str, int | None]]) -> list[tuple[str, int | None]]:
+        return loaded_models
 
     def _golden(self, tmp_path) -> str:
         golden = tmp_path / "set.jsonl"
@@ -392,3 +409,403 @@ class TestMain:
         assert "baseline item prefix: ''" in output
         assert "best F1 difference (candidate - baseline): +0.000" in output
         assert "50 paired resamples of stories" in output
+
+
+# Fingerprints are MinHash signatures; equal positions over the length estimate Jaccard.
+SAME = list(range(128))
+OTHER = list(range(1000, 1128))
+
+
+class TestEntityBlend:
+    # 0-1 cosine 0.99, 2-3 cosine 0.99, across the pairs near 0.
+    VECTORS = np.array([[1.0, 0.0], [0.99, 0.141], [0.0, 1.0], [0.141, 0.99]])
+
+    def _vectors(self) -> np.ndarray:
+        return self.VECTORS / np.linalg.norm(self.VECTORS, axis=1, keepdims=True)
+
+    def test_similarity_blends_cosine_with_entity_overlap(self):
+        runs = eval_clustering.run_clustering(
+            self._vectors(),
+            source_ids=["s1", "s2", "s3", "s4"],
+            fingerprints=[SAME, SAME, SAME, OTHER],
+            entity_blend_weight=0.3,
+            thresholds=[0.9],
+            seeds=(0,),
+        )
+
+        cosine = float(self._vectors()[0] @ self._vectors()[1])
+        # Shared entities: 0.7 * cosine + 0.3 * 1.0; disjoint: 0.7 * cosine + 0.
+        assert runs.similarity[0, 1] == pytest.approx(0.7 * cosine + 0.3)
+        assert runs.similarity[2, 3] == pytest.approx(0.7 * cosine)
+        assert runs.entity_blend_weight == 0.3
+
+    def test_an_item_with_no_entities_falls_back_to_cosine(self):
+        runs = eval_clustering.run_clustering(
+            self._vectors(),
+            source_ids=["s1", "s2", "s3", "s4"],
+            fingerprints=[SAME, SAME, None, OTHER],
+            entity_blend_weight=0.3,
+            thresholds=[0.9],
+            seeds=(0,),
+        )
+
+        cosine = float(self._vectors()[2] @ self._vectors()[3])
+        assert runs.similarity[2, 3] == pytest.approx(cosine)
+        # 2-3 stays above 0.9 on cosine alone, so its pair still clusters.
+        assert sorted(map(sorted, runs.partitions[0][0].values())) == [[0, 1], [2, 3]]
+
+    def test_the_partition_is_the_analysts_on_the_same_rows(self):
+        from anveshak.analyst.clustering import EmbeddingRow, find_narrative_clusters
+        from anveshak.analyst.settings import settings
+
+        rng = np.random.default_rng(11)
+        base = rng.normal(size=(3, 16))
+        vectors = np.vstack([b + rng.normal(0, 0.5, (6, 16)) for b in base])
+        vectors = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+        sources = [f"src{i}" for i in range(18)]
+        # Through the eval's own fingerprinting: the analyst's MinHash over
+        # three entity sets, one of them empty, so a third take the fallback.
+        entities = [["Delhi", "RBI"], ["Mumbai"], []]
+        ner = eval_clustering.NER(
+            name="fake", entity_texts=lambda text, _lang: entities[int(text) % 3]
+        )
+        fingerprints = eval_clustering.entity_fingerprints(
+            [_item(str(i), language="en") for i in range(18)], text="original", ner=ner
+        )
+        assert fingerprints[2] is None
+
+        runs = eval_clustering.run_clustering(
+            vectors,
+            source_ids=sources,
+            fingerprints=fingerprints,
+            entity_blend_weight=settings.entity_blend_weight,
+            thresholds=[settings.clustering_similarity_threshold],
+            seeds=(3,),
+        )
+
+        rows = [
+            EmbeddingRow(content_item_id=str(i), vector=v, source_id=s, entity_minhash=m)
+            for i, (v, s, m) in enumerate(zip(vectors, sources, fingerprints, strict=True))
+        ]
+        with eval_clustering._leiden_seed(3):
+            expected, _edges = find_narrative_clusters(rows)
+        assert runs.partitions[0][0] == expected
+        assert expected
+
+    def test_weight_zero_is_cosine_only_whatever_the_fingerprints(self):
+        runs = eval_clustering.run_clustering(
+            self._vectors(),
+            source_ids=["s1", "s2", "s3", "s4"],
+            fingerprints=[SAME, SAME, SAME, OTHER],
+            entity_blend_weight=0.0,
+            thresholds=[0.9],
+            seeds=(0,),
+        )
+
+        np.testing.assert_allclose(runs.similarity, self._vectors() @ self._vectors().T)
+
+    def test_a_blend_weight_with_no_fingerprints_is_refused(self):
+        with pytest.raises(ValueError, match="fingerprints"):
+            eval_clustering.run_clustering(
+                self._vectors(),
+                source_ids=["s1", "s2", "s3", "s4"],
+                entity_blend_weight=0.3,
+                thresholds=[0.9],
+            )
+
+    def test_the_analyst_weight_is_left_as_found(self):
+        from anveshak.analyst.settings import settings
+
+        before = settings.entity_blend_weight
+        eval_clustering.run_clustering(
+            self._vectors(),
+            source_ids=["s1", "s2", "s3", "s4"],
+            fingerprints=[SAME, SAME, SAME, OTHER],
+            entity_blend_weight=0.9,
+            thresholds=[0.9],
+            seeds=(0,),
+        )
+
+        assert settings.entity_blend_weight == before
+
+
+def _item(text: str, *, translated: str | None = None, language: str = "hi"):
+    return eval_relevance.GoldenItem(
+        title=text, text=text, relevant=True, language=language, translated_text=translated
+    )
+
+
+class TestFingerprints:
+    def test_ner_reads_the_text_that_is_embedded(self):
+        seen: list[tuple[str, str]] = []
+
+        def entity_texts(text: str, language: str) -> list[str]:
+            seen.append((text, language))
+            return ["Delhi"]
+
+        ner = eval_clustering.NER(name="fake", entity_texts=entity_texts)
+        items = [_item("मूल", translated="translated"), _item("plain", language="en")]
+
+        eval_clustering.entity_fingerprints(items, text="translation", ner=ner)
+        eval_clustering.entity_fingerprints(items, text="original", ner=ner)
+
+        # The translation is English, as the analyst reads it; the original keeps its language.
+        assert seen == [
+            ("translated", "en"),
+            ("plain", "en"),
+            ("मूल", "hi"),
+            ("plain", "en"),
+        ]
+
+    def test_fingerprint_is_the_analysts_minhash_of_the_entities(self):
+        from anveshak.analyst.settings import settings
+
+        table = {"a": ["Delhi", "AIIMS"], "b": ["aiims ", "delhi"], "c": ["Mumbai"], "d": []}
+        ner = eval_clustering.NER(name="fake", entity_texts=lambda text, _lang: table[text])
+
+        a, b, c, d = eval_clustering.entity_fingerprints(
+            [_item(key, language="en") for key in "abcd"], text="original", ner=ner
+        )
+
+        assert len(a) == settings.minhash_num_perm
+        # The analyst lowercases and strips entity text before hashing.
+        assert a == b
+        assert sum(x == y for x, y in zip(a, c, strict=True)) < len(a) / 4
+        # No entity, no fingerprint: the item takes the cosine-only fallback.
+        assert d is None
+
+
+class TestAnalystNer:
+    def test_runs_the_analysts_parse_entities(self, monkeypatch: pytest.MonkeyPatch):
+        from anveshak.analyst import nlp
+
+        calls: list[tuple[str, str]] = []
+
+        def parse_entities(text: str, lang: str) -> list:
+            calls.append((text, lang))
+            return [
+                nlp.EntityDTO("GPE", "Delhi", 1.0, lang),
+                nlp.EntityDTO("ORG", "RBI", 1.0, lang),
+            ]
+
+        monkeypatch.setattr(nlp, "is_model_loaded", lambda lang: True)
+        monkeypatch.setattr(nlp, "parse_entities", parse_entities)
+
+        ner = eval_clustering.analyst_ner()
+
+        assert ner.entity_texts("text", "en") == ["Delhi", "RBI"]
+        assert calls == [("text", "en")]
+
+    def test_a_language_with_no_model_gets_no_entities(self, monkeypatch: pytest.MonkeyPatch):
+        from anveshak.analyst import nlp
+
+        def parse_entities(text: str, lang: str) -> list:
+            raise AssertionError("English NER run over a language it cannot read")
+
+        monkeypatch.setattr(nlp, "is_model_loaded", lambda lang: lang == "en")
+        monkeypatch.setattr(nlp, "parse_entities", parse_entities)
+
+        assert eval_clustering.analyst_ner().entity_texts("मूल पाठ", "hi") == []
+
+    def test_loads_the_model_when_not_loaded_and_names_it(self, monkeypatch: pytest.MonkeyPatch):
+        from anveshak.analyst import nlp
+        from anveshak.analyst.settings import settings
+
+        loaded: list[bool] = []
+        monkeypatch.setattr(nlp, "is_model_loaded", lambda lang: bool(loaded))
+        monkeypatch.setattr(nlp, "load_models", lambda: loaded.append(True))
+
+        ner = eval_clustering.analyst_ner()
+
+        assert loaded == [True]
+        assert ner.name.startswith(settings.spacy_en_model)
+
+
+ENTITIES = {"a1": ["Delhi"], "a2": ["delhi"], "b1": ["RBI"], "b2": ["SEBI"], "c1": [], "c2": []}
+FAKE_NER = eval_clustering.NER(name="fake-ner", entity_texts=lambda text, _lang: ENTITIES[text])
+
+
+@pytest.fixture
+def live_threshold(monkeypatch: pytest.MonkeyPatch) -> float:
+    from anveshak.analyst.settings import settings
+
+    monkeypatch.setattr(settings, "clustering_similarity_threshold", 0.55)
+    return 0.55
+
+
+class TestRunWithEntityBlend:
+    def _run(self, tmp_path, **kwargs) -> str:
+        golden = tmp_path / "set.jsonl"
+        _write_golden(golden)
+        kwargs.setdefault("candidate", _configuration(_table_encode([]), weight=0.3))
+        return eval_clustering.run(golden, thresholds=[0.9], resamples=200, ner=FAKE_NER, **kwargs)
+
+    def test_blend_moves_the_threshold_a_story_clusters_at(self, tmp_path, live_threshold):
+        output = self._run(tmp_path)
+
+        # a1-a2 share an entity: 0.7 * 0.99 + 0.3 = 0.993, over 0.9.
+        # b1-b2 do not: 0.7 * 0.99 = 0.693, over 0.55 only.
+        # At 0.9: one true pair of two found, F1 2 * 1 / (1 + 2).
+        assert "    0.900       1.0        2.0      1.000   0.500  0.667" in output
+        assert "    0.550       2.0        4.0      1.000   1.000  1.000" in output
+        assert "best F1 1.000 (95% CI 1.000 to 1.000) at threshold 0.550" in output
+
+    def test_reports_f1_and_recall_at_the_live_threshold(self, tmp_path, live_threshold):
+        output = self._run(
+            tmp_path, baseline=_configuration(_same_vector_encode, "flat", weight=0.0)
+        )
+
+        assert "live threshold 0.550: F1 1.000, recall 1.000" in output
+        # The flat baseline puts all four in one cluster at every threshold.
+        assert "baseline live threshold 0.550: F1 0.500, recall 1.000" in output
+        assert (
+            "0.550       2.0        4.0      1.000   1.000  1.000   1.000  +1.000  live" in output
+        )
+
+    def test_records_the_blend_ner_minhash_threshold_and_seeds(self, tmp_path, live_threshold):
+        from anveshak.analyst.settings import settings
+
+        output = self._run(
+            tmp_path, baseline=_configuration(_same_vector_encode, "flat", weight=0.0)
+        )
+
+        assert "entity blend weight: 0.3" in output
+        assert "baseline entity blend weight: 0.0" in output
+        assert (
+            f"entity fingerprints: NER fake-ner, MinHash {settings.minhash_num_perm} permutations"
+            in output
+        )
+        assert "live clustering threshold: 0.550" in output
+        assert "Leiden seeds: 0, 1, 2, 3, 4" in output
+        assert "bootstrap: 200 paired resamples of stories, seed 0" in output
+
+    def test_cosine_only_runs_load_no_ner(self, tmp_path, live_threshold, monkeypatch):
+        def refuse() -> NoReturn:
+            raise AssertionError("NER loaded for a cosine-only run")
+
+        monkeypatch.setattr(eval_clustering, "analyst_ner", refuse)
+        golden = tmp_path / "set.jsonl"
+        _write_golden(golden)
+
+        output = eval_clustering.run(
+            golden, _configuration(_table_encode([])), thresholds=[0.9], resamples=50
+        )
+
+        assert "entity fingerprints: none, cosine only" in output
+
+    def test_a_blended_run_loads_the_analysts_ner_by_default(
+        self, tmp_path, live_threshold, monkeypatch
+    ):
+        monkeypatch.setattr(eval_clustering, "analyst_ner", lambda: FAKE_NER)
+        golden = tmp_path / "set.jsonl"
+        _write_golden(golden)
+
+        output = eval_clustering.run(
+            golden,
+            _configuration(_table_encode([]), weight=0.3),
+            thresholds=[0.9],
+            resamples=50,
+        )
+
+        assert "entity fingerprints: NER fake-ner" in output
+
+    def test_pair_auc_reads_the_blended_similarity(self, tmp_path, live_threshold):
+        import json
+
+        # Same story p1-p2 at cosine 0.60, below the different-story n1-n2 at 0.80.
+        table = {
+            "p1": [1.0, 0.0, 0.0],
+            "p2": [0.6, 0.8, 0.0],
+            "n1": [0.0, 0.0, 1.0],
+            "n2": [0.0, 0.6, 0.8],
+        }
+        entities = {"p1": ["Delhi"], "p2": ["Delhi"], "n1": ["RBI"], "n2": ["SEBI"]}
+        golden = tmp_path / "auc.jsonl"
+        golden.with_suffix(".topic.json").write_text(json.dumps({"name": "T", "keywords": []}))
+        golden.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "title": key,
+                        "text": key,
+                        "relevant": True,
+                        "language": "en",
+                        "story_id": {"p1": "P", "p2": "P", "n1": "Q", "n2": "R"}[key],
+                        "source_id": key,
+                    }
+                )
+                for key in table
+            )
+        )
+
+        def encode(texts: list[str]) -> np.ndarray:
+            return np.asarray([table[text] for text in texts])
+
+        ner = eval_clustering.NER(name="fake", entity_texts=lambda text, _lang: entities[text])
+
+        def auc(weight: float) -> str:
+            output = eval_clustering.run(
+                golden,
+                _configuration(encode, weight=weight),
+                thresholds=[0.9],
+                resamples=20,
+                ner=ner,
+            )
+            (line,) = [line for line in output.splitlines() if "AUC, all pairs" in line]
+            return line.rsplit(" ", 1)[1]
+
+        # Cosine: the one positive (0.60) beats p2-n2 (0.48) and three zeros,
+        # loses to n1-n2 (0.80). Blended at 0.3: 0.72 against 0.56, 0.336 and zeros.
+        assert auc(0.0) == "0.800"
+        assert auc(0.3) == "1.000"
+
+
+class TestMainEntityBlend:
+    @pytest.fixture(autouse=True)
+    def _fakes(self, loaded_models: list[tuple[str, int | None]], live_threshold: float) -> None:
+        pass
+
+    def _main(self, tmp_path, capsys, *flags: str) -> str:
+        golden = tmp_path / "set.jsonl"
+        _write_golden(golden)
+        assert eval_clustering.main([str(golden), "--resamples", "20", *flags]) == 0
+        return capsys.readouterr().out
+
+    def test_the_weight_defaults_to_the_analysts_live_setting(self, tmp_path, capsys, monkeypatch):
+        from anveshak.analyst.settings import settings
+
+        monkeypatch.setattr(settings, "entity_blend_weight", 0.25)
+
+        output = self._main(tmp_path, capsys)
+
+        assert "entity blend weight: 0.25" in output
+        assert "entity fingerprints: NER fake-ner" in output
+        assert "baseline" not in output
+
+    def test_weight_zero_is_cosine_only(self, tmp_path, capsys):
+        output = self._main(tmp_path, capsys, "--entity-blend-weight", "0")
+
+        assert "entity blend weight: 0.0" in output
+        assert "entity fingerprints: none, cosine only" in output
+
+    def test_a_baseline_weight_alone_compares_the_blend_against_cosine(self, tmp_path, capsys):
+        from anveshak.analyst.settings import settings
+
+        output = self._main(tmp_path, capsys, "--baseline-entity-blend-weight", "0")
+
+        assert f"entity blend weight: {settings.entity_blend_weight}" in output
+        assert "baseline entity blend weight: 0.0" in output
+        assert "baseline live threshold 0.550" in output
+
+    def test_a_baseline_flag_left_out_takes_the_live_weight(self, tmp_path, capsys):
+        from anveshak.analyst.settings import settings
+
+        output = self._main(tmp_path, capsys, "--entity-blend-weight", "0", "--baseline-model", "m")
+
+        assert "entity blend weight: 0.0" in output
+        assert f"baseline entity blend weight: {settings.entity_blend_weight}" in output
+
+    @pytest.mark.parametrize("weight", ["-0.1", "1.5"])
+    def test_a_weight_outside_zero_to_one_is_refused(self, tmp_path, capsys, weight):
+        with pytest.raises(SystemExit):
+            self._main(tmp_path, capsys, "--entity-blend-weight", weight)

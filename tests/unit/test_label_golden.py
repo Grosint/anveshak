@@ -482,10 +482,14 @@ class TestExportFromLiveTopic:
         topic, items = eval_clustering.eval_relevance.load_golden(out)
         output = eval_clustering.run(
             out,
-            eval_clustering.eval_relevance.Configuration(
-                model="fake",
-                encode=lambda texts: np.tile([1.0, 0.0], (len(texts), 1)),
-                max_seq_length=512,
+            eval_clustering.ClusterConfiguration(
+                embedding=eval_clustering.eval_relevance.Configuration(
+                    model="fake",
+                    encode=lambda texts: np.tile([1.0, 0.0], (len(texts), 1)),
+                    max_seq_length=512,
+                ),
+                # Cosine only: this checks the set loads, not the entity blend.
+                entity_blend_weight=0.0,
             ),
             thresholds=[0.9],
             resamples=100,
