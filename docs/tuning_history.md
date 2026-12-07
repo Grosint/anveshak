@@ -471,6 +471,32 @@ The Malik-visit must-pass story passed only through a cluster it shares with ano
 
 ---
 
+## Clustering - Baseline Re-recorded on the Live Entity Blend
+
+**Parameter:** none; this re-records the clustering half of the baseline above on the system the analyst runs.
+**Change:** none.
+`ENTITY_BLEND_WEIGHT=0.3` and `CLUSTERING_SIMILARITY_THRESHOLD=0.55` stay.
+**Date:** 2026-12-07, issue #107.
+
+**Evidence:** full table and conditions in `hardware.md`, "Clustering baseline on the live entity blend".
+- `scripts/eval_clustering.py` had clustered every item with no entity fingerprint, so the #104 clustering numbers are cosine-only clustering, which is not deployed.
+  It now builds fingerprints with the analyst's own NER (`en_core_web_md` 3.8.0) and MinHash (128 permutations) and clusters on the live blend by default.
+- With the blend weight at 0 it reproduces the #104 numbers exactly on all three Topics.
+- MiniLM at 256 tokens on the NLLB translation, relevant items, thresholds 0.400 to 0.975 (live 0.550 included), Leiden seeds 0 to 4, paired bootstrap of 10,000 resamples over stories, seed 0, 95% intervals; labels and container as for the #104 baseline.
+- Best pairwise F1 on the live blend: border 0.754 (0.635 to 1.000) at 0.475, Malik visit 0.866 (0.866 to 1.000) at 0.450, cyber fraud 0.533 (0.020 to 1.000) at 0.650.
+- Blend minus cosine only: border +0.000 (-0.021 to +0.021), Malik visit +0.000 (+0.000 to +0.000), cyber fraud +0.200 (-0.050 to +0.457).
+- F1 and recall at the live 0.55 on the blend: border 0.534 and 0.409, Malik visit 0.441 and 0.311, cyber fraud 0.265 and 0.900; on cosine only the border and Malik recall there is 0.881 and 0.801.
+
+**Rationale:** rule 2 of the go/no-go rule needs a floor taken from the deployed system.
+That floor barely moved: its lower edge stays 0.635 (border) and 0.866 (Malik visit), and moves from 0.024 to 0.020 (cyber fraud).
+The #104 entry above stays as recorded; from this entry on, rule 2 reads its floor from the live blend.
+The blend lowers every score, so its best threshold sits near 0.45 to 0.48 on the border and Malik Topics, well below the live 0.55, where it recovers under half the same-story pairs.
+That is a calibration problem of the blend and threshold together, recorded here and left to a separate, measured change.
+
+**Revert risk:** reading rule 2's floor from the cosine-only numbers would judge relevance changes against a clustering system the analyst does not run.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |

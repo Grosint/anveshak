@@ -497,6 +497,48 @@ Each Replay used one-week stages, and every item was embedded except one cyber f
 - The first two attempts at the border Replay clustered nothing: a stage stopped waiting after 180 seconds with no item finishing, while the worker was still translating Hindi chunks.
   `44d6023` fixed the wait, and only the run after it is recorded here.
 
+**Clustering baseline on the live entity blend (2026-12-07, issue #107).**
+The #104 clustering numbers above were measured on cosine-only clustering, because `scripts/eval_clustering.py` gave every item an empty entity fingerprint.
+The analyst clusters on `(1 - w) * cosine + w * entity MinHash Jaccard` with `ENTITY_BLEND_WEIGHT=0.3` at `CLUSTERING_SIMILARITY_THRESHOLD=0.55`, so the eval now builds each item's fingerprint with the analyst's own NER and MinHash and clusters on that blend by default.
+This entry re-records the clustering baseline on the deployed system and leaves the #104 entry as it was.
+No setting changed.
+
+Conditions (ADR 0009):
+
+- Labels: the same three frozen golden sets as the #104 baseline, at the same commits.
+- Model `all-MiniLM-L6-v2` at 256 tokens on the stored NLLB translation (`--text translation`), scoring the whole item, on the relevant items only (`--items relevant`).
+- Candidate: entity blend weight 0.3, the live setting; baseline: weight 0 (`--baseline-entity-blend-weight 0 --baseline-text translation`), paired bootstrap over stories.
+- Fingerprints: spaCy `en_core_web_md` 3.8.0 NER (spaCy 3.8.14) on the same text that is embedded, MinHash with 128 permutations (datasketch 1.10.0); an item with no entity is scored on cosine alone, as in production.
+  The analyst runs NER per translated chunk and pools the entities, where the eval runs it on the whole stored translation.
+- Thresholds 0.400 to 0.975 in steps of 0.025, which include the live 0.550; Leiden seeds 0 to 4; 10,000 resamples, seed 0, 95% intervals.
+- Same `analyse-worker` container and image as the #104 baseline (`anveshak-analyst:latest`, built 2026-11-21, 4 CPUs, 6 GiB limit, sentence-transformers 3.4.1, torch 2.14.1+cpu), on Colima on an Apple M3 Pro.
+- Eval scripts as changed in `dabd93e`.
+
+With `--entity-blend-weight 0` the eval reproduces the #104 clustering numbers exactly on all three Topics: best F1 0.754 (0.635 to 1.000) at 0.650, 0.866 (0.866 to 1.000) at 0.600 and 0.333 (0.024 to 0.857) at 0.875.
+
+Clustering, best pairwise F1 over the threshold sweep with its 95% interval, and F1 at the live threshold:
+
+| Topic | cosine only, best | live blend, best | blend minus cosine | live 0.55, cosine only | live 0.55, live blend |
+|---|---|---|---|---|---|
+| Border | 0.754 (0.635 to 1.000) at 0.650 | 0.754 (0.635 to 1.000) at 0.475 | +0.000 (-0.021 to +0.021) | F1 0.647, recall 0.881 | F1 0.534, recall 0.409 |
+| Malik visit | 0.866 (0.866 to 1.000) at 0.600 | 0.866 (0.866 to 1.000) at 0.450 | +0.000 (+0.000 to +0.000) | F1 0.852, recall 0.801 | F1 0.441, recall 0.311 |
+| Cyber fraud | 0.333 (0.024 to 0.857) at 0.875 | 0.533 (0.020 to 1.000) at 0.650 | +0.200 (-0.050 to +0.457) | F1 0.069, recall 1.000 | F1 0.265, recall 0.900 |
+
+Same-story pair AUC over all pairs, cosine against blend: border 0.922 and 0.925, Malik 0.748 and 0.743, cyber fraud 0.951 and 0.974.
+
+What the re-recorded baseline shows:
+
+- **Rule 2's floor barely moved.**
+  The lower edge of the baseline interval stays 0.635 on the border Topic and 0.866 on the Malik Topic, and moves from 0.024 to 0.020 on the cyber fraud Topic.
+  From this entry on, rule 2 reads its floor from the live blend column, since that is the system the analyst runs.
+- **At its best threshold, the blend clusters as well as cosine alone.**
+  No difference is distinguishable from zero on any Topic; on cyber fraud the point estimate gains 0.200, but its interval reaches -0.050.
+- **The live threshold is in the wrong place for the blend.**
+  The blend lowers every score, so the best threshold falls from 0.650 to 0.475 on the border Topic and from 0.600 to 0.450 on the Malik Topic.
+  At the live 0.55 the blend recovers 41% of same-story pairs on the border Topic and 31% on the Malik Topic, against 88% and 80% on cosine alone.
+  This matches the pair-level finding of issue #107, and agrees with the cyber fraud Replay miss of `prayagraj-mule-account-gang`.
+  Moving the threshold or the blend weight is a separate change, measured on its own against this baseline; nothing changed here.
+
 ---
 
 ## pgvector Index — PostgreSQL
