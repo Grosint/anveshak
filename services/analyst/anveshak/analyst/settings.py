@@ -110,9 +110,10 @@ class AnalystSettings(BaseSettings):
     llm_discovery_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
     # Clustering — Leiden community detection on blended similarity graph
-    clustering_similarity_threshold: float = (
-        0.55  # min blended similarity to form an edge in the graph
-    )
+    # Min blended similarity to form an edge in the graph. The blend lowers
+    # every score, so this sits below cluster_assign_threshold (cosine only).
+    # 0.50 for the border pilot; see docs/tuning_history.md and issue #108.
+    clustering_similarity_threshold: float = 0.50
     clustering_min_cluster_size: int = 2  # communities smaller than this are discarded
     clustering_window_days: int = 30  # only cluster content from last N days (0 = no filter)
     cluster_archive_after_days: int = 90  # archive clusters older than N days

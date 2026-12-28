@@ -497,6 +497,36 @@ That is a calibration problem of the blend and threshold together, recorded here
 
 ---
 
+## Clustering - Threshold Lowered to 0.50 for the Border Pilot
+
+**Parameter:** `clustering_similarity_threshold` in `services/analyst/anveshak/analyst/settings.py`, and its default in `infra/compose.yml`.
+**Change:** 0.55 to 0.50.
+`ENTITY_BLEND_WEIGHT=0.3` and `CLUSTER_ASSIGN_THRESHOLD=0.60` stay.
+**Date:** 2026-12-09, issue #108.
+
+**Evidence:** pairwise F1 (recall) from `scripts/eval_clustering.py` under the #107 baseline conditions, Leiden seeds 0 to 4, live blend:
+
+| Topic | at 0.55 | at 0.50 | best |
+|---|---|---|---|
+| Border | 0.53 (0.41) | 0.74 (0.85) | 0.754 at 0.47 to 0.50 |
+| Malik visit | 0.44 (0.31) | 0.72 (0.64) | 0.866 at 0.47 and below |
+| Cyber fraud | 0.26 (0.90) | 0.17 (1.00) | 0.571 at 0.66 |
+
+A check of an adaptive threshold, set per Topic from a percentile or z-score of its own pair similarities, carried over between Topics worse than a fixed one in a leave-one-Topic-out test, so no adaptive threshold was pursued.
+
+**Rationale:** this is a pragmatic change for a pilot on the India Pakistan border Topic with a real analyst, not a pass of the #108 decision rule.
+0.50 sits inside the border Topic's best range and is the higher, more precise end of it.
+The Malik visit Topic gains too.
+The cyber fraud Topic loses 0.09 F1, but its golden set holds 10 same-story pairs against 893 different-story pairs, so its F1 reads mostly how many false pairs get through.
+Whether separate scams told in the same words are one narrative or several is an open product question, and it decides what the cyber fraud labels should be.
+What the analyst misses in the pilot decides the next clustering change.
+`tests/unit/test_clustering_settings.py` keeps `clustering_similarity_threshold <= cluster_assign_threshold` and the compose default equal to the settings default.
+
+**Revert risk:** back at 0.55 the blend recovers 41% of same-story pairs on the border Topic.
+Not yet confirmed in a Replay; story recall at 0.50 on `corpora/border_malik_stories.jsonl` is still to be measured.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |
