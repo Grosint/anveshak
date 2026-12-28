@@ -15,12 +15,21 @@ AGENTS.md rules enforced:
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import arq
 import structlog
+from anveshak.clock import (
+    ClockOverrideRefusedError,
+    ClockSettings,
+    live_detection_suspended,
+    log_clock_startup,
+    parse_reference_time,
+    resolve_reference_time,
+)
+from anveshak.jobs.observer import observe_arq_outcomes
+from anveshak.llm import LLMProviderSettings, log_provider_startup
 from anveshak.logging import configure_logging
 from anveshak.models import Labels
 from anveshak.tracing import configure_tracing
@@ -31,6 +40,13 @@ configure_logging("reporter")
 configure_tracing("reporter")
 
 from . import db as db
+from .audience import (
+    DEFAULT_AUDIENCE,
+    LEGAL_ATTRIBUTED,
+    AudienceArg,
+    concrete_audience,
+    resolve_audience,
+)
 from .geocoder import build_geojson, extract_locations_from_text, geocode_locations
 from .llm import (
     BlufContent,
@@ -38,13 +54,16 @@ from .llm import (
     call_ollama_for_bluf,
 )
 from .metrics import (
+    arq_jobs_expired_total,
     arq_jobs_failed_total,
     reporter_job_duration_seconds,
     reporter_jobs_total,
 )
 from .prompt_templates import render_assessment_prompt, render_bluf_prompt
 from .rag import (
+    ACTIONS_MARKER,
     build_recommended_actions,
+    format_legal_provisions,
     generate_query_embedding,
 )
 from .settings import settings as _default_settings
@@ -68,6 +87,18 @@ async def startup(ctx: dict) -> None:
 
     ctx["settings"] = _default_settings
     ctx["db"] = await db.get_pool(_default_settings.postgres_url)
+
+    # A disabled or degraded feature explains itself at startup. Without this,
+    # local inference and a refused cloud configuration look identical.
+    log_provider_startup(LLMProviderSettings(), service="reporter-worker")
+    log_clock_startup(ClockSettings(), service="reporter-worker")
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
+
     log.info("reporter.worker_started")
 
 
@@ -84,15 +115,30 @@ async def shutdown(ctx: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def generate_report(ctx: dict, report_id: str) -> None:
+async def generate_report(ctx: dict, report_id: str, reference_time: str | None = None) -> None:
     """RAG → LLM → geocode → store.
 
     Idempotent: the UPDATE uses WHERE generated_at IS NULL so a duplicate
     dispatch results in a no-op (set_report_generated returns False).
+
+    reference_time is an ISO-8601 timestamp with an offset, supplied by a
+    Replay stage and refused unless VIRTUAL_CLOCK_ENABLED is on. Omitted on
+    every live dispatch, so the report is dated the moment it was generated
+    either way. See ADR 0003.
     """
     import time as _time
 
     _t0 = _time.monotonic()
+
+    try:
+        generated_at = resolve_reference_time(parse_reference_time(reference_time))
+    except ClockOverrideRefusedError as exc:
+        # The refusal has to reach the row. Raising alone leaves generated_at
+        # NULL and generation_error NULL, which the API reads as "queued"
+        # forever: an analyst waits on a report that was refused at dispatch.
+        log.warning("reporter.clock_override_refused", report_id=report_id, error=str(exc))
+        await db.set_report_failed(ctx["db"], report_id, str(exc))
+        raise
 
     pool = ctx["db"]
     s = ctx["settings"]
@@ -117,12 +163,44 @@ async def generate_report(ctx: dict, report_id: str) -> None:
     credibility_min: float = float(report.get("credibility_min_filter", 30.0))
     report_type: str = report.get("report_type", "intelligence_brief")
 
+    # Who the report is addressed to (#57). The audience decides which action
+    # set the matched templates produce and whether legal provisions are the
+    # reader's own. It rides along on the topic row via the organisation.
+    audience = resolve_audience(topic.get("org_report_audience"))
+    log.info(
+        "reporter.audience_resolved",
+        report_id=report_id,
+        audience=audience.id if audience else None,
+    )
+
     # --- 2. Fetch data bundle (all structured data from SQL) ---
-    data_bundle = await db.fetch_report_data_bundle(pool, topic_id)
+    data_bundle = await db.fetch_report_data_bundle(pool, topic_id, generated_at)
     log.info("reporter.data_bundle_fetched", report_id=report_id, topic_id=topic_id)
 
     # --- 3. Generate query embedding (still needed for RAG chunks) ---
-    query_embedding = await generate_query_embedding(topic_name, keywords)
+    # Marked failed before re-raising. Without this, an embed timeout leaves
+    # generated_at NULL and generation_error NULL, which the API reads as
+    # "queued" (services/api/anveshak/api/routes/reports.py), so an analyst
+    # watches a dead report stay queued forever. BaseException rather than
+    # Exception because ARQ cancels on job_timeout with CancelledError, which
+    # is exactly the case that needs to be visible.
+    try:
+        query_embedding = await generate_query_embedding(topic_name, keywords)
+    except BaseException as exc:
+        log.warning(
+            "reporter.query_embedding_failed",
+            report_id=report_id,
+            topic_id=topic_id,
+            error=str(exc),
+        )
+        await db.set_report_failed(
+            pool,
+            report_id,
+            "Could not reach the analyst embedding service to build the report's "
+            "retrieval query. The analyst service may be busy or down; retry the "
+            "report once it is healthy.",
+        )
+        raise
 
     # --- 4. Fetch RAG chunks ---
     tracker_id = report.get("tracker_id")
@@ -223,6 +301,7 @@ async def generate_report(ctx: dict, report_id: str) -> None:
         identifiers=identifiers,
         template_matches=template_matches,
         report_type=report_type,
+        audience=audience,
     )
 
     # --- 10. Store (idempotent via generated_at IS NULL guard) ---
@@ -234,6 +313,7 @@ async def generate_report(ctx: dict, report_id: str) -> None:
         geojson=geojson,
         source_snapshot=sources,
         content_item_count=len(chunks),
+        now=generated_at,
     )
 
     if stored:
@@ -245,7 +325,10 @@ async def generate_report(ctx: dict, report_id: str) -> None:
                 "id": report_id,
                 "report_type": report_type,
                 "topic_name": topic_name,
-                "generated_at": str(datetime.now(UTC)),
+                # The same moment the row carries, not a second reading of
+                # the clock. A PDF footer that disagreed with the row would
+                # be the report's own immutability claim contradicting itself.
+                "generated_at": str(generated_at),
                 "confidence_score": bluf.confidence_level,
                 "content_item_count": len(chunks),
                 "labels": {"classification": "OPEN", "domain": "report", "owner_org": "anveshak"},
@@ -253,12 +336,23 @@ async def generate_report(ctx: dict, report_id: str) -> None:
                 **data_bundle,
                 "identifiers": identifiers,
                 "template_matches": template_matches,
+                # The PDF renders the actions from the same call the markdown
+                # does, rather than parsing them back out of the markdown by
+                # heading. A heading the parser did not recognise used to drop
+                # curated actions into the LLM recommendations list, which is
+                # both the wrong framing and the wrong provenance.
+                "recommended_actions": build_recommended_actions(template_matches, audience),
+                "actions_heading": _actions_heading(audience),
             }
             pdf_path = await generate_pdf(report_id, pdf_data, s.pdf_output_dir)
             async with pool.acquire() as conn:
                 await conn.execute(
-                    "UPDATE reports SET pdf_path = $1, updated_at = NOW() WHERE id = $2",
+                    # The generation moment again, not a second clock read.
+                    # This UPDATE runs immediately after generated_at is set,
+                    # and NOW() here would leave the row carrying two moments.
+                    "UPDATE reports SET pdf_path = $1, updated_at = $2 WHERE id = $3",
                     pdf_path,
+                    generated_at,
                     report_id,
                 )
             log.info("reporter.pdf_generated", report_id=report_id, path=pdf_path)
@@ -279,10 +373,72 @@ async def generate_report(ctx: dict, report_id: str) -> None:
         log.info("reporter.report_already_generated", report_id=report_id)
 
 
+# ---------------------------------------------------------------------------
+# Audience-shaped report sections (#57)
+# ---------------------------------------------------------------------------
+
+
+def _actions_heading(audience: AudienceArg) -> str:
+    """Heading for the actions block, which the audience names.
+
+    A prosecuting service reads "Recommended Actions". An intelligence consumer
+    reads whatever its own entry calls the block, because the heading is the
+    first line an officer reads and a wrong one mis-frames everything under it.
+
+    Returns "" when no audience resolved, so no code here knows a heading by
+    name. That case renders nothing anyway, since an unresolved audience
+    produces no actions to head.
+    """
+    resolved = concrete_audience(audience)
+    return resolved.actions_heading if resolved else ""
+
+
+def _log_actions_absent(template_matches: list[dict[str, Any]], audience: AudienceArg) -> None:
+    """Say why a report with template matches carries no actions block.
+
+    Every upstream reason is already logged once per worker process, at the
+    load that found it. This is the line tied to the report being written, so
+    an analyst asking why one report has no actions greps that report and gets
+    an answer rather than silence.
+    """
+    resolved = concrete_audience(audience)
+    log.info(
+        "reporter.actions_block_absent",
+        audience=resolved.id if resolved else None,
+        templates=[m.get("template_name", "") for m in template_matches],
+        reason=(
+            "no audience resolved for this report"
+            if resolved is None
+            else "the audience has no action set for any matched template"
+        ),
+    )
+
+
+def _format_match_provisions(match: dict[str, Any], audience: AudienceArg) -> str:
+    """Legal provisions line under a template match, rendered for the audience.
+
+    Same rule as the actions block: a reader who cannot proceed under a section
+    is either not shown it or shown it attributed to the agency that can.
+    """
+    resolved = concrete_audience(audience)
+    if resolved is None:
+        return ""
+    provisions = format_legal_provisions(match, resolved)
+    if not provisions:
+        return ""
+    if resolved.legal_provisions == LEGAL_ATTRIBUTED:
+        return f"  {provisions}"
+    # Under the match itself the template is already named on the line above,
+    # so the sections stand alone rather than repeating "for <template>".
+    legal = match.get("legal_sections") or []
+    return f"  Legal provisions: {', '.join(legal)}"
+
+
 def _build_content_md(
     rc: Any,
     identifiers: list[dict[str, Any]] | None = None,
     template_matches: list[dict[str, Any]] | None = None,
+    audience: AudienceArg = DEFAULT_AUDIENCE,
 ) -> str:
     """Convert a ReportContent object to Markdown string.
 
@@ -318,20 +474,24 @@ def _build_content_md(
             severity = match.get("severity", "")
             confidence = float(match.get("confidence", 0) or 0)
             count = match.get("match_count", 0)
-            legal = match.get("legal_sections") or []
             lines.append(
                 f"**{display}** — Severity: {severity}, Confidence: {confidence:.0%}, Matches: {count}"
             )
-            if legal and isinstance(legal, list):
-                lines.append(f"  Legal provisions: {', '.join(legal)}")
+            provisions = _format_match_provisions(match, audience)
+            if provisions:
+                lines.append(provisions)
             lines.append("")
 
-        # Recommended actions
-        actions = build_recommended_actions(template_matches)
-        if actions:
-            lines.append("## Recommended Actions\n")
+        # Recommended actions, shaped for the audience the report is addressed to
+        actions = build_recommended_actions(template_matches, audience)
+        heading = _actions_heading(audience)
+        if actions and heading:
+            lines.append(ACTIONS_MARKER)
+            lines.append(f"## {heading}\n")
             for action in actions:
                 lines.append(f"- {action}")
+        else:
+            _log_actions_absent(template_matches, audience)
 
     lines.append("\n## Source Citations\n")
     for citation in rc.source_citations:
@@ -384,6 +544,7 @@ def _build_content_md_v2(
     identifiers: list[dict[str, Any]] | None = None,
     template_matches: list[dict[str, Any]] | None = None,
     report_type: str = "intelligence_brief",
+    audience: AudienceArg = DEFAULT_AUDIENCE,
 ) -> str:
     """Build data-driven markdown report from SQL data with minimal LLM narrative.
 
@@ -527,13 +688,17 @@ def _build_content_md_v2(
                 )
             lines.append("")
 
-            # Recommended Actions (derived from template matches)
-            actions = build_recommended_actions(template_matches)
-            if actions:
-                lines.append("## Recommended Actions\n")
+            # Recommended Actions (derived from template matches, per audience)
+            actions = build_recommended_actions(template_matches, audience)
+            heading = _actions_heading(audience)
+            if actions and heading:
+                lines.append(ACTIONS_MARKER)
+                lines.append(f"## {heading}\n")
                 for action in actions:
                     lines.append(f"- {action}")
                 lines.append("")
+            else:
+                _log_actions_absent(template_matches, audience)
 
     # --- Part III: Evidence Appendix (research_summary only) ---
     if is_full and evidence_items:
@@ -586,6 +751,15 @@ async def check_scheduled_reports(ctx: dict) -> None:
     last report was generated for that topic.
     """
     pool = ctx["db"]
+
+    suspended = live_detection_suspended()
+    if suspended:
+        # A Replay host generates its reports at each stage's reference time,
+        # one at a time. A cron report here would be dated today from a corpus
+        # only partly loaded, and would compete for the CPU the Replay's own
+        # generation is waiting on. See issue #47.
+        log.info("reporter.scheduled_reports.suspended", reason=suspended)
+        return
 
     now = datetime.now(UTC)
     async with pool.acquire() as conn:
@@ -664,11 +838,6 @@ async def check_source_warnings(ctx: dict) -> None:
 
     for report in reports:
         snapshot = report.get("source_snapshot") or {}
-        if isinstance(snapshot, str):
-            try:
-                snapshot = json.loads(snapshot)
-            except (json.JSONDecodeError, TypeError):
-                continue
         if not snapshot:
             continue
 
@@ -744,11 +913,8 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 
     # 5. Parse stats summary for prompt context
     stats_summary = ""
-    stats_raw = assessment.get("stats")
-    if stats_raw:
-        import json as _json
-
-        stats_data = _json.loads(stats_raw) if isinstance(stats_raw, str) else stats_raw
+    stats_data = assessment.get("stats")
+    if stats_data:
         stats_summary = (
             f"Total posts: {stats_data.get('total_posts', 'N/A')}\n"
             f"Avg posts/day: {stats_data.get('avg_posts_per_day', 'N/A')}\n"
@@ -761,13 +927,9 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 
     # 6. Parse platform metadata
     platform_meta_str = ""
-    meta_raw = assessment.get("platform_metadata")
-    if meta_raw:
-        import json as _json
-
-        meta = _json.loads(meta_raw) if isinstance(meta_raw, str) else meta_raw
-        if meta:
-            platform_meta_str = "\n".join(f"{k}: {v}" for k, v in meta.items() if v is not None)
+    meta = assessment.get("platform_metadata")
+    if meta:
+        platform_meta_str = "\n".join(f"{k}: {v}" for k, v in meta.items() if v is not None)
 
     # 7. Get source info
     source_row = await db.fetch_source_info(pool, source_id)
@@ -849,15 +1011,6 @@ async def generate_source_assessment(ctx: dict, assessment_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def on_job_result(ctx: dict, result) -> None:  # type: ignore[type-arg]
-    """8A.19 — increment failure counter when an ARQ job exhausts all retries."""
-    if getattr(result, "success", True) is False:
-        job_name = getattr(result, "function", "unknown")
-        arq_jobs_failed_total.labels(job_name=job_name).inc()
-        reporter_jobs_total.labels(status="failed").inc()
-        log.warning("reporter_worker.job_failed", job=job_name)
-
-
 class WorkerSettings:
     queue_name = "arq:reporter"  # Isolated queue — avoids cross-worker job theft
     redis_settings = RedisSettings.from_dsn(_default_settings.redis_url)
@@ -868,12 +1021,22 @@ class WorkerSettings:
     ]
     cron_jobs = [
         arq.cron(check_scheduled_reports, minute={0, 15, 30, 45}),
-        arq.cron(check_source_warnings, hour={0, 6, 12, 18}),
+        # minute is named: arq reads an unset minute as every minute (#70)
+        arq.cron(check_source_warnings, hour={0, 6, 12, 18}, minute={0}),
     ]
     on_startup = startup
     on_shutdown = shutdown
-    on_job_result = on_job_result
-    job_timeout = 600  # 8C.4 — Ollama report generation ceiling (600s for CPU inference)
+    # 8C.4 - one attempt's ceiling on CPU. Derived rather than a literal,
+    # because the two timeouts it has to cover are configuration: the RAG query
+    # embedding runs first, then the LLM call, inside this one job. A literal
+    # 600 silently became too small the moment rag_embed_timeout_s went from a
+    # hardcoded 30 to 120, since 120 + 540 in the deployed compose is 660, and
+    # ARQ would have cancelled a job whose own timeouts were both still within
+    # budget. The 60s headroom covers the SQL bundle, PDF render and DB writes.
+    # Per attempt, not per job: max_tries=2 above gives each retry its own.
+    job_timeout = (
+        _default_settings.rag_embed_timeout_s + _default_settings.ollama_report_timeout_s + 60
+    )
     keep_result = 3600  # 8C.6 — keep results 1h for UI polling
     # ARQ's default is 3600s, so a wedged worker stays "healthy" for an hour.
     # The container healthcheck reads this key's presence, so the interval is

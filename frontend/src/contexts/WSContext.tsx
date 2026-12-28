@@ -3,41 +3,26 @@
  *
  * API endpoint: WS /api/v1/signals/ws/{session_id}?token={jwt}&since={iso}
  * Auth: JWT via query param (confirmed from signals.py — WS can't send headers)
- * Reconnect: exponential back-off 1s → 2s → 4s → 8s (capped)
+ * Reconnect: exponential back-off 1s → 2s → 4s → 8s (capped), except after a
+ *   close code that reconnecting cannot fix: those sign out or stop (issue #87)
  * Missed signals: `since` param sends last-disconnect ISO timestamp on reconnect
  */
 import {
-  createContext,
-  useContext,
   useEffect,
   useRef,
   useCallback,
   ReactNode,
 } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuth } from './AuthContext'
-
-export interface WSSignalMessage {
-  type: 'signal' | 'signal_replay'
-  signal_id: string
-  topic_id: string
-  cluster_id: string | null
-  signal_type: string
-  description?: string
-  severity?: string
-  created_at: string
-}
-
-type WSMessage = WSSignalMessage | { type: 'ping' }
-
-type MessageHandler = (msg: WSSignalMessage) => void
-
-interface WSContextValue {
-  subscribe: (handler: MessageHandler) => () => void
-  status: 'connected' | 'disconnected' | 'connecting'
-}
-
-const WSContext = createContext<WSContextValue | null>(null)
+import { useAuth } from './auth'
+import { isPlatformAdmin } from '../lib/roles'
+import {
+  WSContext,
+  actionForClose,
+  type MessageHandler,
+  type WSContextValue,
+  type WSMessage,
+} from './ws'
 
 function getSessionId(): string {
   let id = localStorage.getItem('anveshak_session_id')
@@ -58,7 +43,10 @@ function buildWsUrl(token: string, since?: string): string {
 }
 
 export function WSProvider({ children }: { children: ReactNode }) {
-  const { token, isAuthenticated } = useAuth()
+  const { token, isAuthenticated, user, logout } = useAuth()
+  // Signals belong to an organisation and the super-admin belongs to none, so
+  // the API refuses its socket with 4003. Issue #82.
+  const receivesSignals = isAuthenticated && !isPlatformAdmin(user?.role)
   const queryClient = useQueryClient()
   const wsRef = useRef<WebSocket | null>(null)
   const handlersRef = useRef<Set<MessageHandler>>(new Set())
@@ -67,6 +55,9 @@ export function WSProvider({ children }: { children: ReactNode }) {
   const disconnectedAt = useRef<string | undefined>(undefined)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unmounted = useRef(false)
+  // Holds the current `connect` so the reconnect timer can call it without
+  // `connect` referring to itself while it is still being declared.
+  const connectRef = useRef<() => void>(() => undefined)
 
   const connect = useCallback(() => {
     if (!token || unmounted.current) return
@@ -92,27 +83,37 @@ export function WSProvider({ children }: { children: ReactNode }) {
       if (msg.type === 'ping') return
 
       // Invalidate signals query so SignalsInbox re-fetches
-      queryClient.invalidateQueries({ queryKey: ['signals'] })
+      void queryClient.invalidateQueries({ queryKey: ['signals'] })
 
       // Notify local subscribers
-      handlersRef.current.forEach((h) => h(msg as WSSignalMessage))
+      handlersRef.current.forEach((h) => h(msg))
     }
 
-    ws.onclose = () => {
+    ws.onclose = (evt) => {
       if (unmounted.current) return
       statusRef.current = 'disconnected'
+      const action = actionForClose(evt.code)
+      if (action === 'sign-out') {
+        logout()
+        return
+      }
+      if (action === 'stop') return
       disconnectedAt.current = new Date().toISOString()
       reconnectTimer.current = setTimeout(() => {
         retryDelay.current = Math.min(retryDelay.current * 2, 8000)
-        connect()
+        connectRef.current()
       }, retryDelay.current)
     }
 
     ws.onerror = () => ws.close()
-  }, [token, queryClient])
+  }, [token, queryClient, logout])
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    connectRef.current = connect
+  }, [connect])
+
+  useEffect(() => {
+    if (!receivesSignals) return
     unmounted.current = false
     connect()
     return () => {
@@ -121,7 +122,7 @@ export function WSProvider({ children }: { children: ReactNode }) {
       wsRef.current?.close()
       statusRef.current = 'disconnected'
     }
-  }, [isAuthenticated, connect])
+  }, [receivesSignals, connect])
 
   const subscribe = useCallback((handler: MessageHandler) => {
     handlersRef.current.add(handler)
@@ -137,10 +138,4 @@ export function WSProvider({ children }: { children: ReactNode }) {
   }
 
   return <WSContext.Provider value={ctx}>{children}</WSContext.Provider>
-}
-
-export function useWS() {
-  const ctx = useContext(WSContext)
-  if (!ctx) throw new Error('useWS must be inside WSProvider')
-  return ctx
 }

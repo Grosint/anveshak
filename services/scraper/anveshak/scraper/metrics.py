@@ -4,6 +4,8 @@ Uses an isolated CollectorRegistry so this module can be imported alongside
 other service metrics modules in the same test process without name conflicts.
 """
 
+from enum import StrEnum
+
 from prometheus_client import CollectorRegistry, Counter, Histogram
 
 # 8A.18 — isolated registry prevents cross-service duplicate registration
@@ -33,11 +35,19 @@ scraper_fetch_duration_seconds = Histogram(
     registry=REGISTRY,
 )
 
-# 8A.19 — ARQ job failures (incremented in on_job_result hook)
+# 8A.19 - ARQ job failures
 arq_jobs_failed_total = Counter(
     "arq_jobs_failed_total",
     "ARQ jobs that failed after all retries",
     ["job_name"],
+    registry=REGISTRY,
+)
+
+# #70 - ARQ jobs that waited past their TTL and never ran
+arq_jobs_expired_total = Counter(
+    "arq_jobs_expired_total",
+    "ARQ jobs that expired in the queue before running",
+    ["queue"],
     registry=REGISTRY,
 )
 
@@ -65,11 +75,12 @@ scraper_sources_skipped_total = Counter(
     registry=REGISTRY,
 )
 
-# Pipeline funnel — content quality gate outcomes
-scraper_content_quality_total = Counter(
-    "scraper_content_quality_total",
-    "Content items by quality gate outcome",
-    ["quality", "gate"],
+# Pipeline funnel: quality verdicts decided at insert (ADR 0011). The same
+# name in every service that inserts content items, so one query covers all.
+content_quality_verdicts_total = Counter(
+    "content_quality_verdicts_total",
+    "Content quality verdicts decided at insert, by origin and deciding gate",
+    ["origin", "gate"],
     registry=REGISTRY,
 )
 
@@ -85,5 +96,37 @@ scraper_links_discovered = Histogram(
     "scraper_links_discovered",
     "Article links discovered per source page",
     buckets=[0, 1, 5, 10, 25, 50, 100],
+    registry=REGISTRY,
+)
+
+
+class Extractor(StrEnum):
+    """The extractor that produced a fetched article body, as a metric label."""
+
+    TRAFILATURA = "trafilatura"  # trafilatura over the browser-rendered HTML
+    PRUNED_MARKDOWN = "pruned_markdown"  # Crawl4AI fit_markdown, when trafilatura found none
+    HTTPX_TRAFILATURA = "httpx_trafilatura"  # trafilatura over HTML fetched without a browser
+    PDF = "pdf"  # PyMuPDF over a PDF fetched without a browser
+    NONE = "none"  # no body at all
+
+
+# Which extractor produced a fetched article body. Mostly "trafilatura" on a
+# healthy deployment; a rise in the others means pages stopped reading as
+# articles, and "none" means a fetch produced no body at all.
+scraper_extractor_used_total = Counter(
+    "scraper_extractor_used_total",
+    "Fetched article bodies by the extractor that produced them",
+    ["extractor"],  # an Extractor value
+    registry=REGISTRY,
+)
+
+
+# Fetched article bodies completed from the page's own free JSON-LD, because
+# the rendered page hid part of the article (Indian Express's registration
+# wall). A fall to zero on a deployment that used to extend means an outlet
+# changed its markup or its JSON-LD.
+scraper_body_extended_total = Counter(
+    "scraper_body_extended_total",
+    "Fetched article bodies completed from the page's free JSON-LD articleBody",
     registry=REGISTRY,
 )

@@ -43,13 +43,16 @@ function TopicCard({
               {topic.name}
             </h3>
             <Badge variant={statusVariant}>{topic.status}</Badge>
+            {topic.is_watch_space && (
+              <Badge variant="accent" className="whitespace-nowrap">Watch Space</Badge>
+            )}
             <SignalBadge count={signalCount} />
             <NewContentBadge count={newContent} />
           </div>
           <p className="text-xs text-text-muted">
             {topic.content_count ?? 0} items
             {' · '}
-            Threshold: {topic.signal_threshold} platforms
+            Threshold: {topic.signal_threshold} sources
             {' · '}
             Min cred: {topic.credibility_min}
           </p>

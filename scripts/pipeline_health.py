@@ -41,16 +41,26 @@ WORKER_CONTAINERS = {
     },
     "scrape-web-worker": {"stage": 1, "role": "Web/RSS/darkweb scraping"},
     "analyse-worker": {"stage": 2, "role": "NLP, embedding, identifiers, quality scoring"},
+    "analyse-control-worker": {
+        "stage": 3,
+        "role": "clustering, labels, stance, Situation binding and naming, crons",
+    },
     "analyse-scheduler": {"stage": 3, "role": "Clustering, signals, convergence, orphan sweep"},
+    "analyse-vision-worker": {"stage": 4, "role": "Deepfake and image analysis"},
     "report-worker": {"stage": 5, "role": "LLM report generation"},
 }
 
-# ARQ queues and their thresholds
-# ARQ default queue is "arq:queue" (social), named queues for scraper/analyst
+# ARQ queues and their thresholds. Every service names its own queue, so a
+# depth here belongs to exactly one worker. Keep this in step with the
+# queue_name on each WorkerSettings; a queue missing from this map is a stage
+# that can back up unwatched.
 ARQ_QUEUES = {
-    "arq:queue": {"warn": 50, "critical": 200, "stage": 1, "label": "social (default)"},
+    "arq:social": {"warn": 50, "critical": 200, "stage": 1, "label": "social"},
     "arq:scraper": {"warn": 30, "critical": 100, "stage": 1, "label": "scraper"},
     "arq:analyst": {"warn": 50, "critical": 200, "stage": 2, "label": "analyst"},
+    "arq:analyst-control": {"warn": 20, "critical": 100, "stage": 3, "label": "analyst control"},
+    "arq:vision": {"warn": 30, "critical": 100, "stage": 4, "label": "vision"},
+    "arq:reporter": {"warn": 10, "critical": 30, "stage": 5, "label": "reporter"},
 }
 
 # Source staleness thresholds (seconds)
@@ -333,9 +343,16 @@ def check_queue_depth() -> dict:
         stats["queues"][queue_name] = entry
 
         if depth >= thresholds["critical"]:
+            # ARQ refreshes this key while its worker runs. A deep queue with a
+            # live worker is a drain-rate problem, not an outage (#70).
+            worker_alive = _redis_cmd(["EXISTS", f"{queue_name}:health-check"]) == "1"
+            cause = (
+                "worker is up but not keeping up"
+                if worker_alive
+                else f"stage {thresholds['stage']} worker likely down"
+            )
             stats["criticals"].append(
-                f"Queue {queue_name} ({thresholds['label']}): {depth} pending — "
-                f"stage {thresholds['stage']} worker likely down"
+                f"Queue {queue_name} ({thresholds['label']}): {depth} pending - {cause}"
             )
         elif depth >= thresholds["warn"]:
             stats["warnings"].append(
@@ -619,8 +636,8 @@ def format_stage_report(
     flow_stats: dict,
     staleness_stats: dict,
     cluster_stats: dict,
-) -> str:
-    """Combine all stage checks into one block."""
+) -> tuple[str, list[str], list[str]]:
+    """Combine all stage checks into one block, with its warnings and criticals."""
     sep = "=" * 60
     lines = [
         f"{sep}",
@@ -1487,6 +1504,197 @@ def format_agency_summary(agency_stats: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Content quality - is the stored text the story, or the site around it?
+# ---------------------------------------------------------------------------
+
+# Article platforms only. A social post is short by nature, so the length
+# check would warn on every Telegram channel.
+CONTENT_QUALITY_PLATFORMS = ("web", "rss")
+CONTENT_QUALITY_PLATFORMS_SQL = ", ".join(f"'{p}'" for p in CONTENT_QUALITY_PLATFORMS)
+# An article body under this is a feed summary or a teaser, not the article.
+MIN_AVG_CLEAN_TEXT_CHARS = 500
+# Distinct stories carry distinct titles. Repeats mean the title is page chrome.
+MAX_REPEATED_TITLE_SHARE = 0.10
+# A line in the opening of this share of a source's items is the site's, not a story's.
+REPEATED_LINE_MIN_ITEM_SHARE = 0.30
+# Share of the opening made of such lines before embeddings start encoding layout.
+MAX_REPEATED_LINE_SHARE = 0.15
+# Characters of each item read for repeated lines: the embedding window, roughly.
+REPEATED_LINE_HEAD_CHARS = 1000
+# Fewer items than this and a line repeated across 30% of them is chance.
+MIN_ITEMS_FOR_REPEAT_CHECK = 5
+
+
+def _created_window(alias: str, hours: int | None) -> str:
+    if hours is None:
+        return "TRUE"
+    return f"{alias}.created_at >= NOW() - INTERVAL '{int(hours)} hours'"
+
+
+def check_content_quality(hours: int | None) -> dict:
+    """Read per-source text quality and per-topic cluster spread from the live DB."""
+    window = _created_window("ci", hours)
+    sources = _query(f"""
+        SELECT s.id, s.name, s.platform,
+               COUNT(*) AS items,
+               ROUND(AVG(LENGTH(ci.clean_text))) AS avg_clean_chars,
+               COUNT(*) FILTER (WHERE ci.title IS NOT NULL AND dup.n > 1) AS repeated_title_items
+        FROM content_items ci
+        JOIN sources s ON s.id = ci.source_id
+        LEFT JOIN LATERAL (
+            SELECT COUNT(*) AS n FROM content_items c2
+            WHERE c2.source_id = ci.source_id AND c2.title = ci.title
+              AND {_created_window("c2", hours)}
+        ) dup ON TRUE
+        WHERE s.platform IN ({CONTENT_QUALITY_PLATFORMS_SQL}) AND {window}
+        GROUP BY s.id, s.name, s.platform
+        ORDER BY s.name
+    """)
+    repeats = _query(f"""
+        WITH items AS (
+            SELECT ci.id, ci.source_id, LEFT(ci.clean_text, {REPEATED_LINE_HEAD_CHARS}) AS head
+            FROM content_items ci
+            JOIN sources s ON s.id = ci.source_id
+            WHERE s.platform IN ({CONTENT_QUALITY_PLATFORMS_SQL})
+              AND ci.clean_text IS NOT NULL AND {window}
+        ),
+        per_source AS (SELECT source_id, COUNT(*) AS n_items FROM items GROUP BY source_id),
+        lines AS (
+            SELECT i.source_id, i.id, BTRIM(l) AS line
+            FROM items i, LATERAL UNNEST(STRING_TO_ARRAY(i.head, E'\\n')) AS l
+            WHERE BTRIM(l) <> ''
+        ),
+        freq AS (
+            SELECT source_id, line, COUNT(DISTINCT id) AS items_with
+            FROM lines GROUP BY source_id, line
+        )
+        SELECT l.source_id,
+               SUM(LENGTH(l.line)) AS head_chars,
+               SUM(CASE WHEN f.items_with >= GREATEST(2, CEIL({REPEATED_LINE_MIN_ITEM_SHARE} * p.n_items))
+                        THEN LENGTH(l.line) ELSE 0 END) AS repeated_chars
+        FROM lines l
+        JOIN freq f USING (source_id, line)
+        JOIN per_source p USING (source_id)
+        GROUP BY l.source_id
+    """)
+    topics = _query(f"""
+        SELECT t.id, t.name,
+               (SELECT COUNT(*) FROM narrative_clusters nc
+                 WHERE nc.topic_id = t.id AND nc.archived_at IS NULL) AS clusters,
+               (SELECT COUNT(*) FROM narrative_clusters nc
+                 WHERE nc.topic_id = t.id AND nc.archived_at IS NULL
+                   AND nc.independent_source_count >= 2) AS multi_source_clusters,
+               (SELECT COUNT(*) FROM signals sg
+                 WHERE sg.topic_id = t.id AND {_created_window("sg", hours)}) AS signals
+        FROM topics t
+        WHERE t.status = 'active'
+        ORDER BY t.name
+    """)
+    return evaluate_content_quality(sources, repeats, topics)
+
+
+def _as_float(raw: str | None) -> float:
+    # psql -A prints NULL as an empty string, so truthiness rather than None.
+    return float(raw) if raw else 0.0
+
+
+def evaluate_content_quality(sources: list[dict], repeats: list[dict], topics: list[dict]) -> dict:
+    """Turn the raw rows into per-source and per-topic verdicts with warnings."""
+    stats: dict = {"sources": [], "topics": [], "warnings": []}
+    repeat_by_source = {row["source_id"]: row for row in repeats}
+
+    for row in sources:
+        items = int(_as_float(row.get("items")))
+        avg_chars = _as_float(row.get("avg_clean_chars"))
+        title_share = _as_float(row.get("repeated_title_items")) / items if items else 0.0
+        repeat = repeat_by_source.get(row["id"], {})
+        head_chars = _as_float(repeat.get("head_chars"))
+        line_share: float | None = None
+        if items >= MIN_ITEMS_FOR_REPEAT_CHECK and head_chars:
+            line_share = _as_float(repeat.get("repeated_chars")) / head_chars
+
+        problems: list[str] = []
+        if not row.get("avg_clean_chars"):
+            problems.append("no clean_text stored")
+        elif avg_chars < MIN_AVG_CLEAN_TEXT_CHARS:
+            problems.append(
+                f"average clean_text {int(avg_chars)} chars, under {MIN_AVG_CLEAN_TEXT_CHARS}"
+                " - feed summaries or teasers stored instead of articles"
+            )
+        if title_share > MAX_REPEATED_TITLE_SHARE:
+            problems.append(
+                f"{title_share:.0%} of items share a title, over {MAX_REPEATED_TITLE_SHARE:.0%}"
+                " - title is page chrome"
+            )
+        if line_share is not None and line_share > MAX_REPEATED_LINE_SHARE:
+            problems.append(
+                f"{line_share:.0%} of the opening {REPEATED_LINE_HEAD_CHARS} chars is lines"
+                f" repeated across items, over {MAX_REPEATED_LINE_SHARE:.0%} - site clutter"
+            )
+        for problem in problems:
+            stats["warnings"].append(f"{row['name']} ({row['platform']}): {problem}")
+
+        stats["sources"].append(
+            {
+                "name": row["name"],
+                "platform": row["platform"],
+                "items": items,
+                "avg_clean_chars": avg_chars,
+                "repeated_title_share": title_share,
+                "repeated_line_share": line_share,
+                "status": "WARNING" if problems else "OK",
+            }
+        )
+
+    for row in topics:
+        clusters = int(_as_float(row.get("clusters")))
+        multi = int(_as_float(row.get("multi_source_clusters")))
+        signals = int(_as_float(row.get("signals")))
+        problem = clusters > 0 and multi == 0
+        if problem:
+            stats["warnings"].append(
+                f"topic '{row['name']}': {clusters} active clusters, none with 2+ independent"
+                " sources - clusters are forming per outlet"
+            )
+        stats["topics"].append(
+            {
+                "name": row["name"],
+                "clusters": clusters,
+                "multi_source_share": multi / clusters if clusters else None,
+                "signals": signals,
+                "status": "WARNING" if problem else "OK",
+            }
+        )
+    return stats
+
+
+def format_content_quality(stats: dict) -> str:
+    lines = ["  CONTENT QUALITY (article sources):"]
+    if not stats["sources"]:
+        lines.append("    No web or rss content in the window")
+    for src in stats["sources"]:
+        line_share = src["repeated_line_share"]
+        line_str = "n/a" if line_share is None else f"{line_share:.0%}"
+        lines.append(
+            f"    {src['name'][:28]:<30s} {src['items']:>4d} items  "
+            f"avg {int(src['avg_clean_chars']):>6d} chars  "
+            f"title repeats {src['repeated_title_share']:>4.0%}  "
+            f"repeated lines {line_str:>4s}  {src['status']}"
+        )
+    lines.append("  CLUSTER SPREAD:")
+    if not stats["topics"]:
+        lines.append("    No active topics")
+    for topic in stats["topics"]:
+        share = topic["multi_source_share"]
+        share_str = "n/a" if share is None else f"{share:.0%}"
+        lines.append(
+            f"    {topic['name'][:28]:<30s} {topic['clusters']:>4d} clusters  "
+            f"2+ sources {share_str:>4s}  signals {topic['signals']:>3d}  {topic['status']}"
+        )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1534,6 +1742,12 @@ def main() -> int:
     print(stage_report)
     all_warnings = list(stage_warnings)
     all_criticals = list(stage_criticals)
+
+    # Content quality: is the stored text the story, and do clusters span outlets?
+    quality_stats = check_content_quality(hours)
+    print(format_content_quality(quality_stats))
+    print()
+    all_warnings.extend(quality_stats["warnings"])
 
     # Engine C availability
     engine_c_ok = _engine_c_available()

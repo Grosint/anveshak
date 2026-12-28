@@ -41,3 +41,20 @@ arq_jobs_failed_total = Counter(
     ["job_name"],
     registry=REGISTRY,
 )
+
+# #70 - ARQ jobs that waited past their TTL and never ran
+arq_jobs_expired_total = Counter(
+    "arq_jobs_expired_total",
+    "ARQ jobs that expired in the queue before running",
+    ["queue"],
+    registry=REGISTRY,
+)
+
+# Pipeline funnel: quality verdicts decided at insert (ADR 0011). The same
+# name in every service that inserts content items, so one query covers all.
+content_quality_verdicts_total = Counter(
+    "content_quality_verdicts_total",
+    "Content quality verdicts decided at insert, by origin and deciding gate",
+    ["origin", "gate"],
+    registry=REGISTRY,
+)

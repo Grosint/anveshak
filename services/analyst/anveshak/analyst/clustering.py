@@ -21,6 +21,7 @@ Performance:
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import NamedTuple
@@ -30,6 +31,7 @@ import igraph as ig
 import leidenalg
 import numpy as np
 import structlog
+from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 
 from .entity_minhash import minhash_similarity_matrix
@@ -42,70 +44,108 @@ log = structlog.get_logger(__name__)
 # SQL — module-level constants
 # ---------------------------------------------------------------------------
 
-SQL_TOPIC_EMBEDDINGS = """
-    SELECT ci.id AS content_item_id,
-           ci.embedding::text AS embedding_text,
-           ci.source_id,
-           ci.entity_minhash
-    FROM content_items ci
-    JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
-    ORDER BY ci.captured_at ASC
-"""
 
-SQL_TOPIC_EMBEDDINGS_WINDOWED = """
+def cluster_eligible_predicate(relevance_threshold: str) -> str:
+    """SQL predicate for a content item (alias ``ci``) clustering may read.
+
+    The item is embedded, fully translated, not low_quality, and clears the
+    topic relevance gate. A NULL relevance score is admitted: it predates
+    scoring, and backfill_relevance_scores fills it. relevance_threshold is
+    the SQL expression the score is compared against, a bind parameter or an
+    expression over one, never a value.
+
+    Every consumer that judges an item against what clustering did with it,
+    such as the contradiction pass in credibility.py, builds its filter from
+    this, so the two definitions of eligible cannot drift.
+    """
+    return f"""ci.embedding IS NOT NULL
+      AND ci.translation_pending_from IS NULL
+      AND ci.content_quality <> 'low_quality'
+      AND (ci.topic_relevance_score IS NULL
+           OR ci.topic_relevance_score >= {relevance_threshold})"""
+
+
+# Every pairing of a content item with a topic it belongs to: the topic that
+# collected it, and every topic backfill linked it to through
+# topic_content_items. A pair appears twice when backfill linked an item to the
+# topic that collected it, so a consumer that counts pairs counts DISTINCT items.
+#
+# This relation is the one definition of "the items in a topic". Clustering
+# reads one topic through topic_items_predicate, which filters it; the
+# contradiction pass in credibility.py joins it to read every topic at once.
+# Both forms let the planner use an equality join or an indexed lookup, where
+# an OR across the two tables forces a nested loop over every item and topic.
+SQL_TOPIC_MEMBERSHIP = """(SELECT id AS content_item_id, topic_id FROM content_items
+          UNION ALL
+          SELECT content_item_id, topic_id FROM topic_content_items)"""
+
+
+def topic_items_predicate(topic: str) -> str:
+    """SQL predicate for a content item (alias ``ci``) that belongs to a topic.
+
+    Filters SQL_TOPIC_MEMBERSHIP, so an item belongs to the topic that
+    collected it and to every topic backfill linked it to. topic is the SQL
+    expression for the topic id, a bind parameter or a column, never a value.
+    """
+    return f"""ci.id IN (SELECT content_item_id FROM {SQL_TOPIC_MEMBERSHIP} m
+                  WHERE m.topic_id = {topic})"""  # nosec B608 - callers pass SQL constants only
+
+
+_ELIGIBLE = cluster_eligible_predicate("$2")
+_IN_TOPIC = topic_items_predicate("$1")
+
+SQL_TOPIC_EMBEDDINGS = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
-      AND ci.captured_at >= NOW() - MAKE_INTERVAL(days => $3)
+    WHERE {_IN_TOPIC}
+      AND {_ELIGIBLE}
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
+
+SQL_TOPIC_EMBEDDINGS_WINDOWED = f"""
+    SELECT ci.id AS content_item_id,
+           ci.embedding::text AS embedding_text,
+           ci.source_id,
+           ci.entity_minhash
+    FROM content_items ci
+    JOIN sources s ON ci.source_id = s.id
+    WHERE {_IN_TOPIC}
+      AND {_ELIGIBLE}
+      AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
+    ORDER BY ci.captured_at ASC
+"""  # nosec B608 - interpolates module constants only, never input
 
 # Load only items not yet assigned to any cluster
-SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = """
+SQL_UNCLUSTERED_EMBEDDINGS_WINDOWED = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
+    WHERE {_IN_TOPIC}
       AND ci.narrative_cluster_id IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
-      AND ci.captured_at >= NOW() - MAKE_INTERVAL(days => $3)
+      AND {_ELIGIBLE}
+      AND ci.captured_at >= $4::timestamptz - MAKE_INTERVAL(days => $3)
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
-SQL_UNCLUSTERED_EMBEDDINGS = """
+SQL_UNCLUSTERED_EMBEDDINGS = f"""
     SELECT ci.id AS content_item_id,
            ci.embedding::text AS embedding_text,
            ci.source_id,
            ci.entity_minhash
     FROM content_items ci
     JOIN sources s ON ci.source_id = s.id
-    WHERE (ci.topic_id = $1
-       OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $1))
-      AND ci.embedding IS NOT NULL
+    WHERE {_IN_TOPIC}
       AND ci.narrative_cluster_id IS NULL
-      AND COALESCE(ci.content_quality, 'good') != 'low_quality'
-      AND (ci.topic_relevance_score IS NULL OR ci.topic_relevance_score >= $2)
+      AND {_ELIGIBLE}
     ORDER BY ci.captured_at ASC
-"""
+"""  # nosec B608 - interpolates module constants only, never input
 
 # Load existing cluster centroids for incremental assignment
 SQL_CLUSTER_CENTROIDS = """
@@ -147,8 +187,8 @@ SQL_BACKFILL_NULL_CENTROIDS = """
 """
 
 # Get distinct sources in a cluster (for ISC — counts independent sources, not platforms)
-SQL_CLUSTER_SOURCES = """
-    SELECT DISTINCT ci.source_id
+SQL_CLUSTER_ITEM_SOURCES = """
+    SELECT ci.id, ci.source_id
     FROM content_items ci
     WHERE ci.narrative_cluster_id = $1
 """
@@ -162,14 +202,25 @@ SQL_UPSERT_CLUSTER = """
             '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
     ON CONFLICT (id) DO UPDATE
         SET item_count              = EXCLUDED.item_count,
+            -- The pass writing this row has just formed it from live,
+            -- unclustered members, so it is live whatever it was before.
+            -- Readers all filter archived_at IS NULL, and a stale archive
+            -- here hides the cluster from the signal engine.
+            archived_at             = NULL,
             embedding_centroid      = EXCLUDED.embedding_centroid,
             independent_source_count = EXCLUDED.independent_source_count,
-            updated_at              = EXCLUDED.updated_at
+            -- Monotonic, never moved backwards. A Replay pass runs at a past
+            -- reference time, and a plain assignment would drag a live
+            -- cluster's updated_at into the past, where the scheduler's
+            -- staleness archival would then collect it.
+            updated_at              = GREATEST(narrative_clusters.updated_at,
+                                               EXCLUDED.updated_at)
 """
 
 SQL_LINK_ITEMS_TO_CLUSTER = """
     UPDATE content_items
-    SET narrative_cluster_id = $1, updated_at = $2
+    SET narrative_cluster_id = $1,
+        updated_at = GREATEST(updated_at, $2)
     WHERE id = ANY($3::text[])
 """
 
@@ -178,7 +229,7 @@ SQL_UPDATE_CLUSTER_STATS = """
     SET item_count = $2,
         independent_source_count = $3,
         embedding_centroid = $4::vector,
-        updated_at = $5
+        updated_at = GREATEST(updated_at, $5)
     WHERE id = $1
 """
 
@@ -266,8 +317,15 @@ async def load_embeddings(
     pool: asyncpg.Pool,
     window_days: int = 0,
     relevance_threshold: float = 0.0,
+    now: datetime | None = None,
 ) -> list[EmbeddingRow]:
-    """Fetch ALL content_item embeddings for a topic (criteria 2.2)."""
+    """Fetch ALL content_item embeddings for a topic (criteria 2.2).
+
+    The window is measured back from `now`, the moment the calling pass runs
+    at, which defaults to the current time. Already resolved by the caller:
+    the override guard sits at the entry point, not here. See ADR 0003.
+    """
+    now = now if now is not None else datetime.now(UTC)
     async with pool.acquire() as conn:
         if window_days > 0:
             rows = await conn.fetch(
@@ -275,6 +333,7 @@ async def load_embeddings(
                 topic_id,
                 relevance_threshold,
                 window_days,
+                now,
             )
         else:
             rows = await conn.fetch(SQL_TOPIC_EMBEDDINGS, topic_id, relevance_threshold)
@@ -286,8 +345,15 @@ async def load_unclustered_embeddings(
     pool: asyncpg.Pool,
     window_days: int = 0,
     relevance_threshold: float = 0.0,
+    now: datetime | None = None,
 ) -> list[EmbeddingRow]:
-    """Fetch only items NOT yet assigned to a cluster."""
+    """Fetch only items NOT yet assigned to a cluster.
+
+    The window is measured back from `now`, the moment the calling pass runs
+    at, which defaults to the current time. Already resolved by the caller:
+    the override guard sits at the entry point, not here. See ADR 0003.
+    """
+    now = now if now is not None else datetime.now(UTC)
     async with pool.acquire() as conn:
         if window_days > 0:
             rows = await conn.fetch(
@@ -295,6 +361,7 @@ async def load_unclustered_embeddings(
                 topic_id,
                 relevance_threshold,
                 window_days,
+                now,
             )
         else:
             rows = await conn.fetch(SQL_UNCLUSTERED_EMBEDDINGS, topic_id, relevance_threshold)
@@ -516,6 +583,42 @@ def count_independent_sources(source_ids: list[str]) -> int:
     return len(set(source_ids))
 
 
+def count_sources_excluding_duplicates(
+    content_item_ids: list[str],
+    source_ids: list[str],
+    duplicate_ids: set[str],
+) -> int:
+    """Count distinct sources, leaving out near-duplicate copies.
+
+    An item in duplicate_ids is the 'b' side of a near-duplicate pair, so the
+    outlet that carried it republished someone else's text rather than
+    confirming it independently. When every item is a copy, all are counted,
+    because a cluster with no canonical item still has at least its sources.
+
+    The one rule for a cluster's independent_source_count, whether the cluster
+    was formed by Leiden or grown by incremental assignment.
+    """
+    kept = [sid for cid, sid in zip(content_item_ids, source_ids) if cid not in duplicate_ids]
+    return count_independent_sources(kept or source_ids)
+
+
+def cluster_id_for_members(topic_id: str, content_item_ids: list[str]) -> str:
+    """Derive a narrative cluster's ID from the topic and its member items.
+
+    A Leiden community index restarts at 0 on every pass, so an ID built from
+    it let a later pass overwrite an earlier cluster on the same topic. Only
+    unclustered items enter Leiden, so a member-derived ID repeats only when
+    the same items form the same cluster again, as on a retried transaction or
+    a replay, and that is the one case where the upsert should update the row.
+
+    The member IDs are hashed so the uuid5 name stays short for large
+    clusters. The "anveshak:cluster:" prefix keeps these IDs apart from the
+    old "{topic_id}:{index}" ones, so an existing row can never collide.
+    """
+    members = hashlib.sha256("\n".join(sorted(content_item_ids)).encode()).hexdigest()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"anveshak:cluster:{topic_id}:{members}"))
+
+
 def build_cluster_data(
     rows: list[EmbeddingRow],
     indices: list[int],
@@ -554,19 +657,9 @@ async def upsert_cluster(
     """
     centroid_str = _vec_to_pgvector(cluster_data.centroid)
 
-    if duplicate_ids:
-        filtered_source_ids = [
-            sid
-            for cid, sid in zip(cluster_data.content_item_ids, cluster_data.source_ids)
-            if cid not in duplicate_ids
-        ]
-        isc = (
-            count_independent_sources(filtered_source_ids)
-            if filtered_source_ids
-            else count_independent_sources(cluster_data.source_ids)
-        )
-    else:
-        isc = count_independent_sources(cluster_data.source_ids)
+    isc = count_sources_excluding_duplicates(
+        cluster_data.content_item_ids, cluster_data.source_ids, duplicate_ids or set()
+    )
 
     await conn.execute(
         SQL_UPSERT_CLUSTER,
@@ -601,12 +694,14 @@ async def update_cluster_with_assignments(
     new_items: list[EmbeddingRow],
     existing_centroid: np.ndarray,
     existing_item_count: int,
+    now: datetime | None = None,
 ) -> int:
     """Add new items to an existing cluster, update centroid and ISC.
 
-    Returns updated ISC.
+    Returns updated ISC. `now` is the reference time the rows are stamped
+    with, defaulting to the current time. See ADR 0003.
     """
-    now = datetime.now(UTC)
+    now = now if now is not None else datetime.now(UTC)
     new_item_ids = [r.content_item_id for r in new_items]
 
     async with pool.acquire() as conn:
@@ -622,10 +717,17 @@ async def update_cluster_with_assignments(
         norm = np.linalg.norm(raw)
         updated_centroid = (raw / norm if norm > 0 else raw).astype(np.float32)
 
-        # Get all distinct sources now in this cluster
-        source_rows = await conn.fetch(SQL_CLUSTER_SOURCES, cluster_id)
-        all_source_ids = [r["source_id"] for r in source_rows]
-        updated_isc = count_independent_sources(all_source_ids)
+        # Recount every item now in the cluster by the same near-duplicate
+        # rule a Leiden pass applies, or the count depends on how the cluster
+        # last grew and a republished copy inflates it.
+        from .dedup import get_duplicate_ids_for_cluster
+
+        item_rows = await conn.fetch(SQL_CLUSTER_ITEM_SOURCES, cluster_id)
+        item_ids = [r["id"] for r in item_rows]
+        duplicate_ids = await get_duplicate_ids_for_cluster(item_ids, conn)
+        updated_isc = count_sources_excluding_duplicates(
+            item_ids, [r["source_id"] for r in item_rows], duplicate_ids
+        )
 
         updated_count = existing_item_count + len(new_items)
         centroid_str = _vec_to_pgvector(updated_centroid)
@@ -658,7 +760,11 @@ SQL_GET_TOPIC_RELEVANCE_THRESHOLD = """
 """
 
 
-async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
+async def run_clustering(
+    topic_id: str,
+    pool: asyncpg.Pool,
+    reference_time: datetime | None = None,
+) -> list[str]:
     """Incremental clustering for a topic.
 
     Flow:
@@ -669,8 +775,14 @@ async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
       5. Returns list of cluster_ids created or updated
 
     Criteria 2.1–2.5, 2.9.
+
+    reference_time is the time this pass treats as now. It bounds the content
+    window and stamps every cluster row, so one pass reads and writes a single
+    consistent moment. Defaults to the current time. See ADR 0003.
     """
     from .relevance import resolve_threshold
+
+    now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
         per_topic = await conn.fetchval(SQL_GET_TOPIC_RELEVANCE_THRESHOLD, topic_id)
@@ -682,6 +794,7 @@ async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
         pool,
         window_days=settings.clustering_window_days,
         relevance_threshold=threshold,
+        now=now,
     )
 
     if not new_rows:
@@ -712,6 +825,7 @@ async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
                 items,
                 c.vector,
                 c.item_count,
+                now=now,
             )
             cluster_ids.append(cluster_id)
 
@@ -733,6 +847,7 @@ async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
                     topic_id,
                     pool,
                     unassigned,
+                    now=now,
                 )
                 cluster_ids.extend(new_cluster_ids)
             else:
@@ -748,6 +863,7 @@ async def run_clustering(topic_id: str, pool: asyncpg.Pool) -> list[str]:
             topic_id,
             pool,
             new_rows,
+            now=now,
         )
         cluster_ids.extend(new_cluster_ids)
 
@@ -770,15 +886,20 @@ async def _leiden_and_persist(
     topic_id: str,
     pool: asyncpg.Pool,
     rows: list[EmbeddingRow],
+    now: datetime | None = None,
 ) -> list[str]:
-    """Run Leiden community detection on items and persist resulting clusters."""
+    """Run Leiden community detection on items and persist resulting clusters.
+
+    `now` stamps every cluster written by this pass, defaulting to the current
+    time. See ADR 0003.
+    """
     groups, edge_count = find_narrative_clusters(rows)
     analyst_clustering_edges.labels(topic_id=topic_id).set(edge_count)
     if not groups:
         log.info("clustering.no_clusters_formed", topic_id=topic_id, item_count=len(rows))
         return []
 
-    now = datetime.now(UTC)
+    now = now if now is not None else datetime.now(UTC)
     cluster_ids: list[str] = []
 
     async with pool.acquire() as conn:
@@ -792,12 +913,7 @@ async def _leiden_and_persist(
         async with conn.transaction():
             for community_label, indices in groups.items():
                 cluster_data = build_cluster_data(rows, indices)
-                cluster_id = str(
-                    uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"{topic_id}:{community_label}",
-                    )
-                )
+                cluster_id = cluster_id_for_members(topic_id, cluster_data.content_item_ids)
                 fallback_label = f"Cluster {existing_count + community_label + 1}"
 
                 await upsert_cluster(

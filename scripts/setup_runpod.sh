@@ -410,6 +410,12 @@ API_SECRET_KEY=${API_KEY}
 JWT_SECRET_KEY=${API_KEY}
 GRAFANA_ADMIN_PASSWORD=${GRAFANA_PASS}
 
+# --- Analyst account the host scripts log in as ---
+# Nothing creates it. Run `make create-superadmin`, create an organisation and
+# an analyst in the workbench, then put that analyst's credentials here.
+ANVESHAK_DEMO_ANALYST_USERNAME=
+ANVESHAK_DEMO_ANALYST_PASSWORD=
+
 # --- Application ---
 ENVIRONMENT=production
 LOG_LEVEL=INFO
@@ -436,7 +442,14 @@ SPACY_EN_MODEL=en_core_web_md
 TRANSLATION_ENABLED=true
 TRANSLATION_MODEL=facebook/nllb-200-distilled-600M
 TRANSLATION_MAX_CHARS=1500
+TRANSLATION_MAX_TOTAL_CHARS=20000
+TRANSLATION_CHUNK_TIMEOUT_S=240
+TRANSLATION_PENDING_RESWEEP_S=1800
+TRANSLATION_PENDING_GIVE_UP_S=86400
 TRANSLATION_MAX_TOKENS=512
+TRANSLATION_MAX_INPUT_TOKENS=160
+TRANSLATION_BATCH_SIZE=8
+TRANSLATION_MAX_SEGMENTS=64
 
 # --- Embeddings ---
 EMBEDDING_MODEL=all-MiniLM-L6-v2
@@ -505,7 +518,6 @@ printf "  ${BOLD}Credentials (save these — shown only once):${RST}\n"
 printf "  ├─ Postgres password:  ${PG_PASS}\n"
 printf "  ├─ API secret key:     ${API_KEY:0:16}...\n"
 printf "  ├─ Grafana password:   ${GRAFANA_PASS}\n"
-printf "  ├─ Demo login:         demo@anveshak.local / AnveshakDemo2024!\n"
 printf "  ├─ Telegram adapter:   ${TELE_ENABLED}\n"
 printf "  └─ X/Twitter adapter:  ${X_ENABLED}\n"
 printf "\n"
@@ -654,7 +666,7 @@ else
 fi
 
 printf "\n"
-printf "  ${BOLD}Login:${RST}  demo@anveshak.local / AnveshakDemo2024!\n"
+printf "  ${BOLD}First account:${RST}  make create-superadmin, then create an organisation in the workbench\n"
 printf "  ${BOLD}Grafana:${RST} admin / ${GRAFANA_PASS}\n"
 printf "\n"
 

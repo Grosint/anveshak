@@ -495,6 +495,57 @@ class TestTelegramHandle:
         assert len(tg) == 0
 
 
+class TestXHandle:
+    """An @handle known to be on X is not a Telegram handle."""
+
+    # NDTV's Kulgam encounter story, read 2026-11-18: an embedded tweet keeps
+    # the tweet text and the "— Name (@handle) date" line under it.
+    NDTV_EMBED = (
+        'In a post on X, the police wrote, "Encounter started in Kulgam."\n'
+        "#Encounter started with terrorists and Joint party of JKP and SF in Kulgam. "
+        "@JmuKmrPolice\n"
+        "— Kashmir Zone Police (@KashmirPolice) November 17, 2026\n"
+        "Meanwhile, the police on Tuesday informed that a militant was killed."
+    )
+
+    def test_handles_in_an_embedded_tweet_are_x(self):
+        results = extract_identifiers(self.NDTV_EMBED, platform="rss")
+        assert sorted(_values(results, "X_HANDLE")) == ["jmukmrpolice", "kashmirpolice"]
+        assert _values(results, "TELEGRAM_HANDLE") == []
+
+    def test_handle_outside_the_embedded_tweet_keeps_the_default(self):
+        text = self.NDTV_EMBED + "\nJoin @fraud_alerts for the payout."
+        results = extract_identifiers(text, platform="rss")
+        assert _values(results, "TELEGRAM_HANDLE") == ["fraud_alerts"]
+
+    @pytest.mark.parametrize("platform", ["twitter", "x"])
+    def test_handle_in_a_post_on_x_is_x(self, platform):
+        results = extract_identifiers("Thanks @rajnathsingh for the visit", platform=platform)
+        assert _values(results, "X_HANDLE") == ["rajnathsingh"]
+        assert _values(results, "TELEGRAM_HANDLE") == []
+
+    def test_a_handle_named_in_an_embed_is_x_everywhere_in_the_article(self):
+        text = "Kashmir police (@KashmirPolice) said the operation continues.\n" + self.NDTV_EMBED
+        results = extract_identifiers(text, platform="rss")
+        assert "kashmirpolice" in _values(results, "X_HANDLE")
+        assert "kashmirpolice" not in _values(results, "TELEGRAM_HANDLE")
+
+    def test_a_telegram_post_cannot_move_its_own_handle_out_of_telegram(self):
+        """A fake signature line is all a fraud channel needs to turn its
+        handle into an X handle, which weighs a fraction as much in
+        cross-domain matching. On Telegram the line above is not taken, and
+        only the quoted author is X."""
+        text = "Forwarded from @loan_fast_india\n— Loan Desk (@loanfastindia) March 2, 2026"
+        results = extract_identifiers(text, platform="telegram")
+        assert _values(results, "TELEGRAM_HANDLE") == ["loan_fast_india"]
+        assert _values(results, "X_HANDLE") == ["loanfastindia"]
+
+    def test_dash_line_without_a_tweet_date_is_not_an_embed(self):
+        text = "Join @fraud_alerts today\n— Admin (@fraud_alerts) for payouts"
+        results = extract_identifiers(text, platform="rss")
+        assert _values(results, "X_HANDLE") == []
+
+
 # ===========================================================================
 # INSTAGRAM_HANDLE
 # ===========================================================================
@@ -1165,3 +1216,82 @@ class TestCrossCuttingPart2:
         pans = _values(results, "PAN")
         # SBIN0001234 doesn't match PAN format anyway (11 chars vs 10)
         assert len(pans) == 0
+
+
+# ===========================================================================
+# Sponsored links - issue #78
+# ===========================================================================
+
+# Verbatim shape of the ad widget on Indian Express article pages, as
+# Crawl4AI renders it into clean_text. The widget label doubles as the link.
+_AD_WIDGET = (
+    "Find your perfect match. Contact us today!Elite Matrimony | "
+    "[SponsoredSponsored Learn More](https://www.elitematrimony.com/book-appointment-s "
+    '"Find your perfect match. Contact us today!")\n'
+    "[22 Stars Who Quietly Transformed Their Look [See photos]Trips-shop | "
+    "SponsoredSponsored ](https://trips-shop.com/uitimateglowup "
+    '"22 Stars Who Quietly Transformed Their Look")\n'
+)
+
+
+class TestSponsoredLinks:
+    """Ad links carried in with an article body are not identifiers."""
+
+    def test_sponsored_link_urls_are_not_extracted(self) -> None:
+        results = extract_identifiers("CISF opens recruitment.\n" + _AD_WIDGET, "rss")
+        assert _values(results, "URL_DOMAIN") == []
+
+    def test_identifiers_outside_the_ad_are_still_extracted(self) -> None:
+        text = (
+            "Pay the fee to fees@okaxis or call 9876543210. "
+            "Notice at https://cisfrectt.cisf.gov.in/notice\n" + _AD_WIDGET
+        )
+        results = extract_identifiers(text, "rss")
+        assert _values(results, "URL_DOMAIN") == ["cisfrectt.cisf.gov.in/notice"]
+        assert _values(results, "UPI") == ["fees@okaxis"]
+        assert _values(results, "PHONE_IN") == ["9876543210"]
+
+    def test_an_advertised_url_also_named_in_the_article_is_kept(self) -> None:
+        text = "Complaints name https://trips-shop.com/uitimateglowup as a scam.\n" + _AD_WIDGET
+        results = extract_identifiers(text, "rss")
+        assert _values(results, "URL_DOMAIN") == ["trips-shop.com/uitimateglowup"]
+
+    def test_a_plain_markdown_link_is_still_extracted(self) -> None:
+        results = extract_identifiers("[Read the order](https://court.example.in/order)", "web")
+        assert _values(results, "URL_DOMAIN") == ["court.example.in/order"]
+
+    def test_sponsored_only_identifiers_names_what_only_ads_carry(self) -> None:
+        """The set a backfill deletes from rows extracted before ads were skipped."""
+        from anveshak.analyst.identifiers import sponsored_only_identifiers
+
+        text = "Complaints name https://trips-shop.com/uitimateglowup as a scam.\n" + _AD_WIDGET
+        results = sponsored_only_identifiers(text, "rss")
+        assert _values(results, "URL_DOMAIN") == ["elitematrimony.com/book-appointment-s"]
+
+    def test_sponsored_only_identifiers_is_empty_without_ads(self) -> None:
+        from anveshak.analyst.identifiers import sponsored_only_identifiers
+
+        assert sponsored_only_identifiers("See https://court.example.in/order", "web") == []
+
+    def test_an_identifier_written_inside_an_ad_is_still_extracted(self) -> None:
+        """Only the ad's target URL is the advertiser's; its text is not skipped."""
+        text = "[Sponsored - pay scam@okaxis or call 9876543210](https://evil.example/x)"
+        results = extract_identifiers(text, "web")
+        assert _values(results, "UPI") == ["scam@okaxis"]
+        assert _values(results, "PHONE_IN") == ["9876543210"]
+        assert _values(results, "URL_DOMAIN") == []
+
+    @pytest.mark.parametrize("platform", ["telegram", "twitter", "youtube", ""])
+    def test_sponsored_markup_off_article_pages_is_the_author_own_link(self, platform: str) -> None:
+        """Anyone can write the markup into a post, so only article pages are masked."""
+        text = "[Sponsored offer](https://scam.example/pay)"
+        results = extract_identifiers(text, platform)
+        assert _values(results, "URL_DOMAIN") == ["scam.example/pay"]
+
+    def test_unbalanced_brackets_do_not_stall_extraction(self) -> None:
+        import time
+
+        text = "[" * 5000 + "Sponsored" + "]" * 10 + " https://site.example/a"
+        start = time.perf_counter()
+        extract_identifiers(text, "web")
+        assert time.perf_counter() - start < 1.0

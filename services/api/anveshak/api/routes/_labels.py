@@ -1,16 +1,16 @@
-"""Dynamic labels helper — replaces hardcoded _LABELS_JSON constants."""
+"""Dynamic labels helper - replaces hardcoded label constants."""
 
 from __future__ import annotations
 
-import json
 
+def make_labels(domain: str = "osint", **extra: str) -> dict[str, str]:
+    """Build a labels object with classification and domain.
 
-def make_labels(domain: str = "osint", **extra: str) -> str:
-    """Build a labels JSON string with classification and domain.
+    The object is bound to a jsonb parameter as is; the pool's codec serialises
+    it, so it is never passed through json.dumps first (ADR 0012).
 
     Usage:
-        make_labels()  # '{"classification":"OPEN","domain":"osint"}'
+        make_labels()  # {"classification": "OPEN", "domain": "osint"}
         make_labels(domain="report", topic_id="t-1")
     """
-    labels = {"classification": "OPEN", "domain": domain, **extra}
-    return json.dumps(labels)
+    return {"classification": "OPEN", "domain": domain, **extra}

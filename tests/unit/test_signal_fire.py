@@ -10,7 +10,6 @@ Bugs caught:
 pytest.mark.unit — no DB, no Redis, no external dependencies.
 """
 
-import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -94,10 +93,26 @@ class TestFireSignal:
 
         # SQL_INSERT_SIGNAL args: signal_id, topic_id, cluster_id, signal_type, description, evidence, now
         call_args = conn.execute.call_args[0]
-        evidence_json = call_args[6]  # 7th positional arg (0-indexed: 6)
-        evidence = json.loads(evidence_json)
+        evidence = call_args[6]  # 7th positional arg (0-indexed: 6), a dict (ADR 0012)
         assert evidence["cluster_id"] == "c1"
         assert evidence["independent_source_count"] == 5
+
+    @pytest.mark.asyncio
+    @patch("anveshak.analyst.signal_engine.analyst_signals_fired_total")
+    async def test_description_counts_sources_not_platforms(self, mock_metric):
+        """The count is of independent sources. Three RSS feeds are one platform,
+        and the first live signal on 2026-11-18 called them three platforms."""
+        from datetime import UTC, datetime
+
+        from anveshak.analyst.signal_engine import fire_signal
+
+        conn = AsyncMock()
+        conn.fetchrow.return_value = None
+
+        await fire_signal(conn, "t1", "c1", "Test cluster", 3, datetime.now(UTC))
+
+        description = conn.execute.call_args[0][5]
+        assert description == "Cluster 'Test cluster' confirmed by 3 independent sources"
 
 
 # ---------------------------------------------------------------------------

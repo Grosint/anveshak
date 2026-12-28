@@ -19,8 +19,10 @@ from typing import Any, Optional
 import arq
 import asyncpg
 import structlog
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
+from prometheus_client import start_http_server
 
 configure_logging("vision-worker")
 configure_tracing("vision-worker")
@@ -45,7 +47,9 @@ from .media_store import (
     is_video_path,
     read_media_bytes,
 )
+from .metrics import REGISTRY as METRICS_REGISTRY
 from .metrics import (
+    arq_jobs_expired_total,
     arq_jobs_failed_total,
     vision_analyses_total,
     vision_deepfake_score,
@@ -452,6 +456,16 @@ async def cleanup_expired_media(ctx: dict) -> dict:
 
 async def on_startup(ctx: dict) -> None:
     ctx["db_pool"] = await create_pool()
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("vision_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
     log.info(
         "vision_worker.ready",
         device=settings.vision_device,
@@ -464,14 +478,6 @@ async def on_startup(ctx: dict) -> None:
 async def on_shutdown(ctx: dict) -> None:
     await ctx["db_pool"].close()
     log.info("vision_worker.stopped")
-
-
-async def on_job_result(ctx: dict, result) -> None:  # type: ignore[type-arg]
-    """8A.19 — increment failure counter when an ARQ job exhausts all retries."""
-    if getattr(result, "success", True) is False:
-        job_name = getattr(result, "function", "unknown")
-        arq_jobs_failed_total.labels(job_name=job_name).inc()
-        log.warning("vision_worker.job_failed", job=job_name)
 
 
 async def run_yolo(ctx: dict, media_asset_id: str) -> dict:
@@ -506,9 +512,8 @@ async def run_yolo(ctx: dict, media_asset_id: str) -> dict:
         yolo_detections = yolo.to_jsonb(detections)
         high_interest = yolo.high_interest_labels(detections)
 
-        # Upsert yolo_detections into vision_results
-        import json
-
+        # Upsert yolo_detections into vision_results. The list is passed as is;
+        # the jsonb codec serialises it (ADR 0012).
         await conn.execute(
             """
             INSERT INTO vision_results (id, media_asset_id, yolo_detections, labels)
@@ -519,7 +524,7 @@ async def run_yolo(ctx: dict, media_asset_id: str) -> dict:
         """,
             str(__import__("uuid").uuid4()),
             media_asset_id,
-            json.dumps(yolo_detections),
+            yolo_detections,
         )
 
         if high_interest:
@@ -566,8 +571,6 @@ async def run_clip(ctx: dict, media_asset_id: str, categories: list[str]) -> dic
         clip_results = await asyncio.to_thread(clip.classify, image_bytes, categories)
         clip_labels = clip.to_jsonb(clip_results)
 
-        import json
-
         await conn.execute(
             """
             INSERT INTO vision_results (id, media_asset_id, clip_labels, labels)
@@ -578,7 +581,7 @@ async def run_clip(ctx: dict, media_asset_id: str, categories: list[str]) -> dic
         """,
             str(__import__("uuid").uuid4()),
             media_asset_id,
-            json.dumps(clip_labels),
+            clip_labels,
         )
 
     log.info(
@@ -708,7 +711,6 @@ class WorkerSettings:
     ]
     on_startup = on_startup
     on_shutdown = on_shutdown
-    on_job_result = on_job_result
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     queue_name = "arq:vision"  # dedicated queue — avoids consuming scraper/social jobs
     max_jobs = 2  # vision is CPU-heavy — limit concurrency to avoid OOM

@@ -1,10 +1,10 @@
 /**
  * Integration tests for source manager seams:
  *
- * Seam 7: useQueries → warning counts mapped by array index (R10)
+ * Warning counts ride on the source list; see source-manager-requests.test.tsx.
  * Seam 9: Source delete 409 → regex parse of content count (R9)
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -14,7 +14,6 @@ import { makeSource } from '../factories'
 // ── Mocks ───────────────────────────────────────────────────────────────
 
 const mockSourcesList = vi.fn()
-const mockWarningsCount = vi.fn()
 const mockDelete = vi.fn()
 
 vi.mock('../../api/sources', () => ({
@@ -24,14 +23,13 @@ vi.mock('../../api/sources', () => ({
     updateCredibility: vi.fn(),
     getAuditLog: vi.fn().mockResolvedValue([]),
     toggleActive: vi.fn(),
-    getReportWarningsCount: (...args: any[]) => mockWarningsCount(...args),
     checkHealth: vi.fn(),
     update: vi.fn(),
     delete: (...args: any[]) => mockDelete(...args),
   },
 }))
 
-vi.mock('../../contexts/AuthContext', () => ({
+vi.mock('../../contexts/auth', () => ({
   useAuth: () => ({
     isAuthenticated: true,
     token: 'test-jwt',
@@ -57,38 +55,7 @@ function renderSourceManager() {
 
 beforeEach(() => {
   mockSourcesList.mockReset()
-  mockWarningsCount.mockReset()
   mockDelete.mockReset()
-})
-
-// ── Seam 7: Warning counts by source.id (R10) ──────────────────────────
-
-describe('Seam 7: Warning counts map to correct sources (R10)', () => {
-  it('warning counts map by source id, not array index', async () => {
-    const srcA = makeSource({ id: 'src-a', name: 'Source Alpha', health_status: 'healthy', credibility_score: 80 })
-    const srcB = makeSource({ id: 'src-b', name: 'Source Beta', health_status: 'healthy', credibility_score: 60 })
-
-    mockSourcesList.mockResolvedValue({ items: [srcA, srcB], total: 2, offset: 0, limit: 50 })
-
-    // Source A has 3 warnings, Source B has 0
-    mockWarningsCount.mockImplementation((sourceId: string) => {
-      if (sourceId === 'src-a') return Promise.resolve({ source_id: 'src-a', warning_count: 3 })
-      return Promise.resolve({ source_id: 'src-b', warning_count: 0 })
-    })
-
-    renderSourceManager()
-
-    // Wait for sources to load
-    await waitFor(() => {
-      expect(screen.getByText('Source Alpha')).toBeInTheDocument()
-      expect(screen.getByText('Source Beta')).toBeInTheDocument()
-    })
-
-    // Source Alpha should show the warning badge (⚠ 3)
-    await waitFor(() => {
-      expect(screen.getByText('⚠ 3')).toBeInTheDocument()
-    })
-  })
 })
 
 // ── Seam 9: Delete 409 → regex content count (R9) ─────────────────────
@@ -97,7 +64,6 @@ describe('Seam 9: Delete 409 error parsing (R9)', () => {
   it('extracts content count from 409 error message', async () => {
     const source = makeSource({ id: 'src-del', name: 'Deletable Source' })
     mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
-    mockWarningsCount.mockResolvedValue({ source_id: 'src-del', warning_count: 0 })
 
     // First delete attempt returns 409 with content count
     mockDelete.mockRejectedValueOnce({
@@ -132,5 +98,76 @@ describe('Seam 9: Delete 409 error parsing (R9)', () => {
     await waitFor(() => {
       expect(screen.getByText(/42 content item/)).toBeInTheDocument()
     })
+  })
+})
+
+// ── Discovered sources (ADR 0014) ─────────────────────────────────────
+
+describe('A discovered source is not flagged as unlinked', () => {
+  it('shows Discovered, not the No topics warning, for an account search found', async () => {
+    const source = makeSource({
+      id: 'src-x',
+      name: '@border_watch (Border Watch)',
+      platform: 'twitter',
+      url_or_handle: 'https://x.com/i/user/42',
+      topic_links_count: 0,
+      discovered: true,
+    })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => {
+      expect(screen.getByText('@border_watch (Border Watch)')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Discovered')).toBeInTheDocument()
+    expect(screen.queryByText('No topics')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('@border_watch (Border Watch)'))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /delete source/i })).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Not linked to any topic')).not.toBeInTheDocument()
+  })
+
+  it('still warns about an unlinked source an analyst registered', async () => {
+    const source = makeSource({ id: 'src-rss', name: 'Lonely Feed', topic_links_count: 0 })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => {
+      expect(screen.getByText('No topics')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Discovered')).not.toBeInTheDocument()
+  })
+})
+
+// ── Source health re-check ────────────────────────────────────────────
+
+describe('Health re-check', () => {
+  it('offers a re-check for a feed the API can probe', async () => {
+    const source = makeSource({ id: 'src-feed', name: 'Probe Feed', platform: 'rss' })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => expect(screen.getByText('Probe Feed')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Probe Feed'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Re-check Probe Feed' })).toBeInTheDocument()
+    })
+  })
+
+  it('says a social source is checked by collection instead of offering a re-check', async () => {
+    const source = makeSource({ id: 'src-tg', name: 'Channel One', platform: 'telegram' })
+    mockSourcesList.mockResolvedValue({ items: [source], total: 1, offset: 0, limit: 50 })
+    renderSourceManager()
+
+    await waitFor(() => expect(screen.getByText('Channel One')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Channel One'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Updated each time this source is collected')).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: 'Re-check Channel One' })).not.toBeInTheDocument()
   })
 })

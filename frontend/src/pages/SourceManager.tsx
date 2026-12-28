@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useQueries } from '@tanstack/react-query'
 import { ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts'
-import { sourcesApi, Source, CreateSourcePayload, UpdateSourcePayload, HealthStatus } from '../api/sources'
+import { sourcesApi, AuditEntry, Source, CreateSourcePayload, UpdateSourcePayload, HealthStatus } from '../api/sources'
 import { AddSourceModal } from '../components/sources/AddSourceModal'
 import { AuditLogTable } from '../components/sources/AuditLogTable'
 import { PlatformBadge } from '../components/content/PlatformBadge'
@@ -12,6 +11,8 @@ import { Pagination } from '../components/ui/Pagination'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { formatDistanceToNow } from 'date-fns'
+import { apiErrorDetail } from '../lib/apiError'
+import { canRecheckHealth } from '../lib/domain'
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -47,6 +48,20 @@ function HealthBadge({ status }: { status: HealthStatus }) {
   )
 }
 
+// A source a search adapter registered: an account a keyword search returned.
+// It has no topic link by design, so it gets a neutral badge, not the
+// "No topics" warning, which would say it is never collected (ADR 0014).
+function DiscoveredBadge() {
+  return (
+    <span
+      className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-anveshak-accent/15 text-anveshak-accent"
+      title="Found by a topic's keyword search, not added by an analyst. Collected through that search, so it needs no topic link."
+    >
+      Discovered
+    </span>
+  )
+}
+
 // ── Filter bar ───────────────────────────────────────────────────────────────
 
 type FilterValue = 'all' | HealthStatus
@@ -69,7 +84,7 @@ function FilterBar({ active, onChange, counts }: FilterBarProps) {
     <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by health status">
       {filters.map((f) => {
         const isActive = active === f.value
-        const count = f.value !== 'all' ? counts[f.value as HealthStatus] : undefined
+        const count = f.value !== 'all' ? counts[f.value] : undefined
         const isDown = f.value === 'down' && (counts.down ?? 0) > 0
         return (
           <button
@@ -128,10 +143,14 @@ function SourceRow({ source, onSelect, isSelected, warningCount }: SourceRowProp
         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
           <PlatformBadge platform={source.platform} />
           <HealthBadge status={source.health_status} />
-          {source.topic_links_count === 0 && (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400" title="Not linked to any topic — this source will not be scraped">
-              No topics
-            </span>
+          {source.discovered ? (
+            <DiscoveredBadge />
+          ) : (
+            source.topic_links_count === 0 && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400" title="Not linked to any topic — this source will not be scraped">
+                No topics
+              </span>
+            )
           )}
           {warningCount > 0 && (
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-signal-high/20 text-signal-high">
@@ -180,7 +199,7 @@ function DeleteConfirm({ sourceName, contentCount, onConfirm, onCancel, isPendin
       <p className="text-sm font-medium text-signal-high">Delete "{sourceName}"?</p>
       {hasContent && (
         <p className="text-xs text-text-muted">
-          This source has <strong className="text-text-primary">{contentCount} content item{contentCount! > 1 ? 's' : ''}</strong>.
+          This source has <strong className="text-text-primary">{contentCount} content item{contentCount > 1 ? 's' : ''}</strong>.
           They will be orphaned (source_id set to null).
         </p>
       )}
@@ -209,7 +228,7 @@ type DetailTab = 'overview' | 'audit'
 interface DetailPanelProps {
   source: Source
   warningCount: number
-  auditLog: any[]
+  auditLog: AuditEntry[]
   isLoadingAudit: boolean
   detailTab: DetailTab
   setDetailTab: (t: DetailTab) => void
@@ -237,8 +256,8 @@ function DetailPanel({
   const [recheckError, setRecheckError] = useState<string | null>(null)
 
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['sources'] })
-    qc.invalidateQueries({ queryKey: ['audit', source.id] })
+    void qc.invalidateQueries({ queryKey: ['sources'] })
+    void qc.invalidateQueries({ queryKey: ['audit', source.id] })
   }
 
   const updateCred = useMutation({
@@ -255,15 +274,15 @@ function DetailPanel({
   const deleteSrc = useMutation({
     mutationFn: (force: boolean) => sourcesApi.delete(source.id, force),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['sources'] })
+      void qc.invalidateQueries({ queryKey: ['sources'] })
       // parent will deselect because source is gone
     },
   })
 
   const recheck = useMutation({
     mutationFn: () => sourcesApi.checkHealth(source.id),
-    onSuccess: () => { setRecheckError(null); qc.invalidateQueries({ queryKey: ['sources'] }) },
-    onError: (err: unknown) => setRecheckError(err instanceof Error ? err.message : 'Re-check failed'),
+    onSuccess: () => { setRecheckError(null); void qc.invalidateQueries({ queryKey: ['sources'] }) },
+    onError: (err: unknown) => setRecheckError(apiErrorDetail(err, 'Re-check failed')),
   })
 
   async function handleCredUpdate(e: React.FormEvent) {
@@ -290,10 +309,10 @@ function DetailPanel({
   async function handleDeleteConfirm(force: boolean) {
     try {
       await deleteSrc.mutateAsync(force)
-    } catch (err: any) {
+    } catch (err: unknown) {
       // 409 → parse content count from detail message
-      const detail: string = err?.response?.data?.detail ?? ''
-      const match = detail.match(/(\d+) content item/)
+      const detail = apiErrorDetail(err, '')
+      const match = /(\d+) content item/.exec(detail)
       if (match) setContentCount(parseInt(match[1], 10))
     }
   }
@@ -310,10 +329,14 @@ function DetailPanel({
         <div className="flex items-center gap-2 mb-1 flex-wrap">
           <PlatformBadge platform={source.platform} />
           <HealthBadge status={source.health_status} />
-          {source.topic_links_count === 0 && (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400">
-              Not linked to any topic
-            </span>
+          {source.discovered ? (
+            <DiscoveredBadge />
+          ) : (
+            source.topic_links_count === 0 && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-yellow-400/20 text-yellow-400">
+                Not linked to any topic
+              </span>
+            )
           )}
           {warningCount > 0 && (
             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-signal-high/20 text-signal-high">
@@ -357,7 +380,7 @@ function DetailPanel({
         {detailTab === 'overview' && (
           <div className="space-y-6">
             {/* ── Edit name / URL */}
-            <form onSubmit={handleFieldsSave} className="space-y-3" aria-label="Edit source details">
+            <form onSubmit={(e) => { void handleFieldsSave(e) }} className="space-y-3" aria-label="Edit source details">
               <p className="text-sm font-medium text-text-secondary">Edit source</p>
               <div>
                 <label htmlFor="edit-name" className="block text-xs text-text-muted mb-1">Name</label>
@@ -393,7 +416,7 @@ function DetailPanel({
             <hr className="border-anveshak-border" />
 
             {/* ── Update credibility */}
-            <form onSubmit={handleCredUpdate} className="space-y-3" aria-label="Update credibility score">
+            <form onSubmit={(e) => { void handleCredUpdate(e) }} className="space-y-3" aria-label="Update credibility score">
               <p className="text-sm font-medium text-text-secondary">Update credibility score</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -439,15 +462,19 @@ function DetailPanel({
             <div className="space-y-2">
               <p className="text-sm font-medium text-text-secondary">Health check</p>
               <div className="flex items-center gap-3">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => recheck.mutate()}
-                  disabled={recheck.isPending}
-                  aria-label={`Re-check ${source.name}`}
-                >
-                  {recheck.isPending ? <Spinner size="sm" /> : 'Re-check now'}
-                </Button>
+                {canRecheckHealth(source.platform) ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => recheck.mutate()}
+                    disabled={recheck.isPending}
+                    aria-label={`Re-check ${source.name}`}
+                  >
+                    {recheck.isPending ? <Spinner size="sm" /> : 'Re-check now'}
+                  </Button>
+                ) : (
+                  <span className="text-xs text-text-muted">Updated each time this source is collected</span>
+                )}
                 {source.last_checked_at && (
                   <span className="text-xs text-text-muted">
                     Last: {formatDistanceToNow(new Date(source.last_checked_at), { addSuffix: true })}
@@ -466,7 +493,7 @@ function DetailPanel({
                 <DeleteConfirm
                   sourceName={source.name}
                   contentCount={contentCount}
-                  onConfirm={handleDeleteConfirm}
+                  onConfirm={(force) => { void handleDeleteConfirm(force) }}
                   onCancel={() => { setDeleteMode(false); setContentCount(null) }}
                   isPending={deleteSrc.isPending}
                 />
@@ -580,12 +607,14 @@ function SourceHealthOverview({ sources }: { sources: Source[] }) {
                     cy="50%"
                     innerRadius={35}
                     outerRadius={55}
-                    paddingAngle={2}
+                    // A lone slice is the whole ring: padding would cut a gap in it.
+                    paddingAngle={healthDistribution.length > 1 ? 2 : 0}
                     dataKey="value"
                     nameKey="name"
                   >
                     {healthDistribution.map((entry, i) => (
-                      <Cell key={i} fill={entry.color} />
+                      // No stroke: Recharts strokes white by default, a seam on the dark theme.
+                      <Cell key={i} fill={entry.color} stroke="none" />
                     ))}
                   </Pie>
                   <Tooltip content={<SmallChartTooltip />} />
@@ -643,19 +672,6 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
   })
   const sources = sourcesData?.items ?? []
   const sourcesTotal = sourcesData?.total ?? 0
-
-  // Warning counts for all sources
-  const warningCountResults = useQueries({
-    queries: sources.map((s) => ({
-      queryKey: ['source-warning-count', s.id],
-      queryFn: () => sourcesApi.getReportWarningsCount(s.id),
-      staleTime: 60_000,
-    })),
-  })
-  const warningCounts: Record<string, number> = {}
-  sources.forEach((s, i) => {
-    warningCounts[s.id] = warningCountResults[i]?.data?.warning_count ?? 0
-  })
 
   // Health counts for filter bar
   const healthCounts = sources.reduce(
@@ -742,7 +758,7 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
                 source={source}
                 onSelect={(id) => { setSelectedId(id); setDetailTab('overview') }}
                 isSelected={selectedId === source.id}
-                warningCount={warningCounts[source.id] ?? 0}
+                warningCount={source.report_warning_count}
               />
             ))
           )}
@@ -757,7 +773,7 @@ export default function SourceManager({ embedded = false }: { embedded?: boolean
             <DetailPanel
               key={selectedSource.id}
               source={selectedSource}
-              warningCount={warningCounts[selectedSource.id] ?? 0}
+              warningCount={selectedSource.report_warning_count}
               auditLog={auditLog}
               isLoadingAudit={isLoadingAudit}
               detailTab={detailTab}

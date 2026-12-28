@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -52,7 +52,7 @@ async def two_orgs(db_pool):
                 org_id[-8:],
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         topic_a = str(uuid.uuid4())
@@ -73,7 +73,7 @@ async def two_orgs(db_pool):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
     yield {"org_a": ORG_A, "org_b": ORG_B, "topic_a": topic_a, "topic_b": topic_b}
@@ -164,7 +164,7 @@ async def test_rls_filters_content_items_by_org(db_pool, two_orgs):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Insert content for each org
@@ -180,8 +180,8 @@ async def test_rls_filters_content_items_by_org(db_pool, two_orgs):
                 INSERT INTO content_items (
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
-                    org_id, created_at, updated_at, labels
-                ) VALUES ($1,$2,$3,$4,$5,'en',$6,$7,$8,50.0,$9,$10,$11,$12)
+                    org_id, created_at, updated_at, labels, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,$4,$5,'en',$6,$7,$8,50.0,$9,$10,$11,$12, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 item_id,
@@ -195,7 +195,7 @@ async def test_rls_filters_content_items_by_org(db_pool, two_orgs):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Apply RLS filter for org_a (inside transaction for SET LOCAL)
@@ -241,7 +241,7 @@ async def test_signal_org_boundary_through_topic(db_pool, two_orgs):
                 sig_id,
                 topic_id,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Query signals with org filter on topics join (inside transaction)

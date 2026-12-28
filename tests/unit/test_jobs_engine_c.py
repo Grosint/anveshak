@@ -12,7 +12,6 @@ pytest.mark.unit -- no external dependencies, no DB, no network.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -81,6 +80,9 @@ def _make_db_row(
         "topic_keywords": topic_keywords or ["fraud", "scam", "investment"],
         "topic_relevance_threshold": topic_relevance_threshold,
         "platform": platform,
+        "content_quality": "good",
+        "quality_gate": "passed",
+        "already_analysed": False,
     }
 
 
@@ -137,7 +139,9 @@ def _base_patches(
         fake_keywords = [_FakeKeyword("guaranteed", 0.01), _FakeKeyword("returns", 0.02)]
 
     return [
-        patch(f"{_MOD}.is_quality_content", return_value=(True, "passed")),
+        # Slot 0 once held the analyst's own quality gate. The row now carries
+        # its stored verdict (ADR 0011); the slot is kept so indices below hold.
+        patch(f"{_MOD}.analyst_content_skipped_quality_total"),
         patch(f"{_MOD}.detect_language", return_value="en"),
         patch(f"{_MOD}.needs_translation", return_value=False),
         patch(f"{_MOD}.is_model_loaded", return_value=True),
@@ -148,7 +152,7 @@ def _base_patches(
         patch(f"{_MOD}.analyse_sentiment", return_value=_FakeSentiment(0.5, 0.6, 0.1, 0.3)),
         patch(f"{_MOD}.extract_keywords", return_value=fake_keywords),
         patch(f"{_MOD}.compute_entity_minhash", return_value=[123, 456]),
-        patch(f"{_MOD}.extract_identifiers", return_value=fake_identifiers),
+        patch(f"{_MOD}.extract_identifiers_from", return_value=fake_identifiers),
         patch(f"{_MOD}.match_templates", return_value=fake_template_match),
         patch(f"{_MOD}.analyst_nlp_jobs_total"),
         patch(f"{_MOD}.analyst_nlp_duration_seconds"),
@@ -196,13 +200,13 @@ class TestAnalyseContentCallsExtractIdentifiers:
 
             await analyse_content(ctx, "ci-1")
 
-        # extract_identifiers must be called with work_text and platform
+        # The source text and the translation, which is None for English.
         mock_extract.assert_called_once()
         call_args = mock_extract.call_args
-        assert call_args.args[0] == row["clean_text"], (
-            "extract_identifiers should receive work_text"
+        assert call_args.args[:2] == (row["clean_text"], None), (
+            "extract_identifiers_from should receive the source text and the translation"
         )
-        assert call_args.args[1] == "telegram", (
+        assert call_args.args[2] == "telegram", (
             "extract_identifiers should receive platform from source"
         )
 
@@ -368,7 +372,7 @@ class TestAnalyseContentTemplateMatchInLabels:
         assert len(update_calls) >= 1, "SQL_UPDATE_CONTENT_NLP not called"
 
         # $5 = labels_json
-        labels = json.loads(update_calls[0].args[5])
+        labels = update_calls[0].args[5]
         assert labels.get("scam_template") == "investment_fraud", (
             f"labels must contain scam_template, got {labels}"
         )
@@ -427,7 +431,7 @@ class TestAnalyseContentNoTemplateMatch:
         ]
         assert len(update_calls) >= 1
 
-        labels = json.loads(update_calls[0].args[5])
+        labels = update_calls[0].args[5]
         assert "scam_template" not in labels, (
             "labels should NOT contain scam_template when no match"
         )

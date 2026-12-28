@@ -17,7 +17,7 @@ Directory-specific rules live in nested `AGENTS.md` files and take precedence wi
 
 Deeper procedural knowledge is packaged as Agent Skills in `.agents/skills/`.
 Each skill declares in its `description` when it applies, so load one when the task matches rather than reading them all.
-The `learned` skill indexes 181 notes on specific failure modes; other skills and these rules cite it by path.
+The `learned` skill indexes 191 notes on specific failure modes; other skills and these rules cite it by path.
 
 ## Architectural rules, always enforce
 
@@ -26,16 +26,18 @@ Code comments and tests cite them by number, so never renumber them; append inst
 
 1. **Standalone-first.** Every service starts with `ANVESHAK_DRISHTI_BRIDGE=false`. Anveshak NEVER requires Drishti.
 2. **Labels mandatory.** Every Pydantic model that is persisted or crosses a service boundary on its own MUST have `labels: Labels`, NEVER Optional. Never create a model without it. A nested value object that only ever exists inside an already-labelled parent inherits that parent's classification and is exempt, but the exemption is not automatic: it must be declared with a reason in `EXEMPT_MODELS` in `scripts/verify_labels.py`, which denies by default. `make verify-labels` enforces this.
-3. **Content dedup mandatory.** Every ContentItem MUST have `content_hash`, a SHA-256 of normalised clean_text. All inserts use `ON CONFLICT(content_hash) DO NOTHING`. Narrow exception: where the platform guarantees an ID that outlives edits to the text, the hash may key on `{platform}:{stable_id}` instead. This is opt-in per item via `RawItem.stable_id`, never a default, and only for sources the platform itself re-writes: a YouTube ASR re-run rewrites the transcript of an unchanged video, and text hashing re-ingests it every poll. A user editing their own post is NOT this case, and must still produce a new hash.
+3. **Content dedup mandatory.** Every ContentItem MUST have `content_hash`, a SHA-256 of normalised clean_text. All inserts use `ON CONFLICT(content_hash) DO NOTHING`. Narrow exception: where the platform guarantees an ID that outlives edits to the text, the hash may key on `{platform}:{stable_id}` instead. This is opt-in per item via `RawItem.stable_id`, never a default, and only for sources the platform itself re-writes: a YouTube ASR re-run rewrites the transcript of an unchanged video, and text hashing re-ingests it every poll. A user editing their own post is NOT this case, and must still produce a new hash. An RSS poll may skip the page fetch for an entry the same feed already stored with a full body, and re-reads it only when the feed gives a time after it was stored; see [ADR 0013](docs/adr/0013-rss-rereads-an-entry-only-when-its-feed-says-it-changed.md).
 4. **Reports immutable.** Once `generated_at` is set it is NEVER updated. A report is a point-in-time snapshot, and content changes produce a new report. `source_snapshot` captures credibility at generation time.
 5. **All LLM calls async.** FastAPI routes NEVER call Ollama directly. All LLM inference is dispatched as an ARQ job and polled by the client.
 6. **Hardware independence mandatory.** No model name, device string (`cpu` or `cuda`), batch size, or ML param is hardcoded in service code. All of it comes from `settings.py` via env vars. See `hardware.md`.
 7. **Deepfake scores are probabilities, never booleans.** Return a float 0.0 to 1.0, never `is_deepfake: bool`. The analyst decides the threshold.
 8. **Credibility changes audit-logged.** Every `credibility_score` change MUST insert a row into `credibility_audit_log`. No silent updates.
 9. **LLM output validated before use.** All LLM responses are parsed through a Pydantic model before storage or display. Never trust a raw LLM string.
-10. **No cloud LLM with real data.** Ollama is localhost or the internal Docker network only. This is a sovereignty requirement: intel data never leaves the deployment boundary.
-11. **X/Twitter spend guard.** XAdapter checks the monthly read count against `X_MONTHLY_READ_CAP` before every API call. Never exceed the budget silently.
+10. **No cloud LLM with real data.** Ollama is localhost or the internal Docker network only. This is a sovereignty requirement: intel data never leaves the deployment boundary. A cloud provider is reachable only through the guard in `sdk/anveshak/llm/provider.py`: off by default, permitted only in an environment on `LLM_CLOUD_ALLOWED_ENVIRONMENTS`, refused outright everywhere else, and every call logged with a payload hash. See [ADR 0002](docs/adr/0002-cloud-model-guard.md). One exception: a `preprod` VM, never promoted to production and holding no client data, may send LLM calls to a cloud model under the conditions in [ADR 0010](docs/adr/0010-preprod-may-use-a-cloud-model.md).
+11. **X/Twitter spend guard.** XAdapter charges the monthly read counter against `X_MONTHLY_READ_CAP` before every API call, by the number of items the call requests rather than one per call, because X bills per item retrieved. Never exceed the budget silently.
 12. **Drishti bridge one-directional.** Anveshak emits entities TO Drishti via `source.envelopes.v1` and NEVER reads from Drishti. No circular dependency.
+13. **One quality verdict, decided at insert.** Every writer of `content_items` calls `anveshak.quality.classify` and writes `content_quality`, `quality_gate` and `quality_ruleset`; the columns are NOT NULL with no default. A stored verdict changes only through `anveshak.quality_db.apply_verdict`, never a bare UPDATE. The analyst trusts the stored verdict and derives nothing from a `low_quality` item; no service keeps a classifier of its own. See [ADR 0011](docs/adr/0011-one-quality-verdict-decided-at-insert.md).
+14. **JSONB parameters are objects.** Bind a jsonb value as the dict or list itself, or `model_dump(mode="json")`; the codec in `create_db_pool` serialises it once and refuses a `str`. Readers take the decoded value as it is. Every pool comes from `anveshak.db.create_db_pool`, and every `labels` and `evidence` column carries `CHECK (jsonb_typeof(col) = 'object')`. See [ADR 0012](docs/adr/0012-jsonb-objects-only.md).
 
 ## Python coding style
 
@@ -125,6 +127,14 @@ if existing:
 - Scraper images are potentially adversarial, run them in the isolated vision service
 - `content_hash` (SHA-256) on every ContentItem, for dedup and integrity
 
+### Outbound fetches of addresses scraped content chose
+
+Scraped content chooses the addresses the scraper fetches, so every such fetch goes through `sdk/anveshak/net/safe_fetch.py`.
+It walks the redirect chain itself, validating every hop, and connects to the address the guard resolved rather than resolving the name a second time.
+NEVER build an `httpx.AsyncClient` with `follow_redirects=True` on one of those paths; a contract test refuses it.
+Egress policy in `infra/k3s/networkpolicy.yml` is the control for what the process cannot see, which is the browser.
+See [ADR 0005](docs/adr/0005-outbound-fetch-guard.md) and `.agents/skills/learned/references/ssrf-validate-every-hop.md`.
+
 ### Scanning
 
 - `bandit -r src/` before any commit
@@ -138,7 +148,7 @@ if existing:
 - 80%+ coverage on new service code
 - `pytest.mark.unit` for no external deps
 - `pytest.mark.integration` requires running Docker Compose
-- `pytest.mark.e2e` for the full demo arc, requires seeded data
+- `pytest.mark.resilience` for failure handling against the running stack
 
 ### Hardware in tests
 
@@ -365,6 +375,15 @@ The API sets `SET LOCAL app.current_org` per request, which is transaction-scope
 Background services use the `anveshak_worker` role with `BYPASSRLS`.
 See: `.agents/skills/learned/references/dual-layer-rls-safety-net.md`
 
+### The super-admin reads no organisation's data
+
+The super-admin administers the platform: organisations and user accounts.
+It carries no `org_id`, and a caller with no `org_id` is refused, never treated as "every organisation".
+No access check returns early for it, and no repository function has an unscoped variant for it to call.
+An organisation-scoped route never lists `super-admin` in its `require_role()`.
+`tests/contracts/test_super_admin_route_admission.py` walks every route and fails on one that admits the super-admin, unless the route is declared platform administration in `PLATFORM_ROUTES` with a reason.
+See issues #82 and #86.
+
 ### Source visibility, global sources with org-scoped access
 
 Sources are global entities, since an RSS feed is the same feed for everyone.
@@ -378,12 +397,6 @@ See: `.agents/skills/learned/references/global-sources-org-visibility.md`
 Adding a new role such as `super-admin` means updating the CHECK constraint in the SAME migration, BEFORE any INSERT that uses the new role.
 Use `DROP CONSTRAINT IF EXISTS` plus `ADD CONSTRAINT` for idempotency.
 See: `.agents/skills/learned/references/role-constraint-migration-order.md`
-
-### Seed scripts must match schema
-
-When a migration adds a NOT NULL `org_id`, update ALL seed SQL INSERTs with the column and add rows to join tables such as `org_sources`.
-Seeds run on fresh DBs, so there is nothing to backfill.
-See: `.agents/skills/learned/references/seed-sql-must-match-migration.md`
 
 ### Cross-org leak prevention
 
@@ -418,16 +431,6 @@ Mark bugs explicitly: `test('BUG R2: defaults to HIGH for unknown types')`.
 Watch for hollow tests: `expect(document.body).toBeTruthy()` always passes, replace it with specific assertions.
 TDD is for new features only; characterization is the safety net before refactoring.
 See: `.agents/skills/learned/references/characterization-testing-existing-code.md`
-
-### Demo seed script
-
-Multi-stage: DB seed (idempotent), then ARQ enqueue and poll, then clustering, then pre-seeded signals, then auth, then report generation, then PDF.
-Run ONE seed at a time on CPU, since concurrent report generations time out.
-Pre-seed signals for demo reliability.
-`ON CONFLICT DO NOTHING` allows reruns.
-Explicit step counters like `[3/8]` show which step hangs.
-Use `--replay` and `--live` flags with an `ANVESHAK_ALLOW_LIVE=1` env guard.
-See: `.agents/skills/learned/references/demo-seed-script-pattern.md`
 
 ### Makefile infrastructure-first
 

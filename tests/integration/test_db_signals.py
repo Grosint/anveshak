@@ -18,10 +18,10 @@ import pytest
 from anveshak.api.db.signals import (
     acknowledge_signal,
     dismiss_signal,
-    list_signals,
+    list_signals_by_org,
 )
 
-from tests.conftest import LABELS_JSON
+from tests.conftest import TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -29,6 +29,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+ORG_ID = "org-integration-test"
 
 
 async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) -> None:
@@ -49,8 +51,8 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         """,
         topic_id,
         f"Signal Test {topic_id[:8]}",
-        LABELS_JSON,
-        "org-integration-test",
+        TEST_LABELS,
+        ORG_ID,
     )
     await conn.execute(
         """
@@ -62,7 +64,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         """,
         cluster_id,
         topic_id,
-        LABELS_JSON,
+        TEST_LABELS,
     )
     await conn.execute(
         """
@@ -76,7 +78,7 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
         signal_id,
         topic_id,
         cluster_id,
-        LABELS_JSON,
+        TEST_LABELS,
     )
 
 
@@ -86,23 +88,26 @@ async def _setup_signal(conn, topic_id: str, cluster_id: str, signal_id: str) ->
 
 
 async def test_list_signals_returns_enriched_data(db_conn):
-    """list_signals should return signal with cluster label and topic name from JOINs."""
+    """list_signals_by_org should return signal with cluster label and topic name from JOINs."""
     topic_id = str(uuid.uuid4())
     cluster_id = str(uuid.uuid4())
     signal_id = str(uuid.uuid4())
 
     await _setup_signal(db_conn, topic_id, cluster_id, signal_id)
-    # list_signals is paginated: it returns (rows, total), not a bare list.
-    result, total = await list_signals(db_conn, "new")
+    # Paginated: it returns (rows, total), not a bare list.
+    result, total = await list_signals_by_org(db_conn, "new", ORG_ID)
 
     assert total >= 1
     matching = [s for s in result if s["id"] == signal_id]
-    assert len(matching) == 1, f"Signal {signal_id} not found in list_signals results"
+    assert len(matching) == 1, f"Signal {signal_id} not found in list_signals_by_org results"
     sig = matching[0]
     assert sig["cluster_label"] == "Test Cluster"
     assert sig["topic_name"] == f"Signal Test {topic_id[:8]}"
     assert sig["independent_source_count"] == 3
     assert sig["cluster_item_count"] == 5
+
+    other_org, _ = await list_signals_by_org(db_conn, "new", "org-that-does-not-own-it")
+    assert signal_id not in {s["id"] for s in other_org}
 
 
 async def test_acknowledge_signal_transitions_status(db_conn):
@@ -142,7 +147,83 @@ async def test_dismiss_signal_transitions_status(db_conn):
 
 
 async def test_list_signals_empty_when_no_matching_status(db_conn):
-    """list_signals with status that has no matches → empty page, zero total."""
-    result, total = await list_signals(db_conn, "nonexistent_status")
+    """list_signals_by_org with status that has no matches → empty page, zero total."""
+    result, total = await list_signals_by_org(db_conn, "nonexistent_status", ORG_ID)
     assert result == []
     assert total == 0
+
+
+async def test_identifier_signal_lists_the_sources_of_its_identifier_cluster(db_conn):
+    """An identifier signal has no narrative cluster; its evidence names the identifier cluster.
+
+    The card showed "0 of 2 independent sources" and no source chips because
+    enrichment only followed narrative_cluster_id. ADR 0012 made
+    evidence->>'identifier_cluster_id' readable, so enrichment follows it.
+    """
+    topic_id, cluster_id, signal_id = (str(uuid.uuid4()) for _ in range(3))
+    await _setup_signal(db_conn, topic_id, cluster_id, str(uuid.uuid4()))
+
+    identifier_cluster_id = str(uuid.uuid4())
+    await db_conn.execute(
+        """INSERT INTO identifier_clusters
+               (id, topic_id, identifier_type, identifier_value, source_count,
+                content_item_count, first_seen_at, last_seen_at)
+           VALUES ($1, $2, 'TELEGRAM_HANDLE', 'gupta_rekha', 2, 2, NOW(), NOW())""",
+        identifier_cluster_id,
+        topic_id,
+    )
+    captured = [datetime(2026, 11, 15, 8, tzinfo=UTC), datetime(2026, 11, 16, 9, tzinfo=UTC)]
+    for name, when in zip(("India Express", "NDTV"), captured):
+        source_id, item_id = str(uuid.uuid4()), str(uuid.uuid4())
+        await db_conn.execute(
+            """INSERT INTO sources (id, name, url_or_handle, platform, credibility_score,
+                                    org_id, created_at, updated_at, labels)
+               VALUES ($1, $2, $3, 'rss', 45, $4, NOW(), NOW(), $5)""",
+            source_id,
+            name,
+            f"https://{source_id[:8]}.example.com/feed",
+            ORG_ID,
+            TEST_LABELS,
+        )
+        await db_conn.execute(
+            """INSERT INTO content_items
+                   (id, topic_id, source_id, raw_text, clean_text, content_hash, url,
+                    captured_at, credibility_score_at_capture, org_id, labels,
+                    content_quality, quality_gate, quality_ruleset)
+               VALUES ($1, $2, $3, 't', 't', $4, $5, $6, 45, $7, $8,
+                       'good', 'passed', 'test:fixture')""",
+            item_id,
+            topic_id,
+            source_id,
+            item_id,
+            f"https://example.com/{item_id}",
+            when,
+            ORG_ID,
+            TEST_LABELS,
+        )
+        await db_conn.execute(
+            """INSERT INTO identifier_cluster_items
+                   (identifier_cluster_id, content_item_id, source_id)
+               VALUES ($1, $2, $3)""",
+            identifier_cluster_id,
+            item_id,
+            source_id,
+        )
+    await db_conn.execute(
+        """INSERT INTO signals (id, topic_id, cluster_id, signal_type, description, evidence,
+                                status, created_at, updated_at, labels)
+           VALUES ($1, $2, NULL, 'identifier_convergence', 'Identifier signal', $3,
+                   'new', NOW(), NOW(), $4)""",
+        signal_id,
+        topic_id,
+        {"identifier_cluster_id": identifier_cluster_id, "source_count": 2},
+        TEST_LABELS,
+    )
+
+    result, _ = await list_signals_by_org(db_conn, "new", ORG_ID, limit=500)
+
+    sig = next(s for s in result if s["id"] == signal_id)
+    assert sorted(s["platform"] for s in sig["sources"]) == ["rss", "rss"]
+    assert len(sig["sources"]) == 2
+    assert sig["first_seen"] == captured[0].isoformat()
+    assert sig["last_seen"] == captured[1].isoformat()

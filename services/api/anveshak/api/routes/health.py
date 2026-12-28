@@ -8,19 +8,36 @@ from anveshak.db import DBConnection
 from fastapi import APIRouter, Depends, Response
 
 from ..db.pool import get_db
+from ..deployment import DeploymentInfo, deployment_info
 from ..settings import settings
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def health():
+async def health() -> dict[str, str]:
+    info = deployment_info()
     return {
         "status": "ok",
         "service": "anveshak-api",
         "timestamp": datetime.now(UTC).isoformat(),
         "version": "1.0.0",
+        # Which kind of deployment answered. Preprod sends LLM calls to a
+        # cloud model, and an operator must be able to tell. ADR 0010.
+        "environment": info.environment,
+        "llm_provider": info.llm_provider,
     }
+
+
+@router.get("/api/v1/deployment", response_model=DeploymentInfo)
+async def deployment() -> DeploymentInfo:
+    """The environment and LLM provider, for the workbench banner.
+
+    Unauthenticated, like /health, so the login page shows the banner too.
+    /health is not reachable through the frontend proxy, which forwards
+    /api/ only.
+    """
+    return deployment_info()
 
 
 @router.get("/health/ready")

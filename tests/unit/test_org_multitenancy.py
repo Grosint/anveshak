@@ -356,6 +356,35 @@ class TestOrganizationDB:
         await update_organization(mock_conn, "org-1", name="NIA Updated", is_active=False)
         mock_conn.execute.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_update_org_sets_the_report_audience(self):
+        """An org's report audience is settable through the API, not only by raw SQL (#57)."""
+        from services.api.anveshak.api.db.organizations import (
+            SQL_UPDATE_ORG,
+            update_organization,
+        )
+
+        mock_conn = AsyncMock()
+        mock_conn.execute = AsyncMock(return_value="UPDATE 1")
+
+        await update_organization(mock_conn, "org-1", report_audience="advisory")
+
+        assert "report_audience" in SQL_UPDATE_ORG
+        args = mock_conn.execute.await_args[0]
+        assert "advisory" in args
+
+    def test_list_orgs_returns_the_report_audience(self):
+        """A super-admin can see which audience an org is on (#57)."""
+        from services.api.anveshak.api.db.organizations import SQL_LIST_ORGS
+
+        assert "report_audience" in SQL_LIST_ORGS
+
+    def test_update_request_accepts_a_report_audience(self):
+        from services.api.anveshak.api.routes.organizations import UpdateOrgRequest
+
+        assert UpdateOrgRequest(report_audience="advisory").report_audience == "advisory"
+        assert UpdateOrgRequest().report_audience is None
+
 
 # ===================================================================
 # 7. User creation with org_id
@@ -588,32 +617,22 @@ class TestMigration:
 
 
 # ===================================================================
-# 10b. Seed data provides the default organization
-# ===================================================================
-
-
-class TestSeedDefaultOrg:
-    """The default org used to be backfilled by migration 007.
-
-    Post-squash the schema is created fresh with nothing to backfill, so
-    the default org now comes from the demo seed instead. Assert there, or
-    a seed that stops creating it fails silently at demo time.
-    """
-
-    @pytest.mark.parametrize("seed", ["seed_demo.sql", "seed_demo_full.sql"])
-    def test_seed_creates_default_org(self, seed: str):
-        content = (REPO_ROOT / "scripts" / seed).read_text()
-        assert "INSERT INTO organizations" in content
-        assert "org-anshul" in content
-
-
-# ===================================================================
 # 11. Frontend AuthContext includes org_id
 # ===================================================================
 
 
 class TestFrontendOrgId:
     def test_auth_context_has_org_id(self):
-        """AuthContext.tsx JWTPayload must include org_id field."""
-        content = (REPO_ROOT / "frontend" / "src" / "contexts" / "AuthContext.tsx").read_text()
-        assert "org_id" in content
+        """The auth context JWTPayload must carry org_id.
+
+        The claim matters, not which file holds it: AuthContext.tsx is the
+        provider component and contexts/auth.ts is the type and the decode it
+        consumes. Reading whichever of the two exists keeps this test on the
+        invariant rather than on a file layout.
+        """
+        contexts = REPO_ROOT / "frontend" / "src" / "contexts"
+        sources = [p for p in (contexts / "AuthContext.tsx", contexts / "auth.ts") if p.exists()]
+        assert sources, "no auth context module found under frontend/src/contexts"
+        assert any("org_id" in p.read_text() for p in sources), (
+            "the auth context JWTPayload must include org_id"
+        )

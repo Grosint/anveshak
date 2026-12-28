@@ -1,5 +1,8 @@
 # Facebook Adapter — Research & Implementation Plan
 
+> Superseded in part by [social_collection_at_scale_plan.md](social_collection_at_scale_plan.md).
+> The `facebook-scraper` library choice below needs a live check before use; see Phase 5 of that plan.
+
 ## Research Summary (2026-06-20)
 
 ### Why Facebook is Hard

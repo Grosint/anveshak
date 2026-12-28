@@ -1,7 +1,7 @@
 """Tests for latent bugs: orphan_enqueued_at + JSONB codec consistency.
 
 Bug 1: orphan_enqueued_at column missing from schema → orphan sweep crashes
-Bug 2: 7 of 8 service pools missing JSONB codec → data loss in 3 locations
+Bug 2: JSONB double-encoding, values stored as JSON string scalars (ADR 0012)
 """
 
 from __future__ import annotations
@@ -61,88 +61,111 @@ class TestSharedPoolUtility:
         assert asyncio.iscoroutinefunction(create_db_pool), "create_db_pool must be async"
 
 
-class TestAllServicePoolsUseCodec:
-    """Every service pool creation must use the shared utility (or init callback)."""
+_SCANNED_DIRS = [
+    _SERVICES_DIR,
+    _SERVICES_DIR.parent / "sdk",
+    _SERVICES_DIR.parent / "scripts",
+    _SERVICES_DIR.parent / "benchmark",
+]
 
-    _POOL_FILES = [
-        ("analyst worker", "analyst/anveshak/analyst/jobs.py"),
-        ("analyst scheduler", "analyst/anveshak/analyst/scheduler.py"),
-        ("scraper", "scraper/anveshak/scraper/jobs.py"),
-        ("social worker", "social/anveshak/social/jobs.py"),
-        ("social scheduler", "social/anveshak/social/main.py"),
-        ("reporter", "reporter/anveshak/reporter/db/__init__.py"),
-        ("vision", "vision/anveshak/vision/db/__init__.py"),
-    ]
+# A module that talks to Postgres: it executes SQL through an asyncpg connection.
+_RUNS_SQL = re.compile(r"\.(execute|executemany|fetch|fetchrow|fetchval)\(")
 
-    @pytest.mark.parametrize("service,rel_path", _POOL_FILES)
-    def test_service_pool_has_jsonb_codec(self, service, rel_path):
-        """Service pool must use create_db_pool (with codec) or init=callback."""
-        path = _SERVICES_DIR / rel_path
-        if not path.exists():
-            pytest.skip(f"{rel_path} not found")
-        content = path.read_text()
-
-        has_shared = "create_db_pool" in content
-        has_init_callback = "init=" in content and "set_type_codec" in content
-        has_codec_import = "from anveshak.db import" in content and "create_db_pool" in content
-
-        assert has_shared or has_init_callback or has_codec_import, (
-            f"{service} ({rel_path}) creates asyncpg pool without JSONB codec. "
-            f"Use 'from anveshak.db import create_db_pool' or add init=_init_connection."
-        )
+# json.dumps in a module that runs SQL is presumed to feed a jsonb parameter.
+# These calls do not, and each says where its output goes instead.
+_JSON_DUMPS_NOT_A_DB_PARAM: dict[str, str] = {
+    "services/analyst/anveshak/analyst/scheduler.py::f.write(json.dumps(": "JSONL archive file",
+    "services/api/anveshak/api/routes/export.py::return json.dumps(": "HTTP export body",
+    "scripts/test_multilingual_pipeline.py::sys.__stdout__.write(": "stdout report",
+    "scripts/backfill_sponsored_identifiers.py::archive.write(json.dumps(": "JSONL archive file",
+    "scripts/test_analyst_models.py::sys.__stdout__.write(": "stdout report",
+    "scripts/reextract_content.py::print(json.dumps(": "stdout summary",
+    "scripts/delete_bundled_live_items.py::out.write(json.dumps(": "JSONL archive file",
+    'scripts/label_golden.py::json.dumps({"topic": meta': "labelling snapshot file",
+    'scripts/label_golden.py::"".join(json.dumps(item': "golden-set JSONL file",
+    "scripts/label_golden.py::json.dumps(meta, ensure_ascii=False, indent=2)": "golden-set topic file",
+}
 
 
-class TestNoUnsafeJsonLoads:
-    """No bare json.loads(row[...]) without isinstance(str) guard.
+def _python_files():
+    for top in _SCANNED_DIRS:
+        for path in top.rglob("*.py"):
+            if "__pycache__" in path.parts or "migrations" in path.parts:
+                continue
+            yield path
 
-    After JSONB codec is enabled, JSONB columns arrive as dict.
-    json.loads(dict) raises TypeError. Code that catches TypeError
-    in except block silently loses data.
+
+def _code_lines(path: Path):
+    for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+        if not line.lstrip().startswith("#"):
+            yield number, line
+
+
+def _rel(path: Path) -> str:
+    return path.relative_to(_SERVICES_DIR.parent).as_posix()
+
+
+class TestJsonbValuesAreObjects:
+    """ADR 0012: a jsonb parameter is the object, and a jsonb value read back is used as it is.
+
+    The codec in create_db_pool serialises and decodes, and refuses a str at
+    runtime. Unit tests mock the pool and never reach the codec, so these pins
+    catch the same mistakes statically.
     """
 
-    def test_no_bare_json_loads_on_db_row_fields(self):
-        """json.loads() on DB row fields must have isinstance(str) guard.
+    def test_no_text_cast_into_jsonb(self):
+        """`$1::text::jsonb` exists only to smuggle JSON text past a codec."""
+        violations = [
+            f"{_rel(path)}:{n}: {line.strip()[:120]}"
+            for path in _python_files()
+            for n, line in _code_lines(path)
+            if "::text::jsonb" in line
+        ]
+        assert not violations, "Bind the object as $N::jsonb instead:\n" + "\n".join(violations)
 
-        Only checks patterns that access asyncpg row results:
-        - json.loads(row["field"])
-        - json.loads(latest["field"])
-        - json.loads(report["field"])
-        - json.loads(snapshot) where snapshot = row.get(...)
-
-        Ignores json.loads on LLM output, file reads, base64 — not JSONB.
-        """
-        # Pattern: json.loads(row["..."])  or  json.loads(varname)
-        # where varname was assigned from row["..."] within 5 lines
-        row_access = re.compile(
-            r"""json\.loads\(\s*(?:row|latest|report|current|source|topic|r)\s*\["""
-        )
+    def test_no_string_unwrap_of_a_jsonb_value(self):
+        """`json.loads(x) if isinstance(x, str) else x` is the reader-side workaround."""
         violations = []
-
-        for py_file in _SERVICES_DIR.rglob("*.py"):
-            if "__pycache__" in str(py_file):
-                continue
-            lines = py_file.read_text(errors="ignore").splitlines()
-
-            for i, line in enumerate(lines):
-                stripped = line.strip()
-                if stripped.startswith("#"):
+        for path in _python_files():
+            lines = list(_code_lines(path))
+            for i, (n, line) in enumerate(lines):
+                if "json.loads(" not in line:
                     continue
-                if not row_access.search(stripped):
-                    continue
-
-                # Check for isinstance(str) guard within 4 lines before
-                window = "\n".join(lines[max(0, i - 4) : i + 1])
-                has_guard = "isinstance(" in window and "str)" in window
-
-                # Accept ternary: json.loads(x) if isinstance(x, str) else x
-                if "if isinstance(" in stripped and "str)" in stripped:
-                    continue
-
-                if not has_guard:
-                    rel = py_file.relative_to(_SERVICES_DIR)
-                    violations.append(f"{rel}:{i + 1}: {stripped[:120]}")
-
+                window = " ".join(text for _, text in lines[max(0, i - 2) : i + 1])
+                if re.search(r"isinstance\([^)]*,\s*str\)", window):
+                    violations.append(f"{_rel(path)}:{n}: {line.strip()[:120]}")
         assert not violations, (
-            "Found json.loads() on DB row fields without isinstance(str) guard "
-            "(will lose data after JSONB codec enabled):\n" + "\n".join(violations)
+            "A jsonb value arrives decoded; use it as it is (ADR 0012). If the value "
+            "is genuinely text from elsewhere, parse it without an isinstance(str) "
+            "branch:\n" + "\n".join(violations)
         )
+
+    def test_no_json_dumps_beside_sql(self):
+        """json.dumps in a module that runs SQL double-encodes a jsonb parameter."""
+        violations = []
+        for path in _python_files():
+            text = path.read_text(errors="ignore")
+            if not _RUNS_SQL.search(text):
+                continue
+            for n, line in _code_lines(path):
+                if "json.dumps(" not in line and "model_dump_json(" not in line:
+                    continue
+                if any(snippet in line for snippet in _allowed_snippets(path)):
+                    continue
+                violations.append(f"{_rel(path)}:{n}: {line.strip()[:120]}")
+        assert not violations, (
+            "Bind the object to a jsonb parameter, not its JSON text (ADR 0012). If "
+            "this call feeds a file, Redis, HTTP or a hash, add it to "
+            "_JSON_DUMPS_NOT_A_DB_PARAM with where its output goes:\n" + "\n".join(violations)
+        )
+
+
+def _allowed_snippets(path: Path) -> list[str]:
+    """Allowlist keys are "<path relative to the repo>::<snippet on the line>"."""
+    rel = _rel(path)
+    return [
+        snippet
+        for entry in _JSON_DUMPS_NOT_A_DB_PARAM
+        for entry_path, _, snippet in [entry.partition("::")]
+        if entry_path == rel
+    ]

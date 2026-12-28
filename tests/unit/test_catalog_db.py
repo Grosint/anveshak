@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 @pytest.fixture
@@ -69,12 +69,15 @@ async def test_upsert_discovered_calls_execute(mock_conn):
         citation_count=3,
         confidence_score=0.8,
         evidence={"citing_sources": ["src1"]},
-        labels_json=LABELS_JSON,
+        labels=LABELS,
     )
     mock_conn.execute.assert_called_once()
     call_args = mock_conn.execute.call_args[0]
     # Verify topic_id and domain are passed
     assert call_args[1] is not None  # id (uuid)
+    # jsonb params are objects; the pool's codec serialises them (ADR 0012)
+    assert call_args[8] == {"citing_sources": ["src1"]}
+    assert call_args[10] == LABELS
     assert call_args[2] == "t1"
     assert call_args[3] == "example.com"
 
@@ -152,7 +155,7 @@ async def test_insert_catalog_approval(mock_conn):
         topic_id="t1",
         source_id="s1",
         approved_by="analyst@test.com",
-        labels_json=LABELS_JSON,
+        labels=LABELS,
     )
     mock_conn.execute.assert_called_once()
     call_args = mock_conn.execute.call_args[0]

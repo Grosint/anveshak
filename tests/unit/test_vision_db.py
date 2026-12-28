@@ -105,3 +105,22 @@ class TestGetOrCreateStubContentItem:
         last_execute = mock_conn.execute.call_args_list[-1]
         assert "topic-99" in last_execute[0]
         assert "ci-new" in last_execute[0]
+
+
+class TestStubVerdict:
+    """An upload's stub row is classified as media, never defaulted (ADR 0011)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "module", ["anveshak.api.db.vision", "anveshak.vision.db"], ids=["api", "vision"]
+    )
+    async def test_stub_is_exempt_media(self, mock_conn: AsyncMock, module: str) -> None:
+        import importlib
+
+        from anveshak.quality import current_ruleset
+
+        mock_conn.fetchrow = AsyncMock(return_value={"id": "ci-new"})
+        db = importlib.import_module(module)
+        await db.get_or_create_stub_content_item(mock_conn, "abc123hash", "photo.jpg")
+        args = mock_conn.fetchrow.call_args_list[0][0]
+        assert args[6:9] == ("good", "exempt_media", current_ruleset())

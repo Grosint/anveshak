@@ -63,6 +63,8 @@ export function makeSource(overrides?: Partial<Source>): Source {
     health_error: null,
     last_checked_at: new Date().toISOString(),
     topic_links_count: 1,
+    report_warning_count: 0,
+    discovered: false,
     ...overrides,
   }
 }
@@ -76,6 +78,7 @@ export function makeContentItem(overrides?: Partial<ContentItem>): ContentItem {
     language: 'en',
     credibility_score_at_capture: 75,
     captured_at: new Date().toISOString(),
+    published_at: null,
     backfilled: false,
     ...overrides,
   }

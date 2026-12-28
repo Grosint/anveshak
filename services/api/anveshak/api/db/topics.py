@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from datetime import datetime
 from typing import Any, Optional
 
 import asyncpg
@@ -16,59 +16,18 @@ SQL_INSERT_TOPIC = """
     INSERT INTO topics (
         id, name, keywords, languages, credibility_min, signal_threshold,
         status, clip_categories, scheduled_report_cron, scheduled_report_type,
-        created_at, updated_at, labels, org_id, identifier_signal_threshold
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        created_at, updated_at, labels, org_id, identifier_signal_threshold,
+        is_watch_space, parent_topic_id
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 """
 # Param order: topic_id, name, keywords, languages, credibility_min,
 # signal_threshold, status, clip_categories, scheduled_report_cron,
-# scheduled_report_type, created_at, updated_at, labels_json, org_id,
-# identifier_signal_threshold
-
-SQL_LIST_TOPICS = """
-    SELECT t.id, t.name, t.status, t.signal_threshold, t.credibility_min, t.created_at,
-           (SELECT COUNT(DISTINCT x.id) FROM (
-               SELECT ci.id FROM content_items ci WHERE ci.topic_id = t.id
-               UNION
-               SELECT tci.content_item_id FROM topic_content_items tci WHERE tci.topic_id = t.id
-           ) x) AS content_count,
-           COUNT(DISTINCT sig.id) FILTER (WHERE sig.status = 'new') AS signal_count,
-           (SELECT COUNT(DISTINCT x2.id) FROM (
-               SELECT ci2.id FROM content_items ci2
-               WHERE ci2.topic_id = t.id AND ci2.captured_at >= NOW() - INTERVAL '24 hours'
-               UNION
-               SELECT tci2.content_item_id FROM topic_content_items tci2
-               JOIN content_items ci3 ON ci3.id = tci2.content_item_id
-               WHERE tci2.topic_id = t.id AND ci3.captured_at >= NOW() - INTERVAL '24 hours'
-           ) x2) AS new_content_24h,
-           (SELECT CASE COALESCE(
-               MIN(CASE src.health_status
-                   WHEN 'down' THEN 1
-                   WHEN 'degraded' THEN 2
-                   ELSE 3
-               END), 3)
-               WHEN 1 THEN 'down'
-               WHEN 2 THEN 'degraded'
-               ELSE 'healthy'
-            END
-            FROM topic_sources ts2
-            JOIN sources src ON src.id = ts2.source_id
-            WHERE ts2.topic_id = t.id
-           ) AS worst_source_health,
-           (SELECT MAX(la.captured_at) FROM (
-               SELECT ci4.captured_at FROM content_items ci4 WHERE ci4.topic_id = t.id
-               UNION ALL
-               SELECT ci5.captured_at FROM topic_content_items tci3
-               JOIN content_items ci5 ON ci5.id = tci3.content_item_id
-               WHERE tci3.topic_id = t.id
-           ) la) AS last_activity
-    FROM topics t
-    LEFT JOIN signals sig ON sig.topic_id = t.id
-    GROUP BY t.id
-    ORDER BY t.created_at DESC
-"""
+# scheduled_report_type, created_at, updated_at, labels, org_id,
+# identifier_signal_threshold, is_watch_space, parent_topic_id
 
 SQL_LIST_TOPICS_BY_ORG = """
     SELECT t.id, t.name, t.status, t.signal_threshold, t.credibility_min, t.created_at,
+           t.is_watch_space, t.parent_topic_id,
            (SELECT COUNT(DISTINCT x.id) FROM (
                SELECT ci.id FROM content_items ci WHERE ci.topic_id = t.id
                UNION
@@ -270,10 +229,12 @@ async def insert_topic(
     scheduled_report_cron: Optional[str],
     scheduled_report_type: Optional[str],
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     *,
     org_id: Optional[str] = None,
     identifier_signal_threshold: int = 2,
+    is_watch_space: bool = False,
+    parent_topic_id: Optional[str] = None,
 ) -> None:
     await conn.execute(
         SQL_INSERT_TOPIC,
@@ -289,15 +250,12 @@ async def insert_topic(
         scheduled_report_type,
         now,
         now,
-        labels_json,
+        labels,
         org_id,
         identifier_signal_threshold,
+        is_watch_space,
+        parent_topic_id,
     )
-
-
-async def list_topics(conn: DBConnection) -> list[dict[str, Any]]:
-    rows = await conn.fetch(SQL_LIST_TOPICS)
-    return [dict(r) for r in rows]
 
 
 async def list_topics_by_org(
@@ -313,17 +271,25 @@ async def verify_topic_access(
     conn: DBConnection,
     topic_id: str,
     user: dict,
-) -> None:
-    """Raise 404 if topic doesn't belong to user's org (unless super-admin)."""
-    from ..auth.rbac import get_user_org, is_super_admin
+) -> str:
+    """Raise 404 unless the topic belongs to the caller's organisation.
 
-    if is_super_admin(user):
-        return
-    row = await conn.fetchrow(SQL_GET_TOPIC_ORG, topic_id)
-    if not row or row["org_id"] != get_user_org(user):
-        from fastapi import HTTPException
+    A caller with no organisation, the super-admin included, is refused
+    before the read: it reads no organisation's data (issue #86). Returns
+    the caller's organisation, which is then the topic's too.
+    """
+    from fastapi import HTTPException
 
+    from ..auth.rbac import get_user_org
+
+    org_id = get_user_org(user)
+    if not org_id:
         raise HTTPException(status_code=404, detail="Topic not found")
+    row = await conn.fetchrow(SQL_GET_TOPIC_ORG, topic_id)
+    if not row or row["org_id"] != org_id:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    return org_id
+    return org_id
 
 
 async def get_topic(conn: DBConnection, topic_id: str) -> dict[str, Any] | None:
@@ -383,6 +349,8 @@ async def get_topic_content(
     sentiment: Optional[str] = None,
     relevance_threshold: Optional[float] = None,
     sort_by: str = "captured_at",
+    date_from: Optional[datetime] = None,
+    date_to: Optional[datetime] = None,
 ) -> list[dict[str, Any]]:
     if has_embedding is True:
         emb_clause = "AND ci.embedding IS NOT NULL"
@@ -415,6 +383,20 @@ async def get_topic_content(
     params.append(threshold)
     next_param += 1
 
+    # Rule: an analyst filtering by date means when it was said, not when we
+    # collected it. published_at is NULL for anything the platform gave no
+    # timestamp for, so fall back to captured_at and keep those items reachable.
+    date_clauses: list[str] = []
+    if date_from is not None:
+        date_clauses.append(f"AND COALESCE(ci.published_at, ci.captured_at) >= ${next_param}")
+        params.append(date_from)
+        next_param += 1
+    if date_to is not None:
+        date_clauses.append(f"AND COALESCE(ci.published_at, ci.captured_at) <= ${next_param}")
+        params.append(date_to)
+        next_param += 1
+    date_clause = "\n              ".join(date_clauses)
+
     if sentiment == "positive":
         sentiment_clause = "AND (ci.labels->'sentiment'->>'compound')::float >= 0.05"
     elif sentiment == "negative":
@@ -436,7 +418,7 @@ async def get_topic_content(
     # Use a CTE to dedup on clean_hash — show newest item per unique clean_hash,
     # with a count of how many duplicates were collapsed.
     # Safe despite the f-string: every {..._clause} is an internal literal
-    # assembled above, never user input. User values are bind params ($1...$4).
+    # assembled above, never user input. User values are bind params throughout.
     sql = f"""
         WITH all_items AS (
             SELECT ci.id,
@@ -447,9 +429,12 @@ async def get_topic_content(
                    ci.language,
                    ci.credibility_score_at_capture,
                    ci.captured_at,
+                   ci.published_at,
                    ci.clean_hash,
                    ci.labels,
                    ci.topic_relevance_score,
+                   ci.content_quality,
+                   ci.quality_gate,
                    s.name AS source_name,
                    s.platform,
                    FALSE AS backfilled
@@ -461,6 +446,7 @@ async def get_topic_content(
               {platform_clause}
               {relevance_clause}
               {sentiment_clause}
+              {date_clause}
 
             UNION ALL
 
@@ -472,9 +458,12 @@ async def get_topic_content(
                    ci.language,
                    ci.credibility_score_at_capture,
                    ci.captured_at,
+                   ci.published_at,
                    ci.clean_hash,
                    ci.labels,
                    ci.topic_relevance_score,
+                   ci.content_quality,
+                   ci.quality_gate,
                    s.name AS source_name,
                    s.platform,
                    TRUE AS backfilled
@@ -487,12 +476,14 @@ async def get_topic_content(
               {platform_clause}
               {relevance_clause}
               {sentiment_clause}
+              {date_clause}
         ),
         deduped AS (
             SELECT DISTINCT ON (COALESCE(clean_hash, id))
                    id, url, title, clean_text, translated_text,
                    language, credibility_score_at_capture, captured_at,
-                   clean_hash, labels, topic_relevance_score,
+                   published_at, clean_hash, labels, topic_relevance_score,
+                   content_quality, quality_gate,
                    source_name, platform, backfilled
             FROM all_items
             ORDER BY COALESCE(clean_hash, id), captured_at DESC
@@ -508,9 +499,12 @@ async def get_topic_content(
             ) dup ON COALESCE(d.clean_hash, d.id) = dup.hash_key
         )
         SELECT id, url, title, clean_text, translated_text,
-               language, credibility_score_at_capture, captured_at,
+               language, credibility_score_at_capture, captured_at, published_at,
                source_name, platform, backfilled, duplicate_count, labels,
                topic_relevance_score,
+               -- With include_low_quality an analyst sees hidden items, and
+               -- the gate says why each one is hidden (ADR 0011).
+               content_quality, quality_gate,
                EXISTS (
                    SELECT 1 FROM media_assets ma
                    JOIN vision_results vr ON vr.media_asset_id = ma.id
@@ -525,10 +519,6 @@ async def get_topic_content(
     for r in rows:
         d = dict(r)
         labels = d.pop("labels", None) or {}
-        if isinstance(labels, str):
-            labels = json.loads(labels)
-        if not isinstance(labels, dict):
-            labels = {}
         d["sentiment"] = labels.get("sentiment")
         d["keywords"] = labels.get("keywords", [])
         d["scam_template"] = labels.get("scam_template")
@@ -731,11 +721,9 @@ async def get_cluster_content(
             d["similarity_score"] = round(float(d["similarity_score"]), 4)
             d["relevance_tier"] = _relevance_tier(d["similarity_score"])
         # Extract sentiment from labels JSONB
-        raw_labels = d.pop("labels", None)
-        if raw_labels:
-            labels = json.loads(raw_labels) if isinstance(raw_labels, str) else raw_labels
-            if isinstance(labels, dict) and "sentiment" in labels:
-                d["sentiment"] = labels["sentiment"]
+        labels = d.pop("labels", None) or {}
+        if "sentiment" in labels:
+            d["sentiment"] = labels["sentiment"]
         results.append(d)
     return results
 

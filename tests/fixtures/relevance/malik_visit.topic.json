@@ -1,0 +1,9 @@
+{
+  "name": "Musadik Malik India visit",
+  "keywords": [
+    "Musadik Malik",
+    "Pakistan minister Delhi visit",
+    "SCO Civilisational Dialogue Forum"
+  ],
+  "provenance": "A narrow named-subject Topic labelled on the 311 items of india_pakistan_border_fulltext (frozen in d633959), the corpus already collected: full clean_text from the local RSS stack (BBC Hindi, NDTV, The Hindu, India Express), the live DB on 2026-11-22 and the pre-reset backup of 2026-11-21, deduplicated by URL. An item is relevant when it reports Pakistani minister Musadik Malik's November 2026 visit to Delhi or the SCO Civilisational Dialogue Forum he attended. Hindi translated_text is the whole stored translation."
+}

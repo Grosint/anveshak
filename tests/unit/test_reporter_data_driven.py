@@ -788,3 +788,21 @@ class TestTimestampFormatting:
         assert ".346960" not in html
         # Should contain formatted date
         assert "22 Jun 2026" in html or "2026-06-22" in html
+
+
+class TestSentimentTrendKey:
+    """The trend reads the key analyse_content writes: labels.sentiment.compound."""
+
+    def test_reads_nested_compound(self):
+        from anveshak.reporter.db import SQL_REPORT_SENTIMENT_TREND
+
+        assert "labels->'sentiment'->>'compound'" in SQL_REPORT_SENTIMENT_TREND
+        assert "sentiment_compound" not in SQL_REPORT_SENTIMENT_TREND
+
+    def test_analyst_writes_nested_compound(self):
+        import inspect
+
+        from anveshak.analyst import jobs
+
+        source = inspect.getsource(jobs)
+        assert '"sentiment": {' in source and '"compound": sentiment.compound' in source

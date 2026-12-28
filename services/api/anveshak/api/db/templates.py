@@ -24,6 +24,7 @@ SQL_GET_TEMPLATE = """
            severity, legal_sections, is_builtin, is_active, created_at
     FROM scam_templates
     WHERE id = $1
+      AND (org_id IS NULL OR org_id = $2)
 """
 
 SQL_LIST_TOPIC_TEMPLATES = """
@@ -54,14 +55,18 @@ SQL_UNLINK_TEMPLATE = """
 
 async def list_templates(
     conn: DBConnection,
-    org_id: str | None = None,
+    *,
+    org_id: str,
 ) -> list[dict[str, Any]]:
     rows = await conn.fetch(SQL_LIST_TEMPLATES, org_id)
     return [dict(r) for r in rows]
 
 
-async def get_template(conn: DBConnection, template_id: str) -> dict[str, Any] | None:
-    row = await conn.fetchrow(SQL_GET_TEMPLATE, template_id)
+async def get_template(
+    conn: DBConnection, template_id: str, *, org_id: str
+) -> dict[str, Any] | None:
+    """A built-in template, or one of the caller's organisation's own."""
+    row = await conn.fetchrow(SQL_GET_TEMPLATE, template_id, org_id)
     return dict(row) if row else None
 
 

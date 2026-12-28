@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import warnings
 
-import asyncpg
 import pytest
+from anveshak.db import create_db_pool
 
 from tests.conftest import POSTGRES_URL
 
@@ -35,11 +35,11 @@ async def _leak_detector():
     """Post-session check: warn if integration tests leaked data into DB."""
     yield
     try:
-        conn = await asyncpg.connect(POSTGRES_URL)
+        pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=1)
     except Exception:
         return  # DB not available — skip check
     try:
-        count = await conn.fetchval(
+        count = await pool.fetchval(
             "SELECT COUNT(*) FROM topics WHERE "
             "name LIKE 'Test Topic %' OR name LIKE '%Test Topic' "
             "OR name LIKE 'Signal Test %' OR name LIKE 'E2E Validation%'"
@@ -51,4 +51,4 @@ async def _leak_detector():
                 stacklevel=1,
             )
     finally:
-        await conn.close()
+        await pool.close()

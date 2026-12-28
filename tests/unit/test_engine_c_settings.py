@@ -65,6 +65,9 @@ class TestEngineCSettingsGuardExtraction:
             "topic_keywords": ["test"],
             "topic_relevance_threshold": None,
             "platform": "web",
+            "content_quality": "good",
+            "quality_gate": "passed",
+            "already_analysed": False,
         }
 
         conn = AsyncMock()
@@ -81,7 +84,6 @@ class TestEngineCSettingsGuardExtraction:
         pool.acquire = MagicMock(return_value=acq)
 
         with (
-            patch(f"{_JOBS}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_JOBS}.detect_language", return_value="en"),
             patch(f"{_JOBS}.needs_translation", return_value=False),
             patch(f"{_JOBS}.is_model_loaded", return_value=True),
@@ -97,7 +99,7 @@ class TestEngineCSettingsGuardExtraction:
             ),
             patch(f"{_JOBS}.extract_keywords", return_value=[]),
             patch(f"{_JOBS}.compute_entity_minhash", return_value=None),
-            patch(f"{_JOBS}.extract_identifiers") as mock_extract,
+            patch(f"{_JOBS}.extract_identifiers_from") as mock_extract,
             patch(f"{_JOBS}.match_templates") as mock_match,
             patch(f"{_JOBS}.settings") as mock_settings,
             patch(f"{_JOBS}.analyst_nlp_jobs_total"),

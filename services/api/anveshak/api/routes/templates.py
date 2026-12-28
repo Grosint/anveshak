@@ -5,7 +5,7 @@ from __future__ import annotations
 from anveshak.db import DBConnection
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from ..auth.rbac import get_user_org, require_role
+from ..auth.rbac import require_org_context, require_role
 from ..db import templates as tpl_db
 from ..db import topics as topics_db
 from ..db.pool import get_db
@@ -21,10 +21,9 @@ router = APIRouter(tags=["templates"])
 @router.get("/api/v1/templates")
 async def list_templates(
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("viewer", "analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ) -> list[dict]:
-    org_id = get_user_org(user)
-    return await tpl_db.list_templates(db, org_id=org_id)
+    return await tpl_db.list_templates(db, org_id=require_org_context(user))
 
 
 # ---------------------------------------------------------------------------
@@ -36,9 +35,9 @@ async def list_templates(
 async def get_template(
     template_id: str,
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("viewer", "analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ) -> dict:
-    row = await tpl_db.get_template(db, template_id)
+    row = await tpl_db.get_template(db, template_id, org_id=require_org_context(user))
     if row is None:
         raise HTTPException(status_code=404, detail="Template not found")
     return row
@@ -53,7 +52,7 @@ async def get_template(
 async def list_topic_templates(
     topic_id: str,
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("viewer", "analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ) -> list[dict]:
     await topics_db.verify_topic_access(db, topic_id, user)
     return await tpl_db.list_topic_templates(db, topic_id)
@@ -75,7 +74,7 @@ async def link_template(
     user: dict = Depends(require_role("analyst", "admin")),
 ) -> dict:
     await topics_db.verify_topic_access(db, topic_id, user)
-    tpl = await tpl_db.get_template(db, template_id)
+    tpl = await tpl_db.get_template(db, template_id, org_id=require_org_context(user))
     if tpl is None:
         raise HTTPException(status_code=404, detail="Template not found")
     await tpl_db.link_template(db, topic_id, template_id)

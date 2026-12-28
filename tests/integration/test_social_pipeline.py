@@ -95,7 +95,7 @@ class TestIngestRawItem:
         from unittest.mock import ANY
 
         mock_arq_pool.enqueue_job.assert_called_once_with(
-            "analyse_content", ANY, _queue_name="arq:analyst"
+            "analyse_content", ANY, _job_id=ANY, _queue_name="arq:analyst"
         )
 
     @pytest.mark.asyncio

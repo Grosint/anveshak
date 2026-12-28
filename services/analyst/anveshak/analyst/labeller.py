@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 import asyncpg
 import httpx
 import structlog
+from anveshak.llm import LLMOutputTruncatedError, generate
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .settings import settings
@@ -71,7 +72,7 @@ topic_info AS (
     WHERE nc.id = $1
 )
 SELECT 'texts' AS section, text AS val1, NULL AS val2, NULL AS val3,
-       item_labels::text AS val4, NULL::bigint AS val5,
+       item_labels AS val4, NULL::bigint AS val5,
        NULL::timestamptz AS val6, NULL::timestamptz AS val7
 FROM sample_texts
 UNION ALL
@@ -182,21 +183,16 @@ def parse_context_rows(rows: list[dict]) -> ClusterContext:
             if text:
                 ctx.texts.append(text)
             # Extract scam_template and identifiers from labels JSONB
-            labels_raw = row.get("val4")
-            if labels_raw:
-                try:
-                    labels = json.loads(labels_raw) if isinstance(labels_raw, str) else labels_raw
-                    if isinstance(labels, dict):
-                        tmpl = labels.get("scam_template")
-                        if tmpl:
-                            template_set.add(tmpl)
-                        idents = labels.get("identifiers")
-                        if isinstance(idents, dict):
-                            for id_type, values in idents.items():
-                                if isinstance(values, list):
-                                    id_counter[id_type] += len(values)
-                except (json.JSONDecodeError, TypeError):
-                    pass
+            labels = row.get("val4")
+            if isinstance(labels, dict):
+                tmpl = labels.get("scam_template")
+                if tmpl:
+                    template_set.add(tmpl)
+                idents = labels.get("extracted_identifiers")
+                if isinstance(idents, dict):
+                    for id_type, values in idents.items():
+                        if isinstance(values, list):
+                            id_counter[id_type] += len(values)
 
         elif section == "entity":
             entity_type = row["val1"] or ""
@@ -317,18 +313,13 @@ async def call_ollama_label(prompt: str) -> str:
     Model and host come from settings — never hardcoded (hardware rule).
     Timeout: 300s for cluster labelling.
     """
-    async with httpx.AsyncClient(timeout=300.0) as client:
-        resp = await client.post(
-            f"{settings.ollama_host}/api/generate",
-            json={
-                "model": settings.ollama_model,
-                "prompt": prompt,
-                "stream": False,
-                "options": {"num_predict": settings.llm_max_tokens},
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()["response"]
+    return await generate(
+        prompt,
+        local_model=settings.ollama_model,
+        local_host=settings.ollama_host,
+        local_timeout_s=300,
+        local_options={"num_predict": settings.llm_label_max_tokens},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -362,20 +353,26 @@ def fallback_label(
     topic_name: str = "",
     scam_templates: list[str] | None = None,
 ) -> str:
-    """Fallback label when Ollama fails — template-driven, never NULL (criteria 2.8).
+    """Fallback label when the LLM fails. Template-driven, never NULL (criteria 2.8).
 
-    Priority: scam template > topic + entities > entities only > unclassified.
+    The cluster's own content leads and the topic name comes last: every
+    cluster in a topic shares the topic name, so a label that opens with it
+    makes a list of clusters unreadable. Order: scam template, then
+    entities, then the topic name.
     """
-    if scam_templates:
-        template = scam_templates[0].replace("_", " ").title()
-        if topic_name:
-            return f"{template}: {topic_name}"
-        return template
-    if top_entities and topic_name:
-        return f"{topic_name}: {', '.join(top_entities[:2])}"
-    if top_entities:
+    template = scam_templates[0].replace("_", " ").title() if scam_templates else ""
+    if template and top_entities:
+        lead = f"{template}: {', '.join(top_entities[:2])}"
+    elif template:
+        lead = template
+    elif top_entities and topic_name:
+        lead = ", ".join(top_entities[:2])
+    elif top_entities:
+        # No topic to anchor the entities, so say what they are doing.
         return f"Activity: {', '.join(top_entities[:3])}"
-    return "Unclassified cluster"
+    else:
+        return "Unclassified cluster"
+    return f"{lead} - {topic_name}" if topic_name else lead
 
 
 # ---------------------------------------------------------------------------
@@ -447,16 +444,28 @@ async def generate_label_for_cluster(cluster_id: str, pool: asyncpg.Pool) -> str
             label = parsed.label
             summary = parsed.summary or None
             log.info(
-                "labeller.ollama_success",
+                "labeller.llm_success",
                 cluster_id=cluster_id,
                 label=label,
                 summary=summary[:80] if summary else None,
                 confidence=parsed.confidence,
             )
+        except LLMOutputTruncatedError as exc:
+            # Caught before the parse branch: LLMOutputTruncatedError is a
+            # ValueError, and a cut-off answer is a budget problem, not
+            # invalid JSON from the model.
+            label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
+            log.warning(
+                "labeller.llm_truncated",
+                cluster_id=cluster_id,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+                fallback=label,
+            )
         except (httpx.HTTPError, httpx.TimeoutException) as exc:
             label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
             log.warning(
-                "labeller.ollama_http_error",
+                "labeller.llm_http_error",
                 cluster_id=cluster_id,
                 error=str(exc),
                 fallback=label,
@@ -464,7 +473,7 @@ async def generate_label_for_cluster(cluster_id: str, pool: asyncpg.Pool) -> str
         except (ValidationError, ValueError, KeyError) as exc:
             label = fallback_label(top_entities, ctx.topic_name, ctx.scam_templates or None)
             log.warning(
-                "labeller.ollama_parse_error",
+                "labeller.llm_parse_error",
                 cluster_id=cluster_id,
                 error=str(exc),
                 fallback=label,

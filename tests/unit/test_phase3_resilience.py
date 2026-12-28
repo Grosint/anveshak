@@ -150,8 +150,10 @@ class TestCreatePoolWithRetry:
         from services.api.anveshak.api.db.pool import create_pool_with_retry
 
         mock_pool = MagicMock()
-        with patch("services.api.anveshak.api.db.pool.asyncpg") as mock_asyncpg:
-            mock_asyncpg.create_pool = AsyncMock(return_value=mock_pool)
+        with patch(
+            "services.api.anveshak.api.db.pool.create_db_pool", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_pool
             pool = await create_pool_with_retry(
                 "postgresql://test:test@localhost/test",
                 max_retries=3,
@@ -166,10 +168,10 @@ class TestCreatePoolWithRetry:
         from services.api.anveshak.api.db.pool import create_pool_with_retry
 
         mock_pool = MagicMock()
-        with patch("services.api.anveshak.api.db.pool.asyncpg") as mock_asyncpg:
-            mock_asyncpg.create_pool = AsyncMock(
-                side_effect=[ConnectionError("refused"), mock_pool]
-            )
+        with patch(
+            "services.api.anveshak.api.db.pool.create_db_pool", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.side_effect = [ConnectionError("refused"), mock_pool]
             pool = await create_pool_with_retry(
                 "postgresql://test:test@localhost/test",
                 max_retries=3,
@@ -177,15 +179,17 @@ class TestCreatePoolWithRetry:
             )
 
         assert pool is mock_pool
-        assert mock_asyncpg.create_pool.await_count == 2
+        assert mock_create.await_count == 2
 
     @pytest.mark.asyncio
     async def test_raises_after_max_retries(self):
         """If all retries fail, raise the last exception."""
         from services.api.anveshak.api.db.pool import create_pool_with_retry
 
-        with patch("services.api.anveshak.api.db.pool.asyncpg") as mock_asyncpg:
-            mock_asyncpg.create_pool = AsyncMock(side_effect=ConnectionError("refused"))
+        with patch(
+            "services.api.anveshak.api.db.pool.create_db_pool", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.side_effect = ConnectionError("refused")
             with pytest.raises(ConnectionError):
                 await create_pool_with_retry(
                     "postgresql://test:test@localhost/test",
@@ -193,7 +197,7 @@ class TestCreatePoolWithRetry:
                     backoff_base=0.01,
                 )
 
-        assert mock_asyncpg.create_pool.await_count == 2
+        assert mock_create.await_count == 2
 
 
 # ===================================================================
@@ -202,7 +206,7 @@ class TestCreatePoolWithRetry:
 
 
 class TestScraperPDFDetection:
-    """Scraper must detect PDF URLs and use fetch_pdf_text."""
+    """Scraper must detect PDF URLs and read them with fetch_pdf_document."""
 
     def test_is_pdf_url_function_exists(self):
         """is_pdf_url helper must exist in scraper fetch module."""

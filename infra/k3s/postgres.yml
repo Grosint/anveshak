@@ -31,6 +31,12 @@ spec:
       containers:
         - name: postgres
           image: pgvector/pgvector:pg16
+          # Sized for the 2Gi limit below, as compose.prod.yml is (#83).
+          args:
+            - "-c"
+            - "shared_buffers=512MB"
+            - "-c"
+            - "effective_cache_size=1536MB"
           ports:
             - containerPort: 5432
           env:
@@ -46,6 +52,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            # The container runtime's default 64MB /dev/shm is too small for
+            # parallel queries and VACUUM.
+            - name: dshm
+              mountPath: /dev/shm
           resources:
             requests:
               memory: 512Mi
@@ -54,13 +64,18 @@ spec:
               memory: 2Gi
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "anveshak"]
+              # Over TCP: the init server on a fresh volume listens on the socket only.
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "anveshak"]
             initialDelaySeconds: 10
             periodSeconds: 10
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: postgres-data
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
 ---
 apiVersion: v1
 kind: Service

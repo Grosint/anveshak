@@ -12,8 +12,8 @@ import uuid
 from datetime import UTC, datetime
 
 import asyncpg
-import httpx
 import structlog
+from anveshak.llm import CloudProviderRefusedError, LLMOutputTruncatedError, generate
 from anveshak.models.base import Labels
 from anveshak.models.catalog import SourceSuggestion
 from pydantic import ValidationError
@@ -22,7 +22,8 @@ from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012).
+LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 SQL_GET_TOPIC = "SELECT name, keywords FROM topics WHERE id = $1"
 
@@ -124,18 +125,13 @@ def parse_llm_suggestions(raw_response: str) -> list[SourceSuggestion] | None:
 
 async def call_ollama(prompt: str) -> str:
     """Call local Ollama for LLM inference (AGENTS.md rule 10: localhost only)."""
-    async with httpx.AsyncClient(timeout=300) as client:
-        resp = await client.post(
-            f"{settings.ollama_host}/api/generate",
-            json={
-                "model": settings.ollama_model,
-                "prompt": prompt,
-                "stream": False,
-                "options": {"num_predict": 2048},
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()["response"]
+    return await generate(
+        prompt,
+        local_model=settings.ollama_model,
+        local_host=settings.ollama_host,
+        local_timeout_s=300,
+        local_options={"num_predict": settings.llm_discovery_max_tokens},
+    )
 
 
 async def suggest_source_types_job(ctx: dict, topic_id: str) -> int:
@@ -173,8 +169,22 @@ async def suggest_source_types(
         # Call LLM
         try:
             raw_response = await call_ollama(prompt)
+        except CloudProviderRefusedError:
+            # A deterministic configuration error, not a transient LLM
+            # failure. Swallowing it returns zero suggestions and looks like
+            # a quiet model rather than a misconfiguration.
+            raise
+        except LLMOutputTruncatedError as exc:
+            log.warning(
+                "llm_discovery.truncated",
+                topic_id=topic_id,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+                max_tokens=settings.llm_discovery_max_tokens,
+            )
+            return 0
         except Exception as exc:
-            log.error("llm_discovery.ollama_error", error=str(exc))
+            log.error("llm_discovery.llm_error", error=str(exc))
             return 0
 
         # Parse and validate
@@ -200,10 +210,10 @@ async def suggest_source_types(
                 topic_id,
                 domain_handle,
                 ss.platform,
-                0.5,  # LLM suggestions get moderate confidence
-                json.dumps(evidence),
+                settings.llm_discovery_confidence,
+                evidence,
                 now,
-                LABELS_JSON,
+                LABELS,
             )
             count += 1
 

@@ -4,8 +4,10 @@ import { CredibilityBadge } from './CredibilityBadge'
 import { SentimentBadge } from './SentimentBadge'
 import { PlatformBadge } from './PlatformBadge'
 import { Badge } from '../ui/Badge'
-import { formatDistanceToNow } from 'date-fns'
+import { format, formatDistanceToNow } from 'date-fns'
 import { visionApi } from '../../api/vision'
+import { contentDisplayText, feedTimestamp, qualityGateLabel } from '../../lib/domain'
+import { externalHref } from '../../lib/url'
 
 interface ContentCardProps {
   item: ContentItem
@@ -33,9 +35,10 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
     }
   }
 
-  const displayTitle = item.title || (item.translated_text ?? item.clean_text)
-  const displayBody = item.title ? (item.translated_text ?? item.clean_text) : null
+  const { headline, excerpt, hasText } = contentDisplayText(item)
   const dupCount = (item.duplicate_count ?? 1) - 1
+  // The feed filters on publication time, so the card leads with it.
+  const timestamp = feedTimestamp(item)
 
   return (
     <article
@@ -48,6 +51,11 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
     >
       {/* Top row: badges */}
       <div className="flex items-center gap-2 flex-wrap mb-2">
+        {item.content_quality === 'low_quality' && (
+          <Badge variant="warning" className="text-[10px]">
+            Hidden: {qualityGateLabel(item.quality_gate)}
+          </Badge>
+        )}
         {item.platform && <PlatformBadge platform={item.platform} />}
         <CredibilityBadge score={item.credibility_score_at_capture} />
         {item.sentiment && <SentimentBadge compound={item.sentiment.compound} />}
@@ -88,15 +96,21 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
         )}
       </div>
 
-      {/* Title — primary display */}
-      <p className="text-sm text-text-primary font-medium line-clamp-2 group-hover:text-white transition-colors">
-        {displayTitle}
+      {/* Headline - the title, else the text, else a placeholder */}
+      <p
+        className={
+          hasText
+            ? 'text-sm text-text-primary font-medium line-clamp-2 group-hover:text-white transition-colors'
+            : 'text-sm italic text-text-muted line-clamp-2'
+        }
+      >
+        {headline}
       </p>
 
-      {/* Body excerpt — secondary, only shown when title is available */}
-      {displayBody && (
+      {/* Excerpt - secondary, only shown under a real title */}
+      {excerpt && (
         <p className="text-xs text-text-muted mt-1 line-clamp-2">
-          {displayBody}
+          {excerpt}
         </p>
       )}
 
@@ -118,7 +132,7 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
       <div className="flex items-center justify-between mt-3 text-xs text-text-muted">
         <div className="flex items-center gap-2">
           <a
-            href={item.url}
+            href={externalHref(item.url)}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
@@ -129,7 +143,7 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
           </a>
           {isYouTubeVideo && (
             <button
-              onClick={handleAnalyseVideo}
+              onClick={(e) => { void handleAnalyseVideo(e) }}
               disabled={analyseStatus !== 'idle'}
               className="text-[10px] font-medium px-2 py-0.5 rounded border transition-colors disabled:opacity-50
                 text-anveshak-accent border-anveshak-accent/30 hover:bg-anveshak-accent/10"
@@ -141,7 +155,9 @@ export function ContentCard({ item, onClick }: ContentCardProps) {
             </button>
           )}
         </div>
-        <span>{formatDistanceToNow(new Date(item.captured_at), { addSuffix: true })}</span>
+        <span title={`Collected ${format(new Date(item.captured_at), 'dd MMM yyyy HH:mm')}`}>
+          {`${timestamp.label} ${formatDistanceToNow(new Date(timestamp.iso), { addSuffix: true })}`}
+        </span>
       </div>
     </article>
   )

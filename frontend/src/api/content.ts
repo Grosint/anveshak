@@ -18,6 +18,9 @@ export interface ContentItem {
   language: string
   credibility_score_at_capture: number
   captured_at: string
+  // When the platform said it was published. NULL means the platform gave no
+  // timestamp, which is not the same as it being published when we collected it.
+  published_at?: string | null
   backfilled: boolean
   duplicate_count?: number
   sentiment?: SentimentScore | null
@@ -28,6 +31,10 @@ export interface ContentItem {
   template_confidence?: number | null
   // Vision analysis indicator (from content list SQL)
   has_vision?: boolean
+  // The verdict decided at insert, and the rule that decided it (ADR 0011).
+  // A low_quality item reaches the feed only when include_low_quality is set.
+  content_quality?: 'good' | 'low_quality'
+  quality_gate?: string | null
   // Detail-only fields (GET /api/v1/content/{id})
   source_name?: string
   platform?: string
@@ -58,13 +65,25 @@ export interface ContentFilters {
   has_embedding?: boolean
   sentiment?: 'positive' | 'negative' | 'neutral'
   sort_by?: 'captured_at' | 'relevance'
+  // Show items hidden by the quality verdict, each with the gate that hid it.
+  include_low_quality?: boolean
 }
 
 export const contentApi = {
-  list: (topicId: string, offset = 0, limit = 50, sentiment?: string, sort_by?: string) =>
+  // Date bounds go to the server so they filter the topic, not the loaded page.
+  // The server reads them as publication time, falling back to capture time.
+  list: (topicId: string, offset = 0, limit = 50, filters: ContentFilters = {}) =>
     api
       .get<ContentItem[]>(`/api/v1/topics/${topicId}/content`, {
-        params: { offset, limit, ...(sentiment ? { sentiment } : {}), ...(sort_by ? { sort_by } : {}) },
+        params: {
+          offset,
+          limit,
+          ...(filters.sentiment ? { sentiment: filters.sentiment } : {}),
+          ...(filters.sort_by ? { sort_by: filters.sort_by } : {}),
+          ...(filters.date_from ? { date_from: filters.date_from } : {}),
+          ...(filters.date_to ? { date_to: filters.date_to } : {}),
+          ...(filters.include_low_quality ? { include_low_quality: true } : {}),
+        },
       })
       .then((r) => r.data),
 

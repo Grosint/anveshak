@@ -68,6 +68,22 @@ groups:
             5 failures per minute for 5 consecutive minutes.
             Check worker logs for root cause.
 
+      # #70 - a job waited past its TTL in the queue and never ran. Its work
+      # is lost until something re-enqueues it, so any expiry is worth a look.
+      - alert: ArqJobsExpiring
+        expr: >
+          sum(increase(arq_jobs_expired_total[15m])) by (queue) > 0
+        for: 0m
+        labels:
+          severity: warning
+          platform: anveshak
+        annotations:
+          summary: "ARQ jobs expiring unrun in {{ $labels.queue }}"
+          description: >
+            Jobs in {{ $labels.queue }} waited past their expiry and were
+            dropped without running. The worker is not keeping up with the
+            enqueue rate. Check queue depth and duplicate enqueues.
+
   - name: anveshak.nlp_performance
     rules:
       # 8G.5 — NLP processing p95 latency too high
@@ -209,6 +225,82 @@ groups:
             Check that Promtail is running and can reach the Docker socket.
             Services may still be logging to stdout but logs are not being
             shipped to Loki for search or alerting.
+
+  - name: anveshak.redis
+    rules:
+      # Redis runs maxmemory-policy noeviction, so a full Redis refuses writes
+      # with an OOM error: ARQ enqueues fail and quota counters stop moving.
+      # This warns while there is still room. The ratio comes first so $value
+      # is the ratio. The > 0 guard drops a Redis with no maxmemory set.
+      # See docs/redis_connection_plan.md section 2.1.
+      - alert: RedisMemoryHigh
+        expr: >
+          redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+          and redis_memory_max_bytes > 0
+        for: 5m
+        labels:
+          severity: warning
+          platform: anveshak
+        annotations:
+          summary: "Redis memory above 85% of maxmemory"
+          description: >
+            Redis is using {{ $value | humanizePercentage }} of maxmemory.
+            Under noeviction it refuses writes once full, so ARQ enqueues and
+            quota counter updates start failing. Check queue depth and any
+            cache key written without a TTL.
+
+      # Under noeviction this counter never moves. Any eviction means the
+      # policy drifted, and the X read counter (rule 11) or a queued ARQ job
+      # may already be gone.
+      - alert: RedisKeysEvicted
+        expr: >
+          increase(redis_evicted_keys_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          platform: anveshak
+        annotations:
+          summary: "Redis evicted keys"
+          description: >
+            Redis evicted keys in the last 5 minutes. It should run
+            maxmemory-policy noeviction and never evict. Run
+            CONFIG GET maxmemory-policy, and check whether the X monthly read
+            counter or queued ARQ jobs were lost.
+
+      # The failure noeviction introduces: Redis is full and has started
+      # refusing writes. ARQ enqueues fail and the X spend guard raises, so X
+      # collection stops (fail closed). Free memory or raise maxmemory.
+      - alert: RedisWritesRefused
+        expr: >
+          increase(redis_errors_total{err="OOM"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          platform: anveshak
+        annotations:
+          summary: "Redis is refusing writes: out of memory"
+          description: >
+            Redis refused {{ $value | humanize }} writes with OOM in the last
+            5 minutes. Under noeviction a full Redis rejects writes, so ARQ
+            enqueues fail and X collection stops. Check queue depth and any
+            cache key written without a TTL, then free memory or raise maxmemory.
+
+      # Every rule above goes quiet when the exporter or Redis is down.
+      # AnveshakServiceDown does not cover it: that matches job=~"anveshak.*"
+      # and this scrape job is named redis.
+      - alert: RedisMetricsDown
+        expr: >
+          up{job="redis"} == 0 or redis_up == 0
+        for: 2m
+        labels:
+          severity: critical
+          platform: anveshak
+        annotations:
+          summary: "Redis or its exporter is down"
+          description: >
+            Prometheus cannot read Redis metrics. Either Redis is down, or
+            redis-exporter cannot reach it. The Redis memory and eviction
+            alerts cannot fire until this clears.
 
   # anveshak.ollama — removed: Ollama does not expose /metrics endpoint.
   # Re-enable if Ollama adds native Prometheus metrics support.

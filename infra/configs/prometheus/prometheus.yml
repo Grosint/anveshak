@@ -7,7 +7,11 @@ global:
   scrape_timeout: 10s
   external_labels:
     platform: anveshak
-    environment: ${ENVIRONMENT:-production}
+    # Prometheus expands ${VAR} in external labels, but not the ${VAR:-default}
+    # form, which rendered as an empty label. The default lives in compose,
+    # which passes ENVIRONMENT to this container. Grafana separates preprod
+    # from production on this label (ADR 0010).
+    environment: ${ENVIRONMENT}
 
 # Alerting rules (8G)
 rule_files:
@@ -74,6 +78,53 @@ scrape_configs:
       - source_labels: [__address__]
         target_label: instance
         replacement: report-worker
+
+  # ARQ workers - job outcomes counted in the worker process, including
+  # arq_jobs_expired_total and arq_jobs_failed_total (#70)
+  - job_name: anveshak_scrape_web_worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["scrape-web-worker:8001"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: scrape-web-worker
+
+  - job_name: anveshak_scrape_social_worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["scrape-social-worker:8002"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: scrape-social-worker
+
+  # ANALYST_WORKER_REPLICAS can run several of these. DNS discovery scrapes
+  # each replica; a static target would reach one and undercount.
+  - job_name: anveshak_analyse_worker
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: ["analyse-worker"]
+        type: A
+        port: 8004
+
+  - job_name: anveshak_analyse_control_worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["analyse-control-worker:8009"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: analyse-control-worker
+
+  - job_name: anveshak_vision_worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["analyse-vision-worker:8008"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: analyse-vision-worker
 
   # Ollama — no native /metrics endpoint; skip scraping
   # Enable if using a metrics-exporting Ollama fork in future

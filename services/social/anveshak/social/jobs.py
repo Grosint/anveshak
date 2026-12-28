@@ -7,14 +7,16 @@ poll_social_topic: polls all enabled adapters for a given topic.
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 
 import asyncpg
 import structlog
+from anveshak.jobs.observer import observe_arq_outcomes
 from anveshak.logging import configure_logging
+from anveshak.source_health import HealthOutcome, record_outcome
 from anveshak.tracing import configure_tracing
+from prometheus_client import start_http_server
 
 configure_logging("social-worker")
 configure_tracing("social-worker")
@@ -24,7 +26,14 @@ from arq.connections import RedisSettings
 from .adapters.base import AdapterAuthError, AdapterDegradedError, AdapterRateLimitError
 from .circuit_breaker import AdapterCircuitBreaker
 from .ingest import ingest_raw_item
-from .metrics import social_api_calls_total, social_poll_duration_seconds, social_rate_limit_total
+from .metrics import REGISTRY as METRICS_REGISTRY
+from .metrics import (
+    arq_jobs_expired_total,
+    arq_jobs_failed_total,
+    social_api_calls_total,
+    social_poll_duration_seconds,
+    social_rate_limit_total,
+)
 from .settings import settings
 
 log = structlog.get_logger(__name__)
@@ -111,6 +120,16 @@ async def startup(ctx: dict) -> None:
 
     ctx["db_pool"] = await create_db_pool(settings.postgres_url)
     ctx["arq_pool"] = ctx["redis"]  # ARQ passes redis connection in ctx["redis"]
+    # The counters below live in this process, so this process serves them.
+    # The scheduler's /metrics is a different process and never sees them (#70).
+    start_http_server(settings.metrics_port, registry=METRICS_REGISTRY)
+    log.info("social_worker.metrics_server_started", port=settings.metrics_port)
+    # 8A.19 - expired and failed jobs counted and logged (#70)
+    observe_arq_outcomes(
+        WorkerSettings.queue_name,
+        expired_counter=arq_jobs_expired_total,
+        failed_counter=arq_jobs_failed_total,
+    )
 
     # Import adapters here to avoid circular imports
     from .adapters.bluesky import BlueskyAdapter
@@ -237,13 +256,11 @@ async def _fire_adapter_logout_signal(
     signal_id = str(uuid.uuid4())
     now = datetime.now(UTC)
     description = f"{platform.title()} adapter logged out — re-scan QR to resume monitoring"
-    evidence = json.dumps(
-        {
-            "adapter_id": adapter_id,
-            "platform": platform,
-            "reason": reason,
-        }
-    )
+    evidence = {
+        "adapter_id": adapter_id,
+        "platform": platform,
+        "reason": reason,
+    }
     try:
         async with pool.acquire() as conn:
             await conn.execute(
@@ -257,6 +274,63 @@ async def _fire_adapter_logout_signal(
         log.warning("social.adapter_logout_signal_fired", topic_id=topic_id, adapter_id=adapter_id)
     except Exception as exc:
         log.error("social.adapter_logout_signal_failed", error=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Source health from collection
+# ---------------------------------------------------------------------------
+
+
+async def _record_contacted_sources(
+    pool: asyncpg.Pool, source_ids: set[str], *, adapter_id: str
+) -> None:
+    """Record every source this cycle reached as healthy, once each.
+
+    An item from a source is the only per-source evidence an adapter gives:
+    adapters log and skip a channel they cannot read rather than raise, and a
+    channel can be quiet or filtered by keyword with nothing wrong. So a
+    source that yielded nothing keeps the health it had, and an adapter
+    failure (auth, rate limit) is the adapter's circuit breaker's business,
+    never a source's health.
+
+    Never raises: health is enrichment, and the items are already stored.
+    """
+    if not source_ids:
+        return
+    failed: list[str] = []
+    try:
+        async with pool.acquire() as conn:
+            for source_id in sorted(source_ids):
+                try:
+                    transition = await record_outcome(conn, source_id, HealthOutcome.healthy())
+                    if transition is not None and transition.recovered:
+                        log.info(
+                            "social.source_recovered", adapter_id=adapter_id, source_id=source_id
+                        )
+                except Exception as exc:
+                    failed.append(source_id)
+                    log.warning(
+                        "social.health_record_failed",
+                        adapter_id=adapter_id,
+                        source_id=source_id,
+                        error=str(exc),
+                        reason="health is left as it was; the collected items stand",
+                    )
+    except Exception as exc:
+        log.warning(
+            "social.health_record_failed",
+            adapter_id=adapter_id,
+            sources=len(source_ids),
+            error=str(exc),
+            reason="no connection; health is left as it was, the collected items stand",
+        )
+        return
+    log.info(
+        "social.health_recorded",
+        adapter_id=adapter_id,
+        sources=len(source_ids) - len(failed),
+        failed=len(failed),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +385,7 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
         source_handles = [r["url_or_handle"] for r in source_rows]
 
         inserted = 0
+        contacted: set[str] = set()
         import time as _time
 
         _poll_t0 = _time.monotonic()
@@ -325,6 +400,10 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
                         arq_pool,
                         adapter_id,
                         org_id=topic_org_id,
+                        # Only a search adapter may register the account a
+                        # post came from as a source (ADR 0014).
+                        registers_sources=adapter.registers_sources,
+                        contacted_sources=contacted,
                     )
                     if new:
                         inserted += 1
@@ -371,6 +450,9 @@ async def poll_social_topic(ctx: dict, topic_id: str, include_x: bool = True) ->
                 await cb.record_success()
 
         social_poll_duration_seconds.labels(platform=platform).observe(_time.monotonic() - _poll_t0)
+        # After the adapter's own outcome, whatever it was: a source that gave
+        # items before a later failure was still reached.
+        await _record_contacted_sources(db_pool, contacted, adapter_id=adapter_id)
         summary[platform] = inserted
         log.info(
             "social.poll.done",
@@ -419,15 +501,15 @@ async def fetch_source_metadata(
         log.info("social.fetch_metadata.empty", platform=platform, handle=handle)
         return None
 
-    # Store in assessment row
-    import json
-
+    # Store in assessment row. Every adapter returns JSON-safe values
+    # (dates already ISO strings), and the jsonb codec serialises the dict once
+    # (ADR 0012).
     pool = ctx.get("db_pool")
     if pool:
         async with pool.acquire() as conn:
             await conn.execute(
                 "UPDATE source_assessments SET platform_metadata = $1, updated_at = NOW() WHERE id = $2",
-                json.dumps(metadata, default=str),
+                metadata,
                 assessment_id,
             )
         log.info(

@@ -242,7 +242,10 @@ async def assign_tracker(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     await trackers_db.verify_tracker_access(db, tracker_id, user)
-    await trackers_db.update_tracker_assignment(db, tracker_id, req.assigned_to, user["sub"])
+    try:
+        await trackers_db.update_tracker_assignment(db, tracker_id, req.assigned_to, user["sub"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {"status": "ok"}
 
 
@@ -458,7 +461,7 @@ async def generate_tracker_report(
     report_id = str(uuid.uuid4())
     now = datetime.now(UTC)
     time_start = now - timedelta(hours=req.time_window_hours)
-    labels_json = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+    labels = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
     await reports_db.insert_report(
         db,
@@ -469,7 +472,7 @@ async def generate_tracker_report(
         now,
         req.credibility_min,
         now,
-        labels_json,
+        labels,
         tracker_id=tracker_id,
     )
 

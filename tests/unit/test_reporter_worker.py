@@ -6,7 +6,6 @@ Tests real business logic: idempotency, failure paths, markdown building.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -328,30 +327,6 @@ class TestGenerateReport:
 
 
 class TestCheckSourceWarnings:
-    @pytest.mark.asyncio
-    async def test_snapshot_as_string(self):
-        """source_snapshot stored as JSON string -> parsed correctly."""
-        ctx = _make_ctx()
-        snapshot_dict = {"src-1": {"credibility_score": 90.0}}
-        report = {
-            "id": "report-1",
-            "source_snapshot": json.dumps(snapshot_dict),
-        }
-
-        with patch("anveshak.reporter.worker.db") as mock_db:
-            mock_db.fetch_reports_for_warning_check = AsyncMock(return_value=[report])
-            mock_db.fetch_sources_for_snapshot = AsyncMock(
-                return_value={"src-1": {"credibility_score": 90.0, "name": "Source One"}}
-            )
-            mock_db.insert_source_warning = AsyncMock()
-
-            from anveshak.reporter.worker import check_source_warnings
-
-            await check_source_warnings(ctx)
-
-            # No downgrade — same score, so no warning
-            mock_db.insert_source_warning.assert_not_awaited()
-
     @pytest.mark.asyncio
     async def test_snapshot_as_dict(self):
         """source_snapshot already a dict -> works directly."""

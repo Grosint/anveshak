@@ -14,16 +14,18 @@ Design:
 
 from __future__ import annotations
 
-import json
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Any
 
 import asyncpg
 import structlog
+from anveshak.clock import resolve_reference_time
 
 from .metrics import analyst_signals_fired_total
 from .settings import settings
-from .signal_engine import _SIGNAL_TYPE_CROSS_TOPIC, SQL_INSERT_SIGNAL, is_duplicate_signal
+from .signal_engine import _SIGNAL_TYPE_CROSS_TOPIC
+from .signal_writer import SQL_INSERT_SIGNAL, earlier_signal_evidence, is_duplicate_signal
 
 log = structlog.get_logger(__name__)
 
@@ -60,24 +62,49 @@ SQL_CONVERGENT_CLUSTERS = """
 # ---------------------------------------------------------------------------
 
 
-async def check_cross_topic_convergence(pool: asyncpg.Pool) -> int:
+def names_a_new_partner_cluster(cluster_b_id: str, earlier: list[dict[str, Any]]) -> bool:
+    """True when no earlier cross-topic signal on cluster A named cluster B.
+
+    Two clusters converging is one finding. Reporting the same pair again
+    each day would read as a new convergence each time (#73).
+    """
+    return all(e.get("cluster_b_id") != cluster_b_id for e in earlier)
+
+
+async def check_cross_topic_convergence(
+    pool: asyncpg.Pool,
+    reference_time: datetime | None = None,
+) -> int:
     """Detect and signal cross-topic cluster convergence.
 
-    Returns count of signals fired.
+    Returns count of signals fired. reference_time is the time this pass
+    treats as now: it anchors dedup and stamps the Signal, so a convergence
+    found during a Replay carries the date its evidence existed. Defaults to
+    the current time. See ADR 0003.
     """
     threshold = settings.cross_topic_similarity_threshold
     max_pairs = settings.cross_topic_max_pairs
     fired = 0
+    now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
         pairs = await conn.fetch(SQL_CONVERGENT_CLUSTERS, threshold, max_pairs)
 
         for row in pairs:
-            now = datetime.now(UTC)
             cluster_a_id: str = row["cluster_a_id"]
 
-            # Dedup: same cluster_a + signal_type within 24h
-            if await is_duplicate_signal(conn, cluster_a_id, _SIGNAL_TYPE_CROSS_TOPIC):
+            # Dedup: same cluster_a + signal_type within 24h of the reference
+            if await is_duplicate_signal(conn, cluster_a_id, _SIGNAL_TYPE_CROSS_TOPIC, now):
+                continue
+            earlier = await earlier_signal_evidence(
+                conn, cluster_a_id, _SIGNAL_TYPE_CROSS_TOPIC, now
+            )
+            if not names_a_new_partner_cluster(row["cluster_b_id"], earlier):
+                log.debug(
+                    "convergence.unchanged_evidence_skipped",
+                    cluster_a=cluster_a_id,
+                    cluster_b=row["cluster_b_id"],
+                )
                 continue
 
             signal_id = str(uuid.uuid4())
@@ -91,15 +118,13 @@ async def check_cross_topic_convergence(pool: asyncpg.Pool) -> int:
                 f"and '{label_b}' (topic {row['topic_b_id'][:8]}) "
                 f"share {similarity:.0%} narrative similarity"
             )
-            evidence = json.dumps(
-                {
-                    "cluster_a_id": cluster_a_id,
-                    "cluster_b_id": row["cluster_b_id"],
-                    "topic_a_id": topic_a_id,
-                    "topic_b_id": row["topic_b_id"],
-                    "similarity": round(similarity, 4),
-                }
-            )
+            evidence = {
+                "cluster_a_id": cluster_a_id,
+                "cluster_b_id": row["cluster_b_id"],
+                "topic_a_id": topic_a_id,
+                "topic_b_id": row["topic_b_id"],
+                "similarity": round(similarity, 4),
+            }
 
             await conn.execute(
                 SQL_INSERT_SIGNAL,

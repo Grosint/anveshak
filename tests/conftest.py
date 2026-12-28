@@ -4,7 +4,7 @@ Provides:
   - db_pool (function-scoped) for integration/e2e tests
   - redis_conn (function-scoped) for integration/e2e tests
   - Factory fixtures: make_topic, make_source, insert_content_item
-  - Constants: POSTGRES_URL, REDIS_URL, LABELS_JSON
+  - Constants: POSTGRES_URL, REDIS_URL, TEST_LABELS
 """
 
 from __future__ import annotations
@@ -14,6 +14,29 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+import structlog
+
+# ---------------------------------------------------------------------------
+# Logging: no logger caching under test
+# ---------------------------------------------------------------------------
+# Service modules call configure_logging() at import, with
+# cache_logger_on_first_use=True. A logger cached under one call keeps that
+# call's processor list after the next service module's import replaces it,
+# and structlog.testing.capture_logs() only patches the current list. Log
+# assertions then passed or failed depending on which test files shared an
+# xdist worker. Caching is a production optimisation, so the suite turns it
+# off. See tests/unit/test_log_capture_isolation.py.
+
+_structlog_configure = structlog.configure
+
+
+def _configure_without_logger_cache(*args, **kwargs):
+    kwargs["cache_logger_on_first_use"] = False
+    _structlog_configure(*args, **kwargs)
+
+
+structlog.configure = _configure_without_logger_cache
+
 
 # ---------------------------------------------------------------------------
 # Constants — used across all integration / e2e tests
@@ -24,7 +47,9 @@ POSTGRES_URL = os.environ.get(
     "postgresql://anveshak:change-me-in-production@localhost:5433/anveshak_test",
 )
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+# A jsonb parameter is the object, never JSON text (ADR 0012). The pool's codec
+# serialises it and refuses a str.
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -36,14 +61,20 @@ LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}
 async def db_pool():
     """Per-test asyncpg pool for integration tests.
 
+    Built by create_db_pool, the same function every service uses, so tests run
+    on the production JSONB codec. A raw asyncpg pool has no codec, which hid
+    the double-encoding bug in ADR 0012 for as long as the suite used one.
+
     Function-scoped to avoid pytest-asyncio event-loop mismatch.
     Lightweight (min_size=1) so creation overhead is ~5ms per test.
     Existing per-file db_pool fixtures in integration tests take precedence
     over this one (pytest closest-conftest-wins rule).
     """
-    asyncpg = pytest.importorskip("asyncpg")
+    pytest.importorskip("asyncpg")
+    from anveshak.db import create_db_pool
+
     try:
-        pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+        pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     except Exception:
         pytest.skip("PostgreSQL not available — skipping integration tests")
     yield pool
@@ -107,7 +138,7 @@ async def ensure_org(db_pool):
             ON CONFLICT (id) DO NOTHING
             """,
             TEST_ORG_ID,
-            LABELS_JSON,
+            TEST_LABELS,
         )
     return TEST_ORG_ID
 
@@ -145,7 +176,7 @@ async def make_topic(db_pool, ensure_org):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         created.append(topic_id)
         return topic_id
@@ -198,6 +229,13 @@ async def make_topic(db_pool, ensure_org):
             await conn.execute("DELETE FROM identifier_clusters WHERE topic_id=$1", tid)
             # Engine C: topic_templates
             await conn.execute("DELETE FROM topic_templates WHERE topic_id=$1", tid)
+            # situation_clusters → situations, before the clusters they bind
+            await conn.execute(
+                "DELETE FROM situation_clusters WHERE situation_id IN "
+                "(SELECT id FROM situations WHERE topic_id=$1)",
+                tid,
+            )
+            await conn.execute("DELETE FROM situations WHERE topic_id=$1", tid)
             # nullify cluster FK before deleting clusters
             await conn.execute(
                 "UPDATE content_items SET narrative_cluster_id = NULL "
@@ -249,7 +287,7 @@ async def make_source(db_pool, ensure_org):
                 org_id,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         created.append(source_id)
         return source_id
@@ -279,12 +317,16 @@ async def insert_content_item(
     language: str = "en",
     cluster_id: str | None = None,
     org_id: str = TEST_ORG_ID,
+    content_quality: str = "good",
+    quality_gate: str = "passed",
 ) -> str:
     """Insert a content_item directly (simulates scraper output).
 
     Returns the item_id. If content_hash collides, returns the id but row is a no-op.
     """
     import hashlib
+
+    from anveshak.quality import current_ruleset
 
     item_id = str(uuid.uuid4())
     now = datetime.now(UTC)
@@ -299,8 +341,10 @@ async def insert_content_item(
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
                 {embedding_col}narrative_cluster_id,
-                org_id, created_at, updated_at, labels
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14,$15)
+                org_id, created_at, updated_at, labels,
+                content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14,$15,
+                      $16,$17,$18)
             ON CONFLICT(content_hash) DO NOTHING
         """
         if embedding is not None:
@@ -327,6 +371,9 @@ async def insert_content_item(
             org_id,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
+            content_quality,
+            quality_gate,
+            current_ruleset(),
         )
     return item_id

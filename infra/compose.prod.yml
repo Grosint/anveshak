@@ -5,10 +5,11 @@
 #
 # Changes from dev:
 #   - Bind mounts to /data disk (not Docker volumes)
-#   - GPU reservations for Ollama + Vision
+#   - No GPU reservation: that is compose.gpu.yml, added on a VM whose
+#     .env sets ANVESHAK_GPU=true
 #   - PostgreSQL production tuning
 #   - Redis production tuning
-#   - Analyst worker bumped to 8GB for bge-large + NLLB-1.3B
+#   - Analyst worker memory from ANALYST_MEM_LIMIT, as in the base file
 #
 # NOTE: No port overrides. Docker Compose merges port lists (doesn't replace).
 # GCP firewall is the perimeter — only 80/443/22 exposed externally.
@@ -23,11 +24,11 @@ services:
       - /data/postgres:/var/lib/postgresql/data
       - ./configs/postgres/init-pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql:ro
     mem_limit: 2g
-    shm_size: 256m
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
     command: >
       postgres
-      -c shared_buffers=512MB
-      -c effective_cache_size=1536MB
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-512MB}
+      -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1536MB}
       -c work_mem=16MB
       -c maintenance_work_mem=256MB
       -c max_connections=200
@@ -46,10 +47,13 @@ services:
     volumes:
       - /data/redis:/data
     mem_limit: 512m
+    # noeviction for the reason given in compose.yml. infra/k3s/redis.yml
+    # restates these flags, and tests/unit/test_redis_durability.py keeps them equal.
+    # maxmemory stays at most 65% of mem_limit, for the reason given in compose.yml.
     command: >
       redis-server
-      --maxmemory 400mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory 320mb
+      --maxmemory-policy noeviction
       --save 300 10
       --save 60 1000
       --appendonly yes
@@ -58,18 +62,14 @@ services:
       --tcp-backlog 511
       --timeout 300
 
-  # --- Inference (GPU) ---
+  # --- Inference ---
 
   ollama:
+    # Restores the limit the base file carried before it was lowered to 5g to
+    # fit a 12GiB dev VM. A prod host runs a larger model, see hardware.md.
+    mem_limit: 8g
     volumes:
       - /data/ollama:/root/.ollama
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
   # --- Application services ---
 
@@ -96,7 +96,7 @@ services:
     volumes:
       - /data/media:/app/media
 
-  # --- Analyst (bumped RAM for production models) ---
+  # --- Analyst ---
 
   analyse-init:
     volumes:
@@ -110,9 +110,12 @@ services:
     volumes:
       - /data/models:/app/models
       - /data/media:/app/media
-    mem_limit: 8g
+    # No mem_limit here: the base file's ${ANALYST_MEM_LIMIT:-12g} applies, so
+    # a CPU-only VM keeps the limit measured for CPU. A hard 8g here overrode
+    # it and OOM-kills the worker on CPU at ANALYST_MAX_JOBS=4. A GPU VM may
+    # lower ANALYST_MEM_LIMIT in its .env. tests/unit/test_gpu_overlay.py pins it.
 
-  # --- Vision (GPU) ---
+  # --- Vision ---
 
   analyse-vision-init:
     volumes:
@@ -122,13 +125,6 @@ services:
     volumes:
       - /data/vision-models:/app/models
       - /data/media:/app/media
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
   # --- Reporter ---
 

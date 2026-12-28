@@ -105,7 +105,7 @@ class TestDarkwebContentDedup:
         raw_text = "Dark web content for dedup test"
         content_hash = compute_content_hash(raw_text)
         now = datetime.now(UTC)
-        labels = '{"classification":"RESTRICTED","domain":"darkweb","owner_org":"anveshak"}'
+        labels = {"classification": "RESTRICTED", "domain": "darkweb", "owner_org": "anveshak"}
 
         async with db_pool.acquire() as conn:
             # First insert
@@ -125,9 +125,12 @@ class TestDarkwebContentDedup:
                 now,
                 labels,
                 "good",
+                "passed",
+                "test:fixture",
                 content_hash,
                 "Test",
                 "org-integration-test",
+                None,  # published_at — an onion page states none
             )
             # Second insert with same content_hash
             r2 = await conn.fetchrow(
@@ -146,9 +149,12 @@ class TestDarkwebContentDedup:
                 now,
                 labels,
                 "good",
+                "passed",
+                "test:fixture",
                 content_hash,
                 "Test",
                 "org-integration-test",
+                None,  # published_at — an onion page states none
             )
 
         assert r1 is not None  # first insert succeeds

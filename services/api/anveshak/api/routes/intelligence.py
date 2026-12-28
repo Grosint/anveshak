@@ -5,15 +5,12 @@ CPU-feasible intelligence features built on existing NER output and embeddings.
 
 from __future__ import annotations
 
-import json
 import re as _re
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-import geonamescache
 import structlog
 from anveshak.db import DBConnection
+from anveshak.geo import resolve_place
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from ..auth.rbac import require_role
@@ -23,37 +20,6 @@ from ..db.pool import get_db
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["intelligence"])
-
-# ---------------------------------------------------------------------------
-# Lightweight geocoder (reuses same geonamescache + custom overlay as reporter)
-# ---------------------------------------------------------------------------
-_gc = geonamescache.GeonamesCache()
-# Mapping, not dict: geonamescache yields TypedDicts, read-compatible with
-# Mapping but not assignable to dict[str, Any]. Every use below is a lookup.
-_CITIES: dict[str, Mapping[str, Any]] = {}
-_COUNTRIES: dict[str, Mapping[str, Any]] = {}
-_CUSTOM_LOCS: dict[str, tuple[float, float]] = {}
-
-for _k, _city in _gc.get_cities().items():
-    _n = _city["name"].lower()
-    if _n not in _CITIES or _city.get("population", 0) > _CITIES[_n].get("population", 0):
-        _CITIES[_n] = _city
-
-for _k, _country in _gc.get_countries().items():
-    _COUNTRIES[_country["name"].lower()] = _country
-
-_custom_path = (
-    Path(__file__).resolve().parents[5] / "infra" / "configs" / "geocoder" / "custom_locations.json"
-)
-if not _custom_path.is_file():
-    _custom_path = Path("/workspace/infra/configs/geocoder/custom_locations.json")
-if _custom_path.is_file():
-    try:
-        for _name, _coords in json.loads(_custom_path.read_text()).items():
-            _CUSTOM_LOCS[_name.lower()] = (float(_coords[0]), float(_coords[1]))
-    except Exception:
-        pass
-
 
 # Common aliases → canonical name (lowercase keys, lowercase values)
 _ALIASES: dict[str, str] = {
@@ -143,23 +109,15 @@ def _geocode(names: list[str]) -> dict[str, tuple[float, float]]:
 
     Applies alias normalization (US → United States, the Gulf → Gulf),
     noise filtering (HTML artifacts, person names, too-short strings),
-    and multi-tier lookup (custom → cities → countries).
+    and anveshak.geo's resolution, shared with the analyst and reporter.
     """
     result: dict[str, tuple[float, float]] = {}
     for name in names:
         if _is_noise(name):
             continue
-        key = _normalize_location(name)
-        if key in _CUSTOM_LOCS:
-            result[name] = _CUSTOM_LOCS[key]
-        elif key in _CITIES:
-            c = _CITIES[key]
-            result[name] = (float(c["latitude"]), float(c["longitude"]))
-        elif key in _COUNTRIES:
-            capital = _COUNTRIES[key].get("capital", "").lower()
-            if capital in _CITIES:
-                c = _CITIES[capital]
-                result[name] = (float(c["latitude"]), float(c["longitude"]))
+        place = resolve_place(_normalize_location(name))
+        if place is not None:
+            result[name] = (place.latitude, place.longitude)
     return result
 
 
@@ -376,9 +334,11 @@ SQL_UNRESOLVED_NAMES_V2 = """
     LIMIT 50
 """
 
+# Weeks are cast to a date, so the timestamp is moved to UTC before it is
+# truncated rather than truncated with a time zone argument (#84).
 SQL_LOCATION_TIMELINE = """
     SELECT gl.entity_text_normalized AS name,
-           date_trunc('week', ci.captured_at)::date AS week,
+           date_trunc('week', ci.captured_at AT TIME ZONE 'UTC')::date AS week,
            COUNT(DISTINCT ee.content_item_id) AS mention_count
     FROM extracted_entities ee
     JOIN content_items ci ON ee.content_item_id = ci.id
@@ -391,7 +351,7 @@ SQL_LOCATION_TIMELINE = """
       AND ee.confidence >= 0.8
       AND gl.geocode_source != 'unresolved'
       AND ci.captured_at >= NOW() - INTERVAL '30 days'
-    GROUP BY gl.entity_text_normalized, date_trunc('week', ci.captured_at)::date
+    GROUP BY gl.entity_text_normalized, week
     ORDER BY gl.entity_text_normalized, week
 """
 
@@ -528,7 +488,7 @@ SQL_TOP_AUTHORS = """
 
 SQL_FORWARD_NETWORK = """
     SELECT
-        REPLACE(labels->>'author_handle', '@', '') AS source_author,
+        LTRIM(labels->>'author_handle', '@') AS source_author,
         forwarded_from_channel_name AS target_author,
         'forward' AS edge_type,
         COUNT(*) AS weight
@@ -544,7 +504,7 @@ SQL_FORWARD_NETWORK = """
 
 SQL_AUTHOR_POST_COUNTS = """
     SELECT
-        REPLACE(ci.labels->>'author_handle', '@', '') AS author_handle,
+        LTRIM(ci.labels->>'author_handle', '@') AS author_handle,
         s.platform,
         COUNT(*) AS post_count
     FROM content_items ci
@@ -552,7 +512,7 @@ SQL_AUTHOR_POST_COUNTS = """
     WHERE ci.topic_id = $1
       AND ci.captured_at >= NOW() - INTERVAL '30 days'
       AND ci.labels->>'author_handle' IS NOT NULL
-    GROUP BY REPLACE(ci.labels->>'author_handle', '@', ''), s.platform
+    GROUP BY LTRIM(ci.labels->>'author_handle', '@'), s.platform
     ORDER BY post_count DESC
     LIMIT $2
 """
@@ -606,7 +566,7 @@ async def get_location_map(
     """Location heatmap — geocoded GPE/LOC/FACILITY entities from NER.
 
     Returns GeoJSON FeatureCollection with mention_count in properties.
-    Uses offline geonamescache + custom defence overlay for geocoding.
+    Geocodes through anveshak.geo: offline geonamescache plus the curated overlay.
     """
     await topics_db.verify_topic_access(db, topic_id, user)
     rows = await db.fetch(SQL_TOPIC_LOCATION_MAP, topic_id, min_mentions, limit)
@@ -762,15 +722,8 @@ async def get_location_content(
 
     results = []
     for r in rows:
-        labels = r.get("labels")
-        if isinstance(labels, str):
-            import json as _json
-
-            try:
-                labels = _json.loads(labels)
-            except Exception:
-                labels = {}
-        sentiment = labels.get("sentiment", {}) if isinstance(labels, dict) else {}
+        labels = r.get("labels") or {}
+        sentiment = labels.get("sentiment") or {}
 
         results.append(
             {
@@ -1073,21 +1026,23 @@ async def get_topic_stats(
             for r in platform_rows
         ],
         "volume_timeline": [{"date": str(r["date"]), "count": r["count"]} for r in volume_rows],
-        "engagement": {
-            "total_likes": eng_row["total_likes"] or 0,
-            "total_comments": eng_row["total_comments"] or 0,
-            "total_shares": eng_row["total_shares"] or 0,
-            "total_views": eng_row["total_views"] or 0,
-            "posts_with_engagement": eng_row["posts_with_engagement"] or 0,
-        }
-        if eng_row
-        else {
-            "total_likes": 0,
-            "total_comments": 0,
-            "total_shares": 0,
-            "total_views": 0,
-            "posts_with_engagement": 0,
-        },
+        "engagement": (
+            {
+                "total_likes": eng_row["total_likes"] or 0,
+                "total_comments": eng_row["total_comments"] or 0,
+                "total_shares": eng_row["total_shares"] or 0,
+                "total_views": eng_row["total_views"] or 0,
+                "posts_with_engagement": eng_row["posts_with_engagement"] or 0,
+            }
+            if eng_row
+            else {
+                "total_likes": 0,
+                "total_comments": 0,
+                "total_shares": 0,
+                "total_views": 0,
+                "posts_with_engagement": 0,
+            }
+        ),
     }
 
 

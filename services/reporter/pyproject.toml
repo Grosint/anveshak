@@ -20,7 +20,7 @@ dependencies = [
     "pydantic-settings>=2.2",
     "structlog>=24.1",
     "prometheus-client>=0.20",
-    "geonamescache>=1.7",
+    "geonamescache>=2.0",
     "croniter>=2.0",
 ]
 [tool.hatch.build.targets.wheel]

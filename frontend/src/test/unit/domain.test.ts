@@ -6,15 +6,22 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
+  qualityGateLabel,
   inferSeverity,
   confidenceVariant,
   credibilityLabel,
   deepfakeLabel,
   resolveTimeRange,
   applyClientFilters,
+  feedTimestamp,
+  contentDisplayText,
+  NO_TEXT_EXTRACTED,
   compareByUrgency,
   resolveWorkspaceView,
+  fillTimelineGaps,
+  isIsolatedReading,
 } from '../../lib/domain'
+import type { TimelineBucket } from '../../api/timeline'
 import { makeSignal, makeContentItem, makeTopic } from '../factories'
 
 // ── inferSeverity ───────────────────────────────────────────────────────
@@ -259,6 +266,31 @@ describe('resolveWorkspaceView', () => {
   })
 })
 
+// ── feedTimestamp ───────────────────────────────────────────────────────
+
+describe('feedTimestamp', () => {
+  // Issue #49: the feed filters on publication time, so the card must show the
+  // timestamp the filter acted on rather than when the scraper ran.
+  it('prefers publication time', () => {
+    const item = makeContentItem({
+      captured_at: '2026-09-01T12:00:00Z',
+      published_at: '2026-03-04T09:00:00Z',
+    })
+    expect(feedTimestamp(item)).toEqual({ iso: '2026-03-04T09:00:00Z', label: 'Published' })
+  })
+
+  it('falls back to capture time when publication time is unknown', () => {
+    const item = makeContentItem({ captured_at: '2026-09-01T12:00:00Z', published_at: null })
+    expect(feedTimestamp(item)).toEqual({ iso: '2026-09-01T12:00:00Z', label: 'Collected' })
+  })
+
+  it('treats a missing field as unknown', () => {
+    const item = makeContentItem({ captured_at: '2026-09-01T12:00:00Z' })
+    delete (item as { published_at?: string | null }).published_at
+    expect(feedTimestamp(item).label).toBe('Collected')
+  })
+})
+
 // ── applyClientFilters ──────────────────────────────────────────────────
 
 describe('applyClientFilters', () => {
@@ -279,14 +311,16 @@ describe('applyClientFilters', () => {
     expect(result).toHaveLength(2)
   })
 
-  it('filters by date_from', () => {
+  // Issue #49: date bounds run server side on publication time. A second pass
+  // here would narrow the loaded page against capture time, which is the bug.
+  it('leaves date_from to the server', () => {
     const result = applyClientFilters(items, { date_from: '2026-05-06T00:00:00Z' })
-    expect(result).toHaveLength(2)
+    expect(result).toHaveLength(3)
   })
 
-  it('filters by date_to', () => {
+  it('leaves date_to to the server', () => {
     const result = applyClientFilters(items, { date_to: '2026-05-06T12:00:00Z' })
-    expect(result).toHaveLength(2)
+    expect(result).toHaveLength(3)
   })
 
   it('null/undefined filter values pass through', () => {
@@ -303,5 +337,210 @@ describe('applyClientFilters', () => {
     const result = applyClientFilters(items, { language: 'en', credibility_min: 50 })
     expect(result).toHaveLength(1)
     expect(result[0].credibility_score_at_capture).toBe(80)
+  })
+})
+
+// ── contentDisplayText ──────────────────────────────────────────────────
+
+describe('contentDisplayText (issue #77)', () => {
+  it('leads with the title and keeps the text as the excerpt', () => {
+    const item = makeContentItem({ title: 'Headline', clean_text: 'Body' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Headline', excerpt: 'Body', hasText: true })
+  })
+
+  it('falls back to the text when the source gave no title', () => {
+    const item = makeContentItem({ title: null, clean_text: 'Body only' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Body only', excerpt: null, hasText: true })
+  })
+
+  it('prefers the translation over the original text', () => {
+    const item = makeContentItem({ title: null, clean_text: 'मूल पाठ', translated_text: 'Translated' })
+    expect(contentDisplayText(item).headline).toBe('Translated')
+  })
+
+  it('treats a blank title or translation as missing', () => {
+    const item = makeContentItem({ title: '   ', clean_text: 'Body', translated_text: '' })
+    expect(contentDisplayText(item)).toEqual({ headline: 'Body', excerpt: null, hasText: true })
+  })
+
+  it('says no text was extracted rather than rendering an empty headline', () => {
+    const item = makeContentItem({ title: null, clean_text: '  \n ' })
+    expect(contentDisplayText(item)).toEqual({ headline: NO_TEXT_EXTRACTED, excerpt: null, hasText: false })
+  })
+})
+
+// ── fillTimelineGaps (issue #79) ────────────────────────────────────────
+
+describe('fillTimelineGaps (issue #79)', () => {
+  function bucket(at: string, overrides: Partial<TimelineBucket> = {}): TimelineBucket {
+    return {
+      bucket: at,
+      supporting: 3,
+      opposing: 2,
+      neutral: 1,
+      unsupported_language: 0,
+      unscored: 4,
+      total: 10,
+      mean_hostility: 0.4,
+      hostility_sample_count: 6,
+      ...overrides,
+    }
+  }
+
+  const NOW = new Date('2026-09-12T15:30:00Z')
+
+  it('inserts an empty bucket for every day with no data', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-09-08T00:00:00Z'), bucket('2026-09-12T00:00:00Z')],
+      'day',
+      { days: 4, now: NOW },
+    )
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-09-08',
+      '2026-09-09',
+      '2026-09-10',
+      '2026-09-11',
+      '2026-09-12',
+    ])
+  })
+
+  it('keeps the real buckets untouched', () => {
+    const real = bucket('2026-09-08T00:00:00Z', { supporting: 12 })
+    const filled = fillTimelineGaps([real], 'day', { days: 4, now: NOW })
+    expect(filled[0]).toBe(real)
+  })
+
+  // An empty bucket is no volume and no hostility observed. A hostility of
+  // 0.0 would draw calm that nobody measured.
+  it('fills with zero volume and no hostility', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-12T00:00:00Z')], 'day', {
+      days: 1,
+      now: NOW,
+    })
+    expect(filled[0]).toEqual({
+      bucket: '2026-09-11T00:00:00Z',
+      supporting: 0,
+      opposing: 0,
+      neutral: 0,
+      unsupported_language: 0,
+      unscored: 0,
+      total: 0,
+      mean_hostility: null,
+      hostility_sample_count: 0,
+    })
+  })
+
+  // The case from the issue: five weeks between 07-30 and 09-08 vanished.
+  it('restores a multi-week gap at its true width', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-07-30T00:00:00Z'), bucket('2026-09-08T00:00:00Z')],
+      'day',
+      { days: 90, now: NOW },
+    )
+    const keys = filled.map((b) => b.bucket.slice(0, 10))
+    expect(keys.indexOf('2026-09-08') - keys.indexOf('2026-07-30')).toBe(40)
+  })
+
+  it('spans the whole requested range, not only the data', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-10T00:00:00Z')], 'day', {
+      days: 14,
+      now: NOW,
+    })
+    expect(filled[0].bucket.slice(0, 10)).toBe('2026-08-29')
+    expect(filled.at(-1)?.bucket.slice(0, 10)).toBe('2026-09-12')
+    expect(filled).toHaveLength(15)
+  })
+
+  // Postgres DATE_TRUNC('week') starts weeks on Monday.
+  it('steps weekly buckets a week at a time from Monday', () => {
+    const filled = fillTimelineGaps(
+      [bucket('2026-08-03T00:00:00Z'), bucket('2026-08-24T00:00:00Z')],
+      'week',
+      { days: 30, now: NOW },
+    )
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-08-03',
+      '2026-08-10',
+      '2026-08-17',
+      '2026-08-24',
+      '2026-08-31',
+      '2026-09-07',
+    ])
+  })
+
+  it('keeps a bucket that falls outside the computed window', () => {
+    const filled = fillTimelineGaps([bucket('2026-09-13T00:00:00Z')], 'day', {
+      days: 1,
+      now: NOW,
+    })
+    expect(filled.map((b) => b.bucket.slice(0, 10))).toEqual([
+      '2026-09-11',
+      '2026-09-12',
+      '2026-09-13',
+    ])
+  })
+
+  it('returns nothing when there is no data, so the empty state still shows', () => {
+    expect(fillTimelineGaps([], 'day', { days: 90, now: NOW })).toEqual([])
+  })
+})
+
+describe('isIsolatedReading (issue #79)', () => {
+  function withHostility(values: (number | null)[]): TimelineBucket[] {
+    return values.map((mean_hostility, i) => ({
+      bucket: `2026-09-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+      supporting: 0,
+      opposing: 0,
+      neutral: 0,
+      unsupported_language: 0,
+      unscored: 0,
+      total: 0,
+      mean_hostility,
+      hostility_sample_count: mean_hostility == null ? 0 : 1,
+    }))
+  }
+
+  it('is true for a reading with no reading either side', () => {
+    expect(isIsolatedReading(withHostility([null, 0.4, null]), 1)).toBe(true)
+  })
+
+  it('is true at either end of the series', () => {
+    const buckets = withHostility([0.4, null, 0.2])
+    expect(isIsolatedReading(buckets, 0)).toBe(true)
+    expect(isIsolatedReading(buckets, 2)).toBe(true)
+  })
+
+  it('is false for a reading the line already joins to a neighbour', () => {
+    const buckets = withHostility([0.4, 0.5, null])
+    expect(isIsolatedReading(buckets, 0)).toBe(false)
+    expect(isIsolatedReading(buckets, 1)).toBe(false)
+  })
+
+  // 0.0 is a real reading of no hostility, not a missing one.
+  it('treats a reading of 0.0 as a reading', () => {
+    expect(isIsolatedReading(withHostility([0, 0.3]), 1)).toBe(false)
+  })
+
+  it('is false for a bucket with no reading', () => {
+    expect(isIsolatedReading(withHostility([null, null]), 0)).toBe(false)
+  })
+})
+
+describe('qualityGateLabel', () => {
+  it('names every gate the classifier and the scripts write', () => {
+    expect(qualityGateLabel('too_short')).toBe('too short')
+    expect(qualityGateLabel('paywall')).toBe('paywall')
+    expect(qualityGateLabel('nav_icon')).toBe('menu icons')
+    expect(qualityGateLabel('unique_ratio')).toBe('repeated words')
+    expect(qualityGateLabel('punctuation')).toBe('link list')
+    expect(qualityGateLabel('ratio')).toBe('mostly page layout')
+    expect(qualityGateLabel('unfetchable')).toBe('page gone')
+    expect(qualityGateLabel('duplicate')).toBe('duplicate')
+    expect(qualityGateLabel('legacy')).toBe('older rules')
+  })
+
+  it('shows an unknown gate as written rather than hiding it', () => {
+    expect(qualityGateLabel('page_clutter')).toBe('page clutter')
+    expect(qualityGateLabel(null)).toBe('unknown reason')
   })
 })

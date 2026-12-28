@@ -24,13 +24,17 @@ class TestSignalConnectionsOrgCheck:
     """get_signal_connections must verify the signal's topic belongs to user's org."""
 
     def test_route_fetches_signal_topic_before_graph(self):
-        """Route code must fetch signal's topic_id and call verify_topic_access."""
+        """Route code must check the signal's topic before returning graph data.
+
+        tests/unit/test_signal_rest_org_scope.py tests the behaviour of the
+        shared check for this and every other single-signal route.
+        """
         import inspect
 
         from anveshak.api.routes.signals import get_signal_connections
 
         source = inspect.getsource(get_signal_connections)
-        assert "verify_topic_access" in source or "topic_id" in source, (
+        assert "_verify_signal_access" in source, (
             "get_signal_connections must check org via topic before returning graph data"
         )
 

@@ -59,10 +59,41 @@ class TestBackfillGeocodingJob:
         conn.fetch.assert_awaited()
 
     async def test_registered_in_worker_functions(self):
-        """Backfill job must be in WorkerSettings.functions."""
-        from anveshak.analyst.jobs import WorkerSettings
+        """Backfill job must be in ControlWorkerSettings.functions."""
+        from anveshak.analyst.jobs import ControlWorkerSettings
 
         func_names = [
-            f.__name__ if callable(f) else f.coroutine.__name__ for f in WorkerSettings.functions
+            f.__name__ if callable(f) else f.coroutine.__name__
+            for f in ControlWorkerSettings.functions
         ]
         assert "backfill_geocoding" in func_names
+
+    async def test_scheduled_by_cron(self):
+        """Nothing else enqueues the first run: the job only re-enqueued itself
+        after a full batch, so a place left ungeocoded, or a geocode cleared by
+        a migration, stayed off the map until someone ran it by hand."""
+        from anveshak.analyst.jobs import ControlWorkerSettings
+
+        cron_names = [c.coroutine.__name__ for c in ControlWorkerSettings.cron_jobs]
+        assert "backfill_geocoding" in cron_names
+
+    async def test_enqueued_once_when_the_control_worker_starts(self):
+        """A deploy whose migration clears geocodes refills them at once rather
+        than at the next hourly cron. The fixed job id keeps a restarting
+        worker from queueing copies."""
+        from anveshak.analyst import jobs
+
+        redis = AsyncMock()
+        ctx = {"redis": redis}
+        with (
+            patch("anveshak.db.create_db_pool", AsyncMock(return_value=MagicMock())),
+            patch.object(jobs, "load_encoder"),
+            patch.object(jobs, "_start_worker", AsyncMock()),
+        ):
+            await jobs.on_control_startup(ctx)
+
+        redis.enqueue_job.assert_awaited_once_with(
+            "backfill_geocoding",
+            _job_id="backfill_geocoding:startup",
+            _queue_name=jobs.ANALYST_CONTROL_QUEUE,
+        )

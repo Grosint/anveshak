@@ -31,7 +31,6 @@ testpaths = ["tests"]
 markers = [
     "unit: no external dependencies",
     "integration: requires docker compose services",
-    "e2e: full demo arc, requires seeded data",
     "smoke: quick post-deploy health check",
     "contract: service boundary verification",
     "connectivity: external source reachability (docker exec)",
@@ -41,6 +40,14 @@ markers = [
     "slow: tests taking > 30s",
 ]
 addopts = "--strict-markers --tb=short -q"
+filterwarnings = [
+    # PyMuPDF's SWIG bindings on Python 3.12. Third-party C extension code,
+    # nothing this repository can fix; matched by exact message so a new
+    # warning still shows.
+    "ignore:builtin type SwigPyPacked has no __module__ attribute:DeprecationWarning",
+    "ignore:builtin type SwigPyObject has no __module__ attribute:DeprecationWarning",
+    "ignore:builtin type swigvarlink has no __module__ attribute:DeprecationWarning",
+]
 
 [tool.pyright]
 # Pin the interpreter so results are identical on every machine and in CI.
@@ -49,7 +56,7 @@ pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
 include = ["services", "sdk"]
-exclude = ["**/__pycache__", "**/migrations/archive", ".venv"]
+exclude = ["**/__pycache__", ".venv"]
 # Standard mode, no blanket suppressions: `make typecheck` currently reports a
 # real backlog rather than a clean bill of health. See docs/venv_rebuild_plan.md.
 typeCheckingMode = "standard"
@@ -69,6 +76,9 @@ directory = "htmlcov"
 
 [tool.ruff]
 line-length = 100
+# Match black and the 3.12 images. Without it ruff assumes 3.9, treats tomllib
+# as third-party, and sorts imports differently from isort.
+target-version = "py312"
 
 # .gitignore blanket-excludes `models/` and `media/` (ML weights). Git honours
 # the `!sdk/anveshak/models/` negations, but ruff's walker prunes the directory

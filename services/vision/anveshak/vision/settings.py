@@ -60,6 +60,7 @@ class VisionSettings(BaseSettings):
     exif_backend: str = "pillow"  # pillow → exiftool via env
 
     port: int = 8003
+    metrics_port: int = 8008  # Prometheus HTTP server for the ARQ vision worker
     log_level: str = "INFO"
     model_config = {"env_prefix": "", "case_sensitive": False}
 

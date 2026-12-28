@@ -20,7 +20,8 @@ Each entry has:
 
 ## Content Quality Gate — Ratio Threshold
 
-**Parameter:** `_MIN_QUALITY_RATIO` in `services/scraper/anveshak/scraper/clean.py`
+**Parameter:** `content_min_clean_ratio` (`CONTENT_MIN_CLEAN_RATIO`) in `sdk/anveshak/quality_settings.py`, rule 7 of `anveshak.quality.classify`.
+Until ADR 0011 (2026-11-16) it was the constant `_MIN_QUALITY_RATIO` in `services/scraper/anveshak/scraper/clean.py`.
 **Change:** 0.15 → **0.08**
 **Date:** 2026-05-26
 
@@ -42,7 +43,9 @@ Each entry has:
 
 ## Content Quality Gate — Ratio Bypass for Long Text
 
-**Parameter:** `_RATIO_BYPASS_MIN_CHARS` in `services/scraper/anveshak/scraper/clean.py`
+**Parameter:** `content_ratio_waiver_min_chars` (`CONTENT_RATIO_WAIVER_MIN_CHARS`) in `sdk/anveshak/quality_settings.py`, rule 7 of `anveshak.quality.classify`.
+Until ADR 0011 (2026-11-16) it was the constant `_RATIO_BYPASS_MIN_CHARS` in `services/scraper/anveshak/scraper/clean.py`, and it returned early, waiving every later check.
+It now waives the ratio rule only; see the unique-word window entry below.
 **Change:** (new parameter) → **500**
 **Date:** 2026-05-26
 
@@ -57,6 +60,27 @@ Each entry has:
 - Without this bypass, sites like Al Jazeera (ratio 0.06 due to massive JS bundles) would lose real articles even at the 0.08 threshold
 
 **Revert risk:** Removing this bypass would re-reject articles from sites with extreme HTML-to-content ratios, even those with substantial clean text.
+
+---
+
+## Content Quality Gate - Unique-Word Ratio Window
+
+**Parameter:** `content_unique_ratio_window_words` (`CONTENT_UNIQUE_RATIO_WINDOW_WORDS`) in `sdk/anveshak/quality_settings.py`, rule 5 of `anveshak.quality.classify`
+**Change:** whole text → **mean over 100-word windows**
+**Date:** 2026-11-16
+
+**Evidence:**
+- ADR 0011 merged the analyst's classifier into one that decides visibility at insert, and step 3 of its plan calibrated it on the 514 live rows before wiring anything.
+- A whole-text unique-word ratio below 0.4 rejected 37 of them, at 0.23 to 0.40, and every one was a real long article: mostly Hindi BBC pieces of 1,000 to 3,300 words, plus long Indian Express, NDTV and The Hindu articles.
+- The old analyst gate had already refused to embed all 37, so they never reached clustering.
+- Over 100-word windows the same 514 rows measured 0.49 or more, a 20-item menu repeated down a page 0.20, and an 8-item menu 0.08.
+
+**Rationale:**
+- Over a whole text the ratio falls as the text grows, because function words recur, so it rejects any article that is long enough.
+- A fixed window makes the ratio comparable across lengths; a text no longer than one window is measured whole, as before.
+- 100 words leaves a margin both ways at the unchanged 0.4 threshold: real text at 0.49 and up, repeated menus at 0.20 and down.
+
+**Revert risk:** Back to a whole-text ratio, every long article is stored as `low_quality` at insert and hidden from analysts, not only left unembedded.
 
 ---
 
@@ -262,11 +286,252 @@ These are initial values set at Engine C launch. No tuning yet — baselines for
 
 ---
 
+## Mobilization Lexicon - Vocabulary Version
+
+**Parameter:** `version` in `infra/configs/lexicons/mobilization.yaml`
+**Change:** 1 -> **2**
+**Date:** 2026-09-11
+**Issue:** #50
+
+**Evidence:**
+- Version 1 had no pattern for the construction that names a destination and tells people to go there, in either script.
+That idiom names the largest mobilization event in the demonstration corpus, so the gap was visible on screen.
+- The absence indicated the list had been assembled English-first, so the sweep looked for other assembly idioms in the same class.
+- Fifteen patterns were added: five transliterated (`en_chalo`, `en_chalo_hashtag`, `en_kooch`, `en_human_chain`, `en_jail_bharo`)
+and ten Devanagari (`hi_chalo`, `hi_kooch`, `hi_gherao`, `hi_hartal`, `hi_upasthit`, `hi_shamil`, `hi_morcha_nikalna`,
+`hi_manav_shrinkhala`, `hi_jail_bharo`, `hi_dharne_par_baithenge`). The lexicon went from 18 patterns to 33.
+- Measured with `uv run python -m benchmark.mobilization --arm lexicon`, which was added in the same change.
+Both columns are the same 46-example synthetic harness set, which was extended in the same change,
+so the version 1 column is that version re-measured on the extended set rather than a number recorded earlier:
+
+| Metric | Version 1 | Version 2 |
+|--------|-----------|-----------|
+| Precision | 1.00 | 1.00 |
+| Recall | 0.28 | 1.00 |
+| Date and place accuracy | 0.60 | 0.78 |
+
+- The 18 positives include the idioms the new patterns were written for, so the recall figure is 5/18 -> 18/18 by construction.
+It says the patterns work, not that they generalise.
+The precision figure is the one that carries information, because the 28 negatives are all false positives
+found in two rounds of review of these patterns: `chalo` as ordinary speech, as a film title and in a Title Case headline,
+`चलो` after a pronoun or a speech verb, the past-tense `निकाली` and `बनाई गई`, the court-summons `उपस्थित होने`,
+the past-narrative `शामिल होने`, a withdrawn or postponed `हड़ताल का ऐलान`,
+and a `जेल भरो` agitation reported decades after the fact.
+All 28 are correctly rejected by version 2.
+
+**Rationale:**
+- Recall was the whole point, and precision is the number that had to hold. It did.
+- Every added pattern is a call to assemble. None names an organisation, a viewpoint or a grievance,
+which is the constraint the lexicon file states and two unit tests now assert against the compiled patterns.
+- A noun that is also an ordinary word, or a party wing, carries a forward-looking verb rather than standing alone.
+Bare verb stems are not listed, because `निकाल` prefix-matches `निकाली` and would fire on a procession already taken out.
+- `en_chalo` is the one case-sensitive pattern in the file, which is a loader capability added with it.
+Lower-case `chalo` is ordinary Hinglish speech, and folding case made every such sentence a signal.
+Only the destination-first order is listed: the reverse order is the Bollywood title form more often than it is a call.
+- The idiom still matches in reportage that quotes the slogan. That is intended: the slogan is the call,
+and the signal cites the sentence it matched, so an analyst reads the context.
+
+**Known limits, measured or reasoned, not hidden by the numbers above:**
+- `en_chalo` is case-sensitive, so the lower-case and all-caps forms the slogan takes on social platforms are missed.
+`en_chalo_hashtag` covers the hashtag, which is never ordinary speech and can therefore fold case.
+A plain lower-case `dilli chalo` in running text is not detected, and that is the price of rejecting `he said chalo`.
+- `en_chalo` also requires the slogan not to run straight into another capitalised word,
+so a headline reading `Dilli Chalo March 18` is missed while `Dilli Chalo on March 18` is caught.
+- The transliterated patterns are tagged `en`, and detection selects patterns by the item's language label.
+Latin-script Hinglish that the detector labels `hi` never reaches them, which is where this slogan most often lives.
+Nothing in this change can observe that gap: every test and every labelled row carries a hand-written language,
+so the precision figure covers detection given a correct label, never the label itself.
+Tracked as #56; fixing it means selecting patterns by script, which is signal-path work.
+
+**Revert risk:** Returning to version 1 loses every call to assemble phrased in the destination idiom,
+which on the demonstration corpus is the largest mobilization event in it.
+The numbers above are measured on a synthetic harness set and say nothing about the confirmation model,
+which stays disabled until a labelled set drawn from public reporting exists (#34).
+
+---
+
+## Mobilization Lexicon - Pattern Selection and Vocabulary Version
+
+**Parameter:** `version` in `infra/configs/lexicons/mobilization.yaml`, and the selection rule in `find_calls_to_assemble`
+**Change:** 2 -> **3**, and pattern selection moves from the item's `language` label to the script the text is written in
+**Date:** 2026-09-12
+**Issue:** #56, follow-up to #50
+
+**Evidence:**
+- Every transliterated pattern in the lexicon is tagged `en`, and selection was by the item's `language` label.
+Latin-script Hinglish that the detector labelled `hi` therefore never reached `en_chalo`, `en_chalo_hashtag`, `en_kooch`,
+`en_jail_bharo`, `en_dharna` or `en_bandh_call`, which is the content those patterns were written for.
+- Nothing could observe the gap: every unit test and every labelled row carried a hand-written, correct `language`,
+so the 1.00 precision recorded for version 2 described detection given a correct label and never the label itself.
+- Ten rows whose `language` deliberately contradicts the script of their text were added to the labelled set,
+in both directions and including one code-mixed item, taking it from 46 examples to 56.
+Both columns below are that same 56-example set, so the version 2 column is that version re-measured on it:
+
+| Metric | Version 2, selection by label | Version 3, selection by script |
+|--------|-------------------------------|--------------------------------|
+| Precision | 1.00 | 1.00 |
+| Recall | 0.75 | 1.00 |
+| Date and place accuracy | 0.78 | 0.83 |
+
+- The six recall misses are the six mislabelled positives, which is the gap by construction.
+Precision is the figure that carries information: the ten new rows include four mislabelled negatives,
+and selecting by script must not buy recall by trying every pattern on every item. It did not.
+- The vocabulary is unchanged. Not one pattern was added, removed or edited, and the version moved because
+each entry gained a `script` field and because the evidence on a fired signal has to distinguish the two selection rules.
+
+**Rationale:**
+- The script a text is written in is observable in the text. The language label is a model's output about it,
+and detection that depends on that output being right fails silently when it is wrong.
+- Selection is still narrow: a Devanagari pattern is not tried on Latin text, so the precision the version 2 negatives
+bought is intact. Code-mixed content tries both scripts, since one label is wrong for it whichever label it carries.
+- Text in no recognised script still tries every pattern, which is the property #33 wrote for a mislabelled item.
+- Place markers are selected by script for the same reason, or a mislabelled item would be read with the wrong marker set.
+On code-mixed text the markers of the script the item is mostly written in are tried first,
+since the English markers are the longer strings and a length-ordered sweep would let a Latin footer name the place of a Hindi call.
+- Text in a script the file does not cover, Bengali or Tamil or an item of digits alone, falls back to every pattern and logs that it did.
+The fallback tests the script set rather than the candidate list, or a single `script: any` entry in a customer's file
+would be the whole candidate list for such an item and hide every other pattern from it.
+- `language` stays on each entry and in the function signature. It documents which language a phrase belongs to,
+and a disagreement between the label and what matched is logged at INFO rather than being invisible.
+
+**Revert risk:** Returning to selection by label reinstates the gap above, measured here as recall 1.00 -> 0.75
+on a set where a quarter of the positives carry a wrong label.
+A real detector labels Latin-script Hinglish `hi` routinely, so the production loss is not bounded by that number.
+
+---
+
+## Embedding Model - multilingual-e5-small Evaluated, Not Adopted
+
+**Parameter:** `embedding_model` (`EMBEDDING_MODEL`) in `services/analyst/anveshak/analyst/settings.py`.
+**Change:** none. `all-MiniLM-L6-v2` stays; `intfloat/multilingual-e5-small` was measured and rejected.
+**Date:** 2026-11-23
+
+**Evidence:**
+- Full-text golden set `tests/fixtures/relevance/india_pakistan_border_fulltext.jsonl`, 311 items, 40 relevant, labels frozen in `d633959` before any run. Full tables in `hardware.md`, "Embedding model gate".
+- Relevance AP on full text: MiniLM 256 tokens 0.504, MiniLM 512 tokens 0.639, e5 0.656 to 0.683.
+- Clustering best pairwise F1 on relevant items: MiniLM 0.754, e5 0.551 to 0.692.
+- Hindi-English same-story AUC: MiniLM on NLLB translation 0.993, e5 on the Hindi original 0.994.
+- e5-small peaks at 994 MiB RSS; the scheduler that serves `/internal/embed` is limited to 1 GiB.
+
+**Rationale:** the gate criteria were pinned before the run. e5 showed no cross-language gain, because translation already gives MiniLM near-perfect story matching, and it clustered worse. The relevance gain is mostly from reading more of each item, which MiniLM at 512 tokens also gets.
+
+**Revert risk:** adopting e5-small anyway means re-embedding all four vector columns and recalibrating every embedding threshold (its cosines sit near 0.8 to 0.9, not 0.3 to 0.7) for a model that measured worse at clustering.
+
+---
+
+## Topic Relevance - Go/No-Go Rule for Relevance Changes
+
+**Parameter:** none; this is the decision rule every later relevance change is judged by, whether it changes the embedding model, sequence length, chunking, or how the topic query is built.
+**Change:** no rule → the per-Topic rule below, with no setting changed.
+**Date:** 2026-11-24, recorded before the baseline of issue #104 and before any candidate run, following ADR 0007 decision 8.
+
+**Rule:** full text in `hardware.md`, "Relevance go/no-go rule".
+- Relevance is average precision from `scripts/eval_relevance.py`, with a paired bootstrap at 95% confidence that resamples items.
+- Clustering is best pairwise F1 from `scripts/eval_clustering.py`, averaged over five Leiden seeds, with a bootstrap at 95% confidence that resamples stories, each with all its items; an item with no `story_id` is a one-item story.
+- A change counts as better only if the 95% interval of its AP gain lies wholly above zero on each labelled Topic separately.
+- A change is rejected if its best pairwise F1 on any labelled Topic falls below the lower edge of the baseline's 95% interval for that Topic.
+- Pooled AP, one AP over the items of all labelled Topics with each item scored against its own Topic, only breaks a tie between candidates that all pass, and never makes a failing change pass.
+- When no candidate passes, the baseline stays.
+- The clustering bootstrap arrives in issue #99 and pooled AP is not computed by any script yet; both must exist before the rule they serve is applied.
+
+**Evidence:** the only full-text golden set has 40 relevant items in one Topic.
+On a set that small, AP is estimated in issue #93 to move by about 0.1 from which items happened to be labelled, so the measured 0.639, 0.656 and 0.683 of the e5-small gate above are probably indistinguishable.
+The paired bootstrap of issue #94 now gives every AP an interval, and the clustering eval gets the story bootstrap in issue #99.
+
+**Rationale:** the rule is fixed before any baseline or candidate is measured, so the result cannot shape it.
+Judging each Topic separately stops a gain on one Topic from hiding a loss on another, and stops the largest Topic from deciding the verdict, which a pooled score would allow.
+The clustering floor uses the baseline's interval rather than a required gain, because a relevance change only has to leave clustering no worse than its noise.
+Resampling stories rather than items for clustering keeps the items of one story together, as clustering sees them.
+
+**Revert risk:** without a rule fixed in advance, a relevance change is kept or dropped on a difference that may be labelling noise, and the criteria can drift towards whichever result the run produced.
+
+---
+
+## Topic Relevance - Measured Baseline on Three Topics
+
+**Parameter:** none; this is the baseline the go/no-go rule above compares every relevance change against.
+**Change:** none. `all-MiniLM-L6-v2` at 256 tokens and the topic relevance cutoff of 0.35 stay.
+**Date:** 2026-12-05, issue #104.
+
+**Evidence:** full tables and conditions in `hardware.md`, "Relevance and clustering baseline on three Topics" and "Story recall Replay".
+- Labels: border set last changed in `d2f9845` and declared frozen in `d633959`, Malik-visit set in `ba056e8`, cyber fraud set in `d89abba`.
+- MiniLM on the NLLB translation, query of Topic name plus keywords, 256 against 512 tokens; bootstraps of 10,000 resamples, seed 0, 95% intervals; Leiden seeds 0 to 4; run in `analyse-worker` (4 CPUs, 6 GiB) on an Apple M3 Pro under Colima.
+- AP at 256 tokens: border 0.504 (0.352 to 0.661), Malik visit 0.941 (0.852 to 0.997), cyber fraud 0.893 (0.810 to 0.951).
+- AP gain at 512 tokens: border +0.134 (+0.038 to +0.222); Malik visit +0.013 (-0.008 to +0.046); cyber fraud +0.002 (-0.029 to +0.031).
+- Clustering best pairwise F1 at 256 tokens: border 0.754 (0.635 to 1.000), Malik visit 0.866 (0.866 to 1.000, degenerate: two stories), cyber fraud 0.333 (0.024 to 0.857).
+- F1 change at 512 tokens: border -0.106 (-0.194 to +0.030), Malik visit -0.144 (-0.144 to +0.000), cyber fraud +0.024 (-0.267 to +0.258).
+- Story recall in a Replay at today's settings: border corpus 0.14 (4 of 28 multi-Source stories), must-pass `musadik-malik-sco-visit` passed; cyber fraud corpus 0.25 (1 of 4).
+
+**Rationale:** the clustering drop from 256 to 512 tokens is not distinguishable from zero on any Topic, so the earlier single-number reading of it (0.754 against 0.647) was within noise.
+Under the go/no-go rule, 512 tokens is not better: its AP gain lies above zero on the border Topic only (rule 1 fails), and on the Malik Topic its F1 falls below that Topic's floor (rule 2 fails there), a floor taken from a two-story bootstrap that cannot settle a clustering question.
+The baseline stays at 256 tokens.
+The Malik-visit must-pass story passed only through a cluster it shares with another story, with 4 of its 17 items over the 0.35 cutoff, so it is a fragile pass rather than a fixed failure.
+
+**Revert risk:** none; nothing changed. A later change judged against a different baseline, or without these intervals, is judged on noise.
+
+---
+
+## Clustering - Baseline Re-recorded on the Live Entity Blend
+
+**Parameter:** none; this re-records the clustering half of the baseline above on the system the analyst runs.
+**Change:** none.
+`ENTITY_BLEND_WEIGHT=0.3` and `CLUSTERING_SIMILARITY_THRESHOLD=0.55` stay.
+**Date:** 2026-12-07, issue #107.
+
+**Evidence:** full table and conditions in `hardware.md`, "Clustering baseline on the live entity blend".
+- `scripts/eval_clustering.py` had clustered every item with no entity fingerprint, so the #104 clustering numbers are cosine-only clustering, which is not deployed.
+  It now builds fingerprints with the analyst's own NER (`en_core_web_md` 3.8.0) and MinHash (128 permutations) and clusters on the live blend by default.
+- With the blend weight at 0 it reproduces the #104 numbers exactly on all three Topics.
+- MiniLM at 256 tokens on the NLLB translation, relevant items, thresholds 0.400 to 0.975 (live 0.550 included), Leiden seeds 0 to 4, paired bootstrap of 10,000 resamples over stories, seed 0, 95% intervals; labels and container as for the #104 baseline.
+- Best pairwise F1 on the live blend: border 0.754 (0.635 to 1.000) at 0.475, Malik visit 0.866 (0.866 to 1.000) at 0.450, cyber fraud 0.533 (0.020 to 1.000) at 0.650.
+- Blend minus cosine only: border +0.000 (-0.021 to +0.021), Malik visit +0.000 (+0.000 to +0.000), cyber fraud +0.200 (-0.050 to +0.457).
+- F1 and recall at the live 0.55 on the blend: border 0.534 and 0.409, Malik visit 0.441 and 0.311, cyber fraud 0.265 and 0.900; on cosine only the border and Malik recall there is 0.881 and 0.801.
+
+**Rationale:** rule 2 of the go/no-go rule needs a floor taken from the deployed system.
+That floor barely moved: its lower edge stays 0.635 (border) and 0.866 (Malik visit), and moves from 0.024 to 0.020 (cyber fraud).
+The #104 entry above stays as recorded; from this entry on, rule 2 reads its floor from the live blend.
+The blend lowers every score, so its best threshold sits near 0.45 to 0.48 on the border and Malik Topics, well below the live 0.55, where it recovers under half the same-story pairs.
+That is a calibration problem of the blend and threshold together, recorded here and left to a separate, measured change.
+
+**Revert risk:** reading rule 2's floor from the cosine-only numbers would judge relevance changes against a clustering system the analyst does not run.
+
+---
+
+## Clustering - Threshold Lowered to 0.50 for the Border Pilot
+
+**Parameter:** `clustering_similarity_threshold` in `services/analyst/anveshak/analyst/settings.py`, and its default in `infra/compose.yml`.
+**Change:** 0.55 to 0.50.
+`ENTITY_BLEND_WEIGHT=0.3` and `CLUSTER_ASSIGN_THRESHOLD=0.60` stay.
+**Date:** 2026-12-09, issue #108.
+
+**Evidence:** pairwise F1 (recall) from `scripts/eval_clustering.py` under the #107 baseline conditions, Leiden seeds 0 to 4, live blend:
+
+| Topic | at 0.55 | at 0.50 | best |
+|---|---|---|---|
+| Border | 0.53 (0.41) | 0.74 (0.85) | 0.754 at 0.47 to 0.50 |
+| Malik visit | 0.44 (0.31) | 0.72 (0.64) | 0.866 at 0.47 and below |
+| Cyber fraud | 0.26 (0.90) | 0.17 (1.00) | 0.571 at 0.66 |
+
+A check of an adaptive threshold, set per Topic from a percentile or z-score of its own pair similarities, carried over between Topics worse than a fixed one in a leave-one-Topic-out test, so no adaptive threshold was pursued.
+
+**Rationale:** this is a pragmatic change for a pilot on the India Pakistan border Topic with a real analyst, not a pass of the #108 decision rule.
+0.50 sits inside the border Topic's best range and is the higher, more precise end of it.
+The Malik visit Topic gains too.
+The cyber fraud Topic loses 0.09 F1, but its golden set holds 10 same-story pairs against 893 different-story pairs, so its F1 reads mostly how many false pairs get through.
+Whether separate scams told in the same words are one narrative or several is an open product question, and it decides what the cyber fraud labels should be.
+What the analyst misses in the pilot decides the next clustering change.
+`tests/unit/test_clustering_settings.py` keeps `clustering_similarity_threshold <= cluster_assign_threshold` and the compose default equal to the settings default.
+
+**Revert risk:** back at 0.55 the blend recovers 41% of same-story pairs on the border Topic.
+Not yet confirmed in a Replay; story recall at 0.50 on `corpora/border_malik_stories.jsonl` is still to be measured.
+
+---
+
 ## Parameters NOT YET Changed (candidates for future tuning)
 
 | Parameter | Current | Candidate | Reason to consider |
 |-----------|---------|-----------|-------------------|
 | `BACKFILL_SIMILARITY_THRESHOLD` | 0.85 | 0.75 | Zero cross-topic matches found for 5 topics at 0.85 |
 | `NEAR_DUPLICATE_SIMILARITY_THRESHOLD` | 0.95 | — | Working well, no change needed |
-| `_NAV_ICON_HIT_RATIO` | 0.40 | — | Working well, occasional false positives on Al Jazeera |
-| `_PAYWALL_THRESHOLD` | 3 indicators | — | Working well |
+| `NAV_ICON_HIT_RATIO` in `sdk/anveshak/quality.py` (was `_NAV_ICON_HIT_RATIO` in scraper `clean.py`) | 0.40 | — | Working well, occasional false positives on Al Jazeera |
+| `PAYWALL_THRESHOLD` in `sdk/anveshak/quality.py` (was `_PAYWALL_THRESHOLD` in scraper `clean.py`) | 3 indicators | — | Working well |

@@ -207,6 +207,20 @@ def detect_compose_version() -> str | None:
     return out
 
 
+def detect_buildx_version() -> str | None:
+    """Return the buildx plugin version or None.
+
+    The service Dockerfiles use RUN --mount cache mounts, which only BuildKit
+    understands. Without buildx, compose falls back to the legacy builder and
+    the build fails with "the --mount option requires BuildKit".
+    """
+    out = _run(["docker", "buildx", "version"])
+    if not out:
+        return None
+    parts = out.split()
+    return parts[1] if len(parts) > 1 else out
+
+
 def detect_gpu() -> tuple[str, str]:
     """
     Detect GPU. Returns (gpu_name, tier).
@@ -452,6 +466,21 @@ def main() -> int:
         )
     )
     if compose_ver is None:
+        all_min_ok = False
+
+    # --- Docker Buildx (BuildKit, needed for RUN --mount in the Dockerfiles) ---
+    buildx_ver = detect_buildx_version()
+    results.append(
+        CheckResult(
+            "Docker Buildx",
+            buildx_ver or "NOT FOUND",
+            "required",
+            buildx_ver is not None,
+            "",
+            buildx_ver is not None,
+        )
+    )
+    if buildx_ver is None:
         all_min_ok = False
 
     # --- GPU ---

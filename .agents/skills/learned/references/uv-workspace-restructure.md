@@ -72,6 +72,9 @@ COPY services/api/anveshak/ anveshak/
 RUN uv pip install --system .
 ```
 
+Both installs run under `UV_CONSTRAINT` exported from `uv.lock` earlier in the stage, so they get the locked versions.
+See `docker-build-ignores-uv-lock.md`.
+
 The `COPY ... src/` line must match the actual directory structure on disk.
 If pyproject.toml says `packages = ["anveshak"]`, the Dockerfile must COPY into `anveshak/`.
 

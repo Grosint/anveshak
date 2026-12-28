@@ -17,7 +17,6 @@ Design:
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -30,12 +29,14 @@ log = structlog.get_logger(__name__)
 # Seconds between delivery polls — short enough to satisfy the ≤10s criterion 2.29
 SIGNAL_DELIVERY_POLL_S = 5
 
+# t.org_id routes each signal to its own organisation's sessions only.
 SQL_UNDELIVERED_SIGNALS = """
-    SELECT id, topic_id, cluster_id, signal_type, description,
-           evidence, created_at
-    FROM signals
-    WHERE delivered_at IS NULL
-    ORDER BY created_at ASC
+    SELECT s.id, s.topic_id, t.org_id, s.cluster_id, s.signal_type,
+           s.description, s.evidence, s.created_at
+    FROM signals s
+    JOIN topics t ON t.id = s.topic_id
+    WHERE s.delivered_at IS NULL
+    ORDER BY s.created_at ASC
     LIMIT 50
 """
 
@@ -46,16 +47,7 @@ SQL_MARK_DELIVERED = """
 
 def _build_ws_payload(row: asyncpg.Record) -> dict:
     """Build the WebSocket push message from a signals row (criterion 2.19 schema)."""
-    evidence: dict = {}
-    if row["evidence"]:
-        raw = row["evidence"]
-        if isinstance(raw, str):
-            try:
-                evidence = json.loads(raw)
-            except (ValueError, TypeError):
-                pass
-        elif isinstance(raw, dict):
-            evidence = raw
+    evidence: dict = row["evidence"] or {}
 
     isc = evidence.get("independent_source_count", 0)
     severity = "HIGH" if isc >= 3 else "MEDIUM"
@@ -75,17 +67,21 @@ def _build_ws_payload(row: asyncpg.Record) -> dict:
 async def _deliver_one(
     conn: DBConnection,
     row: asyncpg.Record,
-    broadcast: Callable[[dict], Awaitable[None]],
+    broadcast: Callable[[dict, str], Awaitable[None]],
 ) -> None:
-    """Broadcast a single signal via WebSocket + webhook, then mark delivered."""
+    """Broadcast a single signal via WebSocket + webhook, then mark delivered.
+
+    The WebSocket broadcast goes to the sessions of the topic's organisation only.
+    """
     payload = _build_ws_payload(row)
     try:
-        await broadcast(payload)
+        await broadcast(payload, row["org_id"])
     except Exception as exc:
-        # Broadcast errors (no sessions, closed WS) are non-fatal.
-        # We still mark delivered — client gets it via replay on reconnect.
-        log.debug(
-            "signal_delivery.broadcast_noop",
+        # broadcast_signal already drops dead sockets itself, so an exception
+        # here is a real fault, such as a wrong signature, and must be seen.
+        # Still mark delivered: the client gets it via replay on reconnect.
+        log.warning(
+            "signal_delivery.broadcast_failed",
             signal_id=row["id"],
             error=str(exc),
         )
@@ -103,7 +99,7 @@ async def _deliver_one(
 
 
 async def signal_delivery_loop(
-    pool: asyncpg.Pool, broadcast: Callable[[dict], Awaitable[None]]
+    pool: asyncpg.Pool, broadcast: Callable[[dict, str], Awaitable[None]]
 ) -> None:
     """Infinite loop: poll for undelivered signals and push to WebSocket sessions.
 

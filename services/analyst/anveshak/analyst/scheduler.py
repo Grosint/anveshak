@@ -1,6 +1,7 @@
 """Anveshak Analyst Scheduler — lightweight loops + internal embedding API.
 
-Runs cluster_loop, signal_check_loop, convergence_loop, and orphan_sweep
+Runs cluster_loop, signal_check_loop, convergence_loop, orphan_sweep and
+translation_sweep
 as background tasks inside a FastAPI app. Also serves:
   - /internal/embed   — embedding endpoint for API/reporter (avoids PyTorch in those images)
   - /metrics          — Prometheus metrics
@@ -21,11 +22,18 @@ import os
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import asyncpg
 import structlog
 import uvicorn
+from anveshak.clock import live_detection_suspended
+from anveshak.jobs import (
+    ANALYST_CONTROL_QUEUE,
+    enqueue_analyse_content,
+    enqueue_translate_chunk,
+)
 from anveshak.logging import configure_logging
 from anveshak.tracing import configure_tracing
 from arq import ArqRedis
@@ -38,7 +46,7 @@ configure_logging("analyst-scheduler")
 configure_tracing("analyst-scheduler")
 from prometheus_client import generate_latest
 
-from .clustering import run_clustering
+from .clustering import cluster_eligible_predicate, run_clustering, topic_items_predicate
 from .dedup import detect_near_duplicates, upsert_near_duplicates
 from .discovery import (  # noqa: E501
     discover_entity_sources,
@@ -52,6 +60,7 @@ from .metrics import REGISTRY as ANALYST_REGISTRY
 from .metrics import analyst_identifier_clusters_total, analyst_orphan_sweep_total
 from .settings import settings
 from .signal_engine import signal_engine_loop
+from .translation_progress import finish_translation
 
 log = structlog.get_logger(__name__)
 
@@ -73,6 +82,9 @@ SQL_ARCHIVE_OLD_CLUSTERS = """
 SQL_ORPHANED_CONTENT = """
     SELECT id FROM content_items
     WHERE embedding IS NULL
+      -- analyse_content refuses a low_quality row, so it stays unembedded and
+      -- would be re-enqueued every sweep for an hour (ADR 0011).
+      AND content_quality <> 'low_quality'
       AND created_at > NOW() - INTERVAL '1 hour'
       AND (orphan_enqueued_at IS NULL
            OR orphan_enqueued_at < NOW() - INTERVAL '10 minutes')
@@ -80,8 +92,20 @@ SQL_ORPHANED_CONTENT = """
     LIMIT 100
 """
 
+# Items whose translation has not advanced for resweep_s ($1). give_up marks
+# the ones past give_up_s ($2), which are completed rather than re-enqueued.
+SQL_STALLED_TRANSLATIONS = """
+    SELECT id, translation_pending_from,
+           translation_pending_since < NOW() - MAKE_INTERVAL(secs => $2) AS give_up
+    FROM content_items
+    WHERE translation_pending_from IS NOT NULL
+      AND translation_pending_since < NOW() - MAKE_INTERVAL(secs => $1)
+    ORDER BY translation_pending_since ASC
+    LIMIT 200
+"""
+
 SQL_EXPIRED_CONTENT_ITEMS = """
-    SELECT ci.id, ci.topic_id, TO_CHAR(ci.captured_at, 'YYYY-MM') AS month
+    SELECT ci.id, ci.topic_id, TO_CHAR(ci.captured_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month
     FROM content_items ci
     WHERE ci.captured_at < NOW() - MAKE_INTERVAL(days => $1)
       AND ci.narrative_cluster_id IS NOT NULL
@@ -116,16 +140,21 @@ SQL_UPSERT_CONTENT_ARCHIVE = """
                   file_size = EXCLUDED.file_size
 """
 
+# An item still being translated is not clusterable yet, so it does not make
+# its topic pending: counted, it would select the topic every cycle for a
+# clustering pass that reads nothing new.
 SQL_ACTIVE_TOPICS_PRIORITIZED = """
     SELECT t.id,
            COUNT(ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL
-                                  AND ci.embedding IS NOT NULL) AS pending
+                                  AND ci.embedding IS NOT NULL
+                                  AND ci.translation_pending_from IS NULL) AS pending
     FROM topics t
     LEFT JOIN content_items ci ON ci.topic_id = t.id
     WHERE t.status = 'active'
     GROUP BY t.id
     HAVING COUNT(ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL
-                                  AND ci.embedding IS NOT NULL) > 0
+                                  AND ci.embedding IS NOT NULL
+                                  AND ci.translation_pending_from IS NULL) > 0
     ORDER BY pending DESC
 """
 
@@ -193,11 +222,6 @@ def write_archive_batch(
             for k, v in item.items():
                 if hasattr(v, "isoformat"):
                     row[k] = v.isoformat()
-                elif isinstance(v, str) and k in ("entities", "labels"):
-                    try:
-                        row[k] = json.loads(v)
-                    except (json.JSONDecodeError, TypeError):
-                        row[k] = v
                 else:
                     row[k] = v
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -259,7 +283,7 @@ async def archive_and_delete_expired(pool: asyncpg.Pool) -> dict:
                     path,
                     len(items),
                     file_size,
-                    '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                    {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 )
 
                 # Delete from PostgreSQL (CASCADE handles children)
@@ -318,6 +342,15 @@ async def get_prioritized_topics(pool: asyncpg.Pool) -> list[dict]:
 
 async def content_retention_loop(pool: asyncpg.Pool) -> None:
     """Daily loop: archive old clustered items, then delete from DB."""
+    suspended = live_detection_suspended()
+    if suspended:
+        # Retention measures Capture Time against the wall clock and then
+        # DELETES. A Replay imports with a Capture Time months in the past, so
+        # the first tick of this loop would archive and delete the corpus the
+        # Replay was run to produce. See issue #47.
+        log.info("scheduler.content_retention.suspended", reason=suspended)
+        return
+
     while True:
         await asyncio.sleep(86400)  # daily
         try:
@@ -332,10 +365,17 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
     After clustering, enqueues label generation and cross-verification
     to ARQ worker instead of calling Ollama inline.
     """
+    suspended = live_detection_suspended()
+    if suspended:
+        # Clustering here would also archive on wall-clock staleness, which a
+        # Replay's backdated cluster rows meet the moment they are written.
+        log.info("scheduler.cluster_loop.suspended", reason=suspended)
+        return
+
     while True:
         await asyncio.sleep(300)
         try:
-            # Archive stale clusters before processing
+            # Archive stale clusters before processing.
             if settings.cluster_archive_after_days > 0:
                 async with pool.acquire() as conn:
                     archived = await conn.execute(
@@ -369,7 +409,7 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                                     await redis.enqueue_job(
                                         "generate_cluster_label",
                                         cid,
-                                        _queue_name="arq:analyst",
+                                        _queue_name=ANALYST_CONTROL_QUEUE,
                                     )
                             except Exception as label_exc:
                                 log.warning(
@@ -382,7 +422,13 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                         await redis.enqueue_job(
                             "run_cross_verification",
                             topic_id,
-                            _queue_name="arq:analyst",
+                            _queue_name=ANALYST_CONTROL_QUEUE,
+                        )
+                        # Situation Binding over the membership just written (#60)
+                        await redis.enqueue_job(
+                            "bind_situations_job",
+                            topic_id,
+                            _queue_name=ANALYST_CONTROL_QUEUE,
                         )
                 except Exception as exc:
                     log.warning(
@@ -396,12 +442,24 @@ async def cluster_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
 
 async def signal_check_loop(pool: asyncpg.Pool) -> None:
     """Check if any clusters cross topic.signal_threshold -> fire Signal (criteria 2.11)."""
+    suspended = live_detection_suspended()
+    if suspended:
+        # A Replay fires its own Signals at each stage's reference time, by
+        # calling the detectors directly. See ADR 0003 and issue #47.
+        log.info("scheduler.signal_check_loop.suspended", reason=suspended)
+        return
+
     await signal_engine_loop(pool, _noop_broadcast)
 
 
 async def convergence_loop(pool: asyncpg.Pool) -> None:
     """Cross-topic cluster convergence detection (Phase 6 - P2b)."""
     from .convergence import check_cross_topic_convergence
+
+    suspended = live_detection_suspended()
+    if suspended:
+        log.info("scheduler.convergence_loop.suspended", reason=suspended)
+        return
 
     if settings.cross_topic_check_interval_s <= 0:
         log.info("scheduler.convergence_loop.disabled")
@@ -425,7 +483,7 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
     """Safety net: re-enqueue content_items that missed ARQ enqueue after insert.
 
     Catches items where the scraper/social inserted a row but the
-    enqueue_job('analyse_content', ...) call failed or was skipped.
+    analyse_content enqueue failed or was skipped.
     """
     log.info("scheduler.orphan_sweep.started", interval_s=300)
     while True:
@@ -435,15 +493,14 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                 rows = await conn.fetch(SQL_ORPHANED_CONTENT)
 
             if rows:
-                log.info("scheduler.orphan_sweep.found", pending=len(rows))
-                analyst_orphan_sweep_total.inc(len(rows))
+                enqueued = 0
                 for row in rows:
                     try:
-                        await redis.enqueue_job(
-                            "analyse_content",
-                            row["id"],
-                            _queue_name="arq:analyst",
-                        )
+                        # A job still pending for the item refuses this copy.
+                        # A random job id here queued every new item up to
+                        # seven times while the queue was slow (#70).
+                        if await enqueue_analyse_content(redis, row["id"]):
+                            enqueued += 1
                         # Stamp to prevent re-enqueue within 10 minutes
                         async with pool.acquire() as conn:
                             await conn.execute(
@@ -456,8 +513,87 @@ async def orphan_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                             content_item_id=row["id"],
                             error=str(exc),
                         )
+                analyst_orphan_sweep_total.inc(enqueued)
+                log.info(
+                    "scheduler.orphan_sweep.found",
+                    pending=len(rows),
+                    enqueued=enqueued,
+                    # Pending, or expired within the last hour (result key still held)
+                    not_queued=len(rows) - enqueued,
+                )
         except Exception as exc:
             log.error("scheduler.orphan_sweep.error", error=str(exc))
+
+
+_TRANSLATION_SWEEP_INTERVAL_S = 300
+
+
+async def sweep_stalled_translations(pool: asyncpg.Pool, redis: ArqRedis) -> tuple[int, int]:
+    """One pass over items whose chunked translation has stalled.
+
+    An item that has not advanced for translation_pending_resweep_s has its
+    next chunk re-enqueued under the same per-item, per-offset job id, so a
+    chunk still queued or running refuses the copy. One that has not advanced
+    for translation_pending_give_up_s is completed with the translation it
+    has, and its entity MinHash taken over the entities it has, so it is
+    clustered rather than held out forever.
+
+    Returns (re-enqueued, given up).
+    """
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            SQL_STALLED_TRANSLATIONS,
+            float(settings.translation_pending_resweep_s),
+            float(settings.translation_pending_give_up_s),
+        )
+    enqueued = given_up = 0
+    for row in rows:
+        item_id, offset = row["id"], row["translation_pending_from"]
+        try:
+            if row["give_up"]:
+                async with pool.acquire() as conn:
+                    finished = await finish_translation(conn, item_id, offset, datetime.now(UTC))
+                if finished:
+                    given_up += 1
+                    log.warning(
+                        "translation.pending_given_up",
+                        content_item_id=item_id,
+                        offset=offset,
+                        give_up_s=settings.translation_pending_give_up_s,
+                    )
+            elif await enqueue_translate_chunk(redis, item_id, offset):
+                enqueued += 1
+        except Exception as exc:
+            log.warning(
+                "scheduler.translation_sweep.item_failed",
+                content_item_id=item_id,
+                offset=offset,
+                error=str(exc),
+            )
+    if rows:
+        log.info(
+            "scheduler.translation_sweep.found",
+            stalled=len(rows),
+            enqueued=enqueued,
+            given_up=given_up,
+        )
+    return enqueued, given_up
+
+
+async def translation_sweep(pool: asyncpg.Pool, redis: ArqRedis) -> None:
+    """Safety net for translate_chunk: a lost enqueue or a crashed worker."""
+    log.info(
+        "scheduler.translation_sweep.started",
+        interval_s=_TRANSLATION_SWEEP_INTERVAL_S,
+        resweep_s=settings.translation_pending_resweep_s,
+        give_up_s=settings.translation_pending_give_up_s,
+    )
+    while True:
+        await asyncio.sleep(_TRANSLATION_SWEEP_INTERVAL_S)
+        try:
+            await sweep_stalled_translations(pool, redis)
+        except Exception as exc:
+            log.error("scheduler.translation_sweep.error", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -519,13 +655,27 @@ _ENGINE_C_TYPES = (
     "IFSC",
 )
 
-SQL_UNCLUSTERED_IDENTIFIERS = """
+# The topic's identifiers, read from the items clustering reads: every item in
+# the topic, backfilled ones included, that is embedded, fully translated, not
+# low_quality (rule 13) and clears the topic's relevance gate, which every
+# consumer applies (learned/references/quality-gate-all-consumers.md). Without
+# them a handle quoted in two off-topic articles fired a signal. An item still
+# being translated is postponed, not lost: NOT EXISTS picks it up once it is
+# complete. A backfilled item is clustered under the topic it was linked into
+# ($1), not the topic that collected it. Backfill matches by embedding alone,
+# so an item of another organisation is never read: its identifiers and source
+# would otherwise reach this organisation's clusters and signal evidence.
+# $3 is the default relevance threshold.
+SQL_UNCLUSTERED_IDENTIFIERS = f"""
     SELECT ee.entity_type, ee.entity_text, ee.confidence,
            ee.content_item_id, ci.source_id, ci.captured_at,
-           ci.topic_id
+           $1 AS topic_id
     FROM extracted_entities ee
     JOIN content_items ci ON ci.id = ee.content_item_id
-    WHERE ci.topic_id = $1
+    JOIN topics t ON t.id = $1
+    WHERE {topic_items_predicate("$1")}
+      AND ci.org_id = t.org_id
+      AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $3)")}
       AND ee.entity_type = ANY($2)
       AND NOT EXISTS (
           SELECT 1 FROM identifier_cluster_items ici
@@ -534,27 +684,59 @@ SQL_UNCLUSTERED_IDENTIFIERS = """
                 SELECT ic.id FROM identifier_clusters ic
                 WHERE ic.identifier_type = ee.entity_type
                   AND ic.identifier_value = ee.entity_text
-                  AND ic.topic_id = ci.topic_id
+                  AND ic.topic_id = $1
             )
       )
     LIMIT 1000
+"""  # nosec B608 - interpolates module constants only, never input
+
+SQL_EXISTING_IDENTIFIER_CLUSTERS = """
+    SELECT id, identifier_type, identifier_value
+    FROM identifier_clusters
+    WHERE topic_id = $1
+      AND (identifier_type, identifier_value) IN (
+          SELECT * FROM unnest($2::text[], $3::text[])
+      )
 """
 
+# Counts are not written here. A cycle sees only the identifiers not yet in a
+# cluster, so the batch's counts are not the cluster's; SQL_RECOUNT sets them.
 SQL_UPSERT_IDENTIFIER_CLUSTER = """
     INSERT INTO identifier_clusters (
         id, topic_id, identifier_type, identifier_value,
         source_count, content_item_count,
         first_seen_at, last_seen_at, labels
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+    VALUES ($1, $2, $3, $4, 0, 0, $5, $6,
             '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'::jsonb)
     ON CONFLICT (topic_id, identifier_type, identifier_value)
-    DO UPDATE SET
-        source_count = EXCLUDED.source_count,
-        content_item_count = EXCLUDED.content_item_count,
-        last_seen_at = EXCLUDED.last_seen_at
+    DO UPDATE SET last_seen_at = GREATEST(identifier_clusters.last_seen_at, EXCLUDED.last_seen_at)
     RETURNING id
 """
+
+# Counts only the items that are still eligible. An item that apply_verdict
+# downgrades, or a re-score drops under the gate, keeps its row, so it counts
+# again if it ever becomes eligible, but its source no longer confirms the
+# identifier. check_identifier_signals recounts every active cluster the same
+# way before it decides a breach. $4 is the default relevance threshold.
+SQL_RECOUNT_IDENTIFIER_CLUSTER = f"""
+    UPDATE identifier_clusters ic
+    SET source_count       = counts.source_count,
+        content_item_count = counts.content_item_count,
+        first_seen_at      = LEAST(ic.first_seen_at, $2),
+        last_seen_at       = GREATEST(ic.last_seen_at, $3)
+    FROM (
+        SELECT COUNT(DISTINCT ici.source_id)       AS source_count,
+               COUNT(DISTINCT ici.content_item_id) AS content_item_count
+        FROM identifier_cluster_items ici
+        JOIN identifier_clusters c ON c.id = ici.identifier_cluster_id
+        JOIN topics t ON t.id = c.topic_id
+        JOIN content_items ci ON ci.id = ici.content_item_id
+        WHERE ici.identifier_cluster_id = $1
+          AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")}
+    ) counts
+    WHERE ic.id = $1
+"""  # nosec B608 - interpolates module constants only, never input
 
 SQL_INSERT_IDENTIFIER_CLUSTER_ITEM = """
     INSERT INTO identifier_cluster_items (
@@ -583,6 +765,7 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
                     SQL_UNCLUSTERED_IDENTIFIERS,
                     topic_id,
                     list(_ENGINE_C_TYPES),
+                    settings.topic_relevance_threshold,
                 )
 
             if not rows:
@@ -600,40 +783,68 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
                 for r in rows
             ]
 
-            clusters = build_clusters(identifiers)
+            groups: dict[tuple[str, str], list[ContentIdentifier]] = defaultdict(list)
+            for ident in identifiers:
+                groups[(ident.identifier_type, ident.normalized_value)].append(ident)
+            keys = list(groups)
 
-            if not clusters:
+            async with pool.acquire() as conn:
+                existing_rows = await conn.fetch(
+                    SQL_EXISTING_IDENTIFIER_CLUSTERS,
+                    topic_id,
+                    [k[0] for k in keys],
+                    [k[1] for k in keys],
+                )
+            existing = {
+                (r["identifier_type"], r["identifier_value"]): r["id"] for r in existing_rows
+            }
+
+            # An identifier already clustered takes its new items whatever their
+            # number. Only a new one has to meet build_clusters' thresholds on
+            # this batch alone.
+            fresh = build_clusters(
+                [i for i in identifiers if (i.identifier_type, i.normalized_value) not in existing]
+            )
+            targets = [key for key in keys if key in existing] + [
+                (c.identifier_type, c.identifier_value) for c in fresh
+            ]
+
+            if not targets:
                 continue
 
             async with pool.acquire() as conn:
                 async with conn.transaction():
-                    for cluster in clusters:
-                        row = await conn.fetchrow(
-                            SQL_UPSERT_IDENTIFIER_CLUSTER,
-                            str(uuid.uuid4()),
-                            topic_id,
-                            cluster.identifier_type,
-                            cluster.identifier_value,
-                            cluster.source_count,
-                            cluster.content_item_count,
-                            cluster.first_seen_at,
-                            cluster.last_seen_at,
-                        )
-                        cluster_id = row["id"]
-
-                        for ci_id in cluster.content_item_ids:
-                            # Find the source_id for this content item
-                            source_id = next(
-                                (i.source_id for i in identifiers if i.content_item_id == ci_id),
-                                None,
+                    for key in targets:
+                        items = groups[key]
+                        first_seen = min(i.seen_at for i in items)
+                        last_seen = max(i.seen_at for i in items)
+                        cluster_id = existing.get(key)
+                        if cluster_id is None:
+                            row = await conn.fetchrow(
+                                SQL_UPSERT_IDENTIFIER_CLUSTER,
+                                str(uuid.uuid4()),
+                                topic_id,
+                                key[0],
+                                key[1],
+                                first_seen,
+                                last_seen,
                             )
-                            if source_id:
-                                await conn.execute(
-                                    SQL_INSERT_IDENTIFIER_CLUSTER_ITEM,
-                                    cluster_id,
-                                    ci_id,
-                                    source_id,
-                                )
+                            cluster_id = row["id"]
+
+                        for item in items:
+                            await conn.execute(
+                                SQL_INSERT_IDENTIFIER_CLUSTER_ITEM,
+                                cluster_id,
+                                item.content_item_id,
+                                item.source_id,
+                            )
+                        await conn.execute(
+                            SQL_RECOUNT_IDENTIFIER_CLUSTER,
+                            cluster_id,
+                            first_seen,
+                            last_seen,
+                            settings.topic_relevance_threshold,
+                        )
 
                         total += 1
                         analyst_identifier_clusters_total.inc()
@@ -641,7 +852,7 @@ async def _run_identifier_cluster_cycle(pool: asyncpg.Pool) -> int:
             log.info(
                 "scheduler.identifier_cluster.topic_done",
                 topic_id=topic_id,
-                clusters=len(clusters),
+                clusters=len(targets),
             )
 
         except Exception as exc:
@@ -689,6 +900,7 @@ SQL_TRACKER_CANDIDATES = """
     WHERE (ci.topic_id = $2
        OR ci.id IN (SELECT content_item_id FROM topic_content_items WHERE topic_id = $2))
       AND ci.embedding IS NOT NULL
+      AND ci.translation_pending_from IS NULL
       AND ci.captured_at >= NOW() - INTERVAL '24 hours'
       AND ci.id NOT IN (SELECT content_item_id FROM tracker_content_items WHERE tracker_id = $3)
       AND ci.id NOT IN (SELECT content_item_id FROM tracker_content_exclusions WHERE tracker_id = $3)
@@ -793,7 +1005,7 @@ async def discovery_loop(pool: asyncpg.Pool, redis: ArqRedis) -> None:
                     await redis.enqueue_job(
                         "suggest_source_types_job",
                         topic_id,
-                        _queue_name="arq:analyst",
+                        _queue_name=ANALYST_CONTROL_QUEUE,
                     )
                 except Exception as exc:
                     log.warning(
@@ -836,6 +1048,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(signal_check_loop(pool)),
         asyncio.create_task(convergence_loop(pool)),
         asyncio.create_task(orphan_sweep(pool, redis)),
+        asyncio.create_task(translation_sweep(pool, redis)),
         asyncio.create_task(content_retention_loop(pool)),
         asyncio.create_task(relevance_calibration_loop(pool)),
         asyncio.create_task(discovery_loop(pool, redis)),

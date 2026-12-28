@@ -141,7 +141,6 @@ async def test_dedup_skips_duplicate_signal():
 @pytest.mark.asyncio
 async def test_evidence_contains_both_clusters():
     """Signal evidence JSON should contain both cluster and topic IDs."""
-    import json
 
     mock_conn = AsyncMock()
     mock_conn.fetch.return_value = [
@@ -170,8 +169,7 @@ async def test_evidence_contains_both_clusters():
     # Check the execute call args for SQL_INSERT_SIGNAL
     # Args: (SQL, signal_id, topic_a_id, cluster_a_id, signal_type, description, evidence, now)
     call_args = mock_conn.execute.call_args[0]
-    evidence_json = call_args[6]  # 7th positional arg (index 6) is evidence
-    evidence = json.loads(evidence_json)
+    evidence = call_args[6]  # 7th positional arg (index 6), a dict (ADR 0012)
 
     assert evidence["cluster_a_id"] == "c-aaa"
     assert evidence["cluster_b_id"] == "c-bbb"

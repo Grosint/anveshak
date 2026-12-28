@@ -1,9 +1,11 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { intelligenceApi, IntelSignal, IntelCluster, IntelIdentifier, IntelLocation } from '../../api/intelligence'
 import { topicsApi } from '../../api/topics'
-import { useProvenance } from '../../contexts/ProvenanceContext'
+import { useProvenance } from '../../contexts/provenance'
 import { SignalCards } from './SignalCards'
 import { NarrativeCards } from './NarrativeCards'
+import { SituationList } from './SituationList'
+import { SentimentTimeline } from './SentimentTimeline'
 import { IdentifierPills } from './IdentifierPills'
 import { LocationPills } from './LocationPills'
 import { RecentContent } from './RecentContent'
@@ -48,7 +50,7 @@ export function IntelligenceView({
   const statusMut = useMutation({
     mutationFn: (newStatus: 'active' | 'paused') => topicsApi.updateStatus(topicId, newStatus),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['topics', topicId] })
+      void qc.invalidateQueries({ queryKey: ['topics', topicId] })
     },
   })
 
@@ -143,6 +145,21 @@ export function IntelligenceView({
         onShowAll={onShowAllSignals}
       />
 
+      {/* Situations: stories assembled from narratives that share
+          identifiers. Beside the narrative cards, not instead of them, until
+          binding proves out on real data. Issue #60. */}
+      <SituationList
+        topicId={topicId}
+        onSelectNarrative={(narrative) =>
+          provenance.push({
+            entityType: 'cluster',
+            entityId: narrative.id,
+            topicId,
+            label: narrative.label,
+          })
+        }
+      />
+
       {/* Section 2: Narratives (with open/closed filters, inline limit) */}
       <NarrativeCards
         clusters={intel?.clusters ?? []}
@@ -151,28 +168,32 @@ export function IntelligenceView({
         totalCount={intel?.stats?.total_clusters}
       />
 
-      {/* Section 3: Key Identifiers (inline limit) */}
+      {/* Section 3: Sentiment Timeline — how the narrative moved, and
+          whether it is getting uglier. Issue #29. */}
+      <SentimentTimeline topicId={topicId} />
+
+      {/* Section 4: Key Identifiers (inline limit) */}
       <IdentifierPills
         identifiers={intel?.identifiers ?? []}
         onSelect={handleSelectIdentifier}
         onShowAll={onShowAllIdentifiers}
       />
 
-      {/* Section 4: Location Pills */}
+      {/* Section 5: Location Pills */}
       <LocationPills
         locations={intel?.locations ?? []}
         onSelectLocation={handleSelectLocation}
         onOpenMap={onNavigateMap}
       />
 
-      {/* Section 5: Recent Content */}
+      {/* Section 6: Recent Content */}
       <RecentContent
         topicId={topicId}
         onSelectContent={handleSelectContent}
         onShowAll={onNavigateContent}
       />
 
-      {/* Section 6: Source Health Strip */}
+      {/* Section 7: Source Health Strip */}
       <SourceHealthStrip
         sources={intel?.source_health ?? []}
         onManage={onManageSources}

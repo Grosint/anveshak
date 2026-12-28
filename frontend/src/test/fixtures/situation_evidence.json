@@ -1,0 +1,46 @@
+{
+  "earliest_published_at": "2026-07-10T09:00:00Z",
+  "items": [
+    {
+      "id": "item-1",
+      "platform": "web",
+      "published_at": "2026-07-10T09:00:00Z",
+      "source_credibility": 48.0,
+      "source_id": "source-9",
+      "source_name": "Test Source situation detail 08",
+      "title": "Post item-1",
+      "url": "https://example.com/item-1"
+    },
+    {
+      "id": "item-2",
+      "platform": "web",
+      "published_at": "2026-07-10T09:00:00Z",
+      "source_credibility": 49.0,
+      "source_id": "source-10",
+      "source_name": "Test Source situation detail 09",
+      "title": "Post item-2",
+      "url": "https://example.com/item-2"
+    },
+    {
+      "id": "item-3",
+      "platform": "web",
+      "published_at": null,
+      "source_credibility": 40.0,
+      "source_id": "source-1",
+      "source_name": "Test Source situation detail 00",
+      "title": "Post item-3",
+      "url": "https://example.com/item-3"
+    }
+  ],
+  "labels": {
+    "classification": "OPEN",
+    "domain": "osint",
+    "owner_org": "anveshak",
+    "source_id": null,
+    "topic_id": "topic-youth-grievance"
+  },
+  "published_at": "2026-07-10T09:00:00Z",
+  "signal_id": "signal-6",
+  "signal_type": "mobilization_call",
+  "situation_id": "situation-1"
+}

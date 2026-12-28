@@ -30,6 +30,9 @@ async def pipeline_health(
 
     All counts are computed at query time from the live database — no caching.
     Used by `make validate` (scripts/validate_pipeline.py) and Grafana dashboards.
+
+    Admin-only because the counts span every org. The analyst dashboard reads
+    its org-scoped KPI row from /analytics-dashboard instead (issue #75).
     """
     metrics = await system_db.get_pipeline_metrics(db)
     log.info("system.pipeline_health_queried", user=user.get("sub"))

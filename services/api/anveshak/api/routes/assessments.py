@@ -8,7 +8,6 @@ Routes:
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Optional
@@ -118,13 +117,11 @@ async def create_assessment(
 
     # 8. Insert assessment row
     assessment_id = str(uuid.uuid4())
-    labels = json.dumps(
-        {
-            "classification": "OPEN",
-            "domain": "assessment",
-            "owner_org": "anveshak",
-        }
-    )
+    labels = {
+        "classification": "OPEN",
+        "domain": "assessment",
+        "owner_org": "anveshak",
+    }
 
     await assessments_db.insert_assessment(
         db,
@@ -134,11 +131,13 @@ async def create_assessment(
         org_id=org_id,
         time_window_start=time_start,
         time_window_end=time_end,
-        stats_json=json.dumps(stats, default=str),
+        # compute_source_stats and get_source_snapshot return JSON-safe values
+        # (timestamps already ISO strings), so the codec serialises them as is.
+        stats=stats,
         content_item_count=content_count,
-        source_snapshot_json=json.dumps(snapshot, default=str),
+        source_snapshot=snapshot,
         now=now,
-        labels_json=labels,
+        labels=labels,
     )
 
     # 9. Enqueue platform metadata fetch (async, fail-open)
@@ -308,15 +307,6 @@ async def get_assessment(
     row = await assessments_db.fetch_assessment(db, assessment_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Assessment not found")
-    # Parse JSONB fields
-    if isinstance(row.get("stats"), str):
-        row["stats"] = json.loads(row["stats"])
-    if isinstance(row.get("source_snapshot"), str):
-        row["source_snapshot"] = json.loads(row["source_snapshot"])
-    if isinstance(row.get("platform_metadata"), str):
-        row["platform_metadata"] = json.loads(row["platform_metadata"])
-    if isinstance(row.get("labels"), str):
-        row["labels"] = json.loads(row["labels"])
     # Generation status
     if row.get("generated_at"):
         row["generation_status"] = "complete"

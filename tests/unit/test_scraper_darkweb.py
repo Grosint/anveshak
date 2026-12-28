@@ -2,7 +2,7 @@
 
 Tests:
   - .onion URL validation (valid/invalid)
-  - DNS leak prevention (ValueError on non-.onion in fetch_url_via_tor)
+  - DNS leak prevention (ValueError on non-.onion in fetch_article_via_tor)
   - Dark web SQL query returns only platform='darkweb' sources
   - Labels use RESTRICTED classification
   - Correct timeout/concurrency settings
@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("scraper_health_writes")]
 
 
 # ---------------------------------------------------------------------------
-# URL validation — DNS leak prevention
+# URL validation - DNS leak prevention
 # ---------------------------------------------------------------------------
 
 
@@ -65,22 +65,22 @@ class TestOnionURLValidation:
 
 
 # ---------------------------------------------------------------------------
-# fetch_url_via_tor — DNS leak prevention at fetch level
+# fetch_article_via_tor - DNS leak prevention at fetch level
 # ---------------------------------------------------------------------------
 
 
-class TestFetchURLViaTor:
+class TestFetchArticleViaTor:
     @pytest.mark.asyncio
     async def test_rejects_clearnet_url(self):
-        """fetch_url_via_tor must raise ValueError for non-.onion URLs."""
-        from anveshak.scraper.fetch import fetch_url_via_tor
+        """fetch_article_via_tor must raise ValueError for non-.onion URLs."""
+        from anveshak.scraper.fetch import fetch_article_via_tor
 
         with pytest.raises(ValueError, match="DNS leak prevention"):
-            await fetch_url_via_tor("https://example.com", None, None)
+            await fetch_article_via_tor("https://example.com", None, None)
 
 
 # ---------------------------------------------------------------------------
-# SQL query — darkweb sources only
+# SQL query - darkweb sources only
 # ---------------------------------------------------------------------------
 
 
@@ -108,47 +108,39 @@ class TestDarkwebSQLFilter:
 
 
 # ---------------------------------------------------------------------------
-# Labels — RESTRICTED classification for dark web content
+# Labels - RESTRICTED classification for dark web content
 # ---------------------------------------------------------------------------
 
 
 class TestDarkwebLabels:
     def test_darkweb_labels_classification_restricted(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["classification"] == "RESTRICTED"
 
     def test_darkweb_labels_domain_darkweb(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["domain"] == "darkweb"
 
     def test_darkweb_labels_has_owner_org(self):
-        import json
+        from anveshak.scraper.jobs import _DARKWEB_LABELS
 
-        from anveshak.scraper.jobs import _DARKWEB_LABELS_JSON
-
-        labels = json.loads(_DARKWEB_LABELS_JSON)
+        labels = _DARKWEB_LABELS
         assert labels["owner_org"] == "anveshak"
 
     def test_web_labels_classification_open(self):
         """Web labels must remain OPEN — dark web change must not affect them."""
-        import json
+        from anveshak.scraper.jobs import _LABELS
 
-        from anveshak.scraper.jobs import _LABELS_JSON
-
-        labels = json.loads(_LABELS_JSON)
+        labels = _LABELS
         assert labels["classification"] == "OPEN"
 
 
 # ---------------------------------------------------------------------------
-# Settings — dark web specific config
+# Settings - dark web specific config
 # ---------------------------------------------------------------------------
 
 
@@ -181,7 +173,7 @@ class TestDarkwebSettings:
 
 
 # ---------------------------------------------------------------------------
-# Metrics — dark web histogram exists
+# Metrics - dark web histogram exists
 # ---------------------------------------------------------------------------
 
 
@@ -204,22 +196,23 @@ class TestDarkwebMetrics:
 
 
 # ---------------------------------------------------------------------------
-# Health check — dark web included in daily checks
+# Health check - dark web included in daily checks
 # ---------------------------------------------------------------------------
 
 
 class TestDarkwebHealthCheck:
-    def test_health_sql_includes_darkweb(self):
-        from anveshak.scraper.health import SQL_GET_ALL_ACTIVE_SOURCES
+    def test_the_probe_reaches_darkweb(self):
+        from anveshak.scraper.health import PROBED_PLATFORMS
 
-        assert "'darkweb'" in SQL_GET_ALL_ACTIVE_SOURCES
+        assert "darkweb" in PROBED_PLATFORMS
 
     @pytest.mark.asyncio
     async def test_check_darkweb_health_rejects_clearnet(self):
         from anveshak.scraper.health import check_darkweb_health
 
         result = await check_darkweb_health("https://example.com")
-        assert result.status == "down"
+        assert result.status == "degraded"
+        assert result.hard_failure
         assert "DNS leak" in (result.error or "")
 
 
@@ -232,5 +225,5 @@ class TestDarkwebWorkerRegistration:
     def test_scrape_darkweb_topic_registered(self):
         from anveshak.scraper.jobs import WorkerSettings
 
-        func_names = [f.coroutine.__name__ for f in WorkerSettings.functions]
+        func_names = [getattr(f.coroutine, "__name__", "") for f in WorkerSettings.functions]
         assert "scrape_darkweb_topic" in func_names

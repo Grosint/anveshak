@@ -94,11 +94,11 @@ API/DB/Redis     qwen3:32b          YOLO+CLIP+DIRE+embeddings
 
 1. Provision VM
 2. Run `scripts/bootstrap-vm.sh`
-3. Clone repo, copy `.env`, update domain
-4. `docker compose -p anveshak --env-file .env -f infra/compose.yml -f infra/compose.prod.yml up -d`
+3. Clone repo, copy `.env`, set `DEPLOY_ENV` in it (the domain comes from that profile, not from `.env`)
+4. `bash scripts/deploy.sh deploy`
 5. Restore from GCS backup OR seed fresh
-6. Update DNS A record (anveshak.grosint.in → new IP)
-7. `certbot --nginx -d anveshak.grosint.in`
+6. Update the DNS A record of the profile's `ANVESHAK_DOMAIN` (`infra/env/<DEPLOY_ENV>.env`) to the new IP
+7. `make nginx-install`, then the `certbot certonly --webroot` command it prints, then `make nginx-install` again to add HTTPS
 8. Swap backup script from gsutil to rclone/s3cmd (~10 line change)
 
 ### Pricing Reference

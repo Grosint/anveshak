@@ -199,11 +199,11 @@ async def insert_assessment(
     org_id: str,
     time_window_start: datetime,
     time_window_end: datetime,
-    stats_json: str,
+    stats: dict[str, Any],
     content_item_count: int,
-    source_snapshot_json: str,
+    source_snapshot: dict[str, Any],
     now: datetime,
-    labels_json: str,
+    labels: dict[str, Any],
 ) -> None:
     """Insert a new source assessment. ON CONFLICT DO NOTHING for dedup."""
     await conn.execute(
@@ -214,11 +214,11 @@ async def insert_assessment(
         org_id,
         time_window_start,
         time_window_end,
-        stats_json,
+        stats,
         content_item_count,
-        source_snapshot_json,
+        source_snapshot,
         now,
-        labels_json,
+        labels,
     )
 
 

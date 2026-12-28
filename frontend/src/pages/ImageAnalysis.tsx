@@ -10,6 +10,9 @@ import { Spinner } from '../components/ui/Spinner'
 import { Badge } from '../components/ui/Badge'
 import { Modal } from '../components/ui/Modal'
 import { Button } from '../components/ui/Button'
+import { apiErrorDetail, apiErrorStatus } from '../lib/apiError'
+import { externalHref } from '../lib/url'
+import { deepfakeLabel } from '../lib/domain'
 
 type Tab = 'deepfake' | 'yolo' | 'exif' | 'reverse'
 
@@ -82,8 +85,7 @@ export default function ImageAnalysis() {
       setJobId(res.job_id)
       setActiveTab('deepfake')
     } catch (err: unknown) {
-      const status = (err as { response?: { status?: number; data?: { detail?: string } } })?.response?.status
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      const status = apiErrorStatus(err)
 
       let message: string
       if (status === 413) {
@@ -91,11 +93,11 @@ export default function ImageAnalysis() {
       } else if (status === 503) {
         message = 'The vision service is unavailable. Ensure the vision container is running and healthy.'
       } else if (status === 400) {
-        message = detail ?? 'Invalid upload — check that the file is a supported image or video format.'
-      } else if (!status) {
+        message = apiErrorDetail(err, 'Invalid upload — check that the file is a supported image or video format.')
+      } else if (status === null) {
         message = 'Network error — check your connection and that the API is reachable.'
       } else {
-        message = detail ?? `Upload failed with status ${status}.`
+        message = apiErrorDetail(err, `Upload failed with status ${status}.`)
       }
       setErrorDialog({ title: 'Upload failed', message })
     } finally {
@@ -160,7 +162,7 @@ export default function ImageAnalysis() {
           )}
 
           {/* Drop zone */}
-          <DropZone onFile={handleFile} disabled={uploading} />
+          <DropZone onFile={(file) => { void handleFile(file) }} disabled={uploading} />
 
           {/* Recent analyses history */}
           {!jobId && recentJobs.length > 0 && (
@@ -169,14 +171,15 @@ export default function ImageAnalysis() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {recentJobs.map((j) => {
                   const score = j.deepfake_score
-                  const level = score == null ? 'unknown' : score > 0.7 ? 'high' : score > 0.4 ? 'medium' : 'low'
+                  const df = score == null ? null : deepfakeLabel(score)
+                  const level = df?.level ?? 'unknown'
                   const colors = {
-                    high: 'border-red-500/40 bg-red-500/10 hover:bg-red-500/20',
-                    medium: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20',
-                    low: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20',
+                    synthetic: 'border-red-500/40 bg-red-500/10 hover:bg-red-500/20',
+                    inconclusive: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20',
+                    authentic: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20',
                     unknown: 'border-white/20 bg-white/5 hover:bg-white/10',
                   }
-                  const scoreColors = { high: 'text-red-400', medium: 'text-amber-400', low: 'text-emerald-400', unknown: 'text-text-muted' }
+                  const scoreColors = { synthetic: 'text-red-400', inconclusive: 'text-amber-400', authentic: 'text-emerald-400', unknown: 'text-text-muted' }
                   return (
                     <button
                       key={j.job_id}
@@ -188,12 +191,12 @@ export default function ImageAnalysis() {
                           {score != null ? `${(score * 100).toFixed(0)}%` : '—'}
                         </span>
                         <span className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                          level === 'high' ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                            : level === 'medium' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
-                            : level === 'low' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                          level === 'synthetic' ? 'bg-red-500/20 text-red-400 border-red-500/30'
+                            : level === 'inconclusive' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                            : level === 'authentic' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                             : 'bg-white/10 text-text-muted border-white/20'
                         }`}>
-                          {level === 'high' ? 'HIGH RISK' : level === 'medium' ? 'MEDIUM' : level === 'low' ? 'AUTHENTIC' : 'N/A'}
+                          {df?.label ?? 'N/A'}
                         </span>
                       </div>
                       <div className="text-[11px] text-text-muted space-y-0.5">
@@ -254,8 +257,18 @@ export default function ImageAnalysis() {
                   <div className="space-y-4">
                     {isProcessing ? (
                       <div className="flex justify-center py-8"><Spinner label="Analysing…" /></div>
-                    ) : result ? (
+                    ) : result && result.deepfake_score != null ? (
                       <DeepfakeMeter score={result.deepfake_score} modelName={result.deepfake_model} />
+                    ) : result ? (
+                      /* The asset was analysed but the manipulation model did
+                         not produce a score. Saying so beats drawing a meter at
+                         zero, which would read as a confident "authentic".
+                         The recent-analyses list above already treats a null
+                         score as unknown. */
+                      <p className="text-sm text-signal-med text-center py-8">
+                        Manipulation not scored for this asset. The model did not run, so this
+                        is a missing result rather than a low score.
+                      </p>
                     ) : (
                       <p className="text-sm text-text-muted text-center py-8">
                         Upload an image to see deepfake analysis.
@@ -312,7 +325,7 @@ export default function ImageAnalysis() {
                     {isProcessing ? (
                       <div className="flex justify-center py-8"><Spinner label="Extracting EXIF…" /></div>
                     ) : result?.exif_data ? (
-                      <ExifTable exif={result.exif_data as Record<string, unknown>} />
+                      <ExifTable exif={result.exif_data} />
                     ) : (
                       <p className="text-sm text-text-muted text-center py-8">No EXIF data extracted yet.</p>
                     )}
@@ -360,7 +373,7 @@ export default function ImageAnalysis() {
                               <span className="text-text-primary font-medium">{r.asset_type}</span>
                               <span className="text-text-muted">Hamming: {r.hamming_distance}</span>
                             </div>
-                            <a href={r.url} target="_blank" rel="noopener noreferrer"
+                            <a href={externalHref(r.url)} target="_blank" rel="noopener noreferrer"
                               className="text-anveshak-accent hover:underline truncate block">
                               {r.url}
                             </a>

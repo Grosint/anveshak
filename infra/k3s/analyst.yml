@@ -117,6 +117,77 @@ spec:
           persistentVolumeClaim:
             claimName: analyst-models-pvc
 ---
+# Every analyst job but content analysis, and every analyst cron (#70).
+# Shares the models PVC with analyse-worker. ReadWriteOnce still admits both
+# pods while they schedule onto the same node, which is the single-node k3s
+# this manifest targets; a multi-node cluster needs ReadOnlyMany or a copy.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analyse-control-worker
+  namespace: anveshak
+  labels:
+    app: analyse-control-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: analyse-control-worker
+  template:
+    metadata:
+      labels:
+        app: analyse-control-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: analyse-control-worker
+          image: anveshak-analyst:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "arq", "anveshak.analyst.jobs.ControlWorkerSettings"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: anveshak-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_URL
+              value: "postgresql://anveshak:$(POSTGRES_PASSWORD)@postgres:5432/anveshak"
+            - name: REDIS_URL
+              value: "redis://redis:6379/0"
+            - name: OLLAMA_HOST
+              value: "http://ollama:11434"
+            - name: HF_HOME
+              value: "/app/models"
+            - name: METRICS_PORT
+              value: "8009"
+            - name: ANALYST_CONTROL_MAX_JOBS
+              value: "2"
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            requests:
+              memory: 2Gi
+              cpu: 250m
+            limits:
+              memory: 4Gi
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import redis; redis.from_url('redis://redis:6379/0').ping()"]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: models
+              mountPath: /app/models
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: analyst-models-pvc
+---
 apiVersion: v1
 kind: Service
 metadata:

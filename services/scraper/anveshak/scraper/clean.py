@@ -13,6 +13,10 @@ from __future__ import annotations
 import hashlib
 import re
 
+# Judging whether text is usable lives in anveshak.quality (ADR 0011). This
+# module cleans; it uses the same vocabulary to strip, and never decides.
+from anveshak.quality import NAV_ICON_WORDS, is_nav_icon_garbage
+
 # ---------------------------------------------------------------------------
 # Regex patterns — compiled once at module load
 # ---------------------------------------------------------------------------
@@ -146,85 +150,6 @@ _RE_INLINE_JUNK = re.compile(
 _RE_NAV_SEPARATOR = re.compile(r"^[\s\-|·•►▸▹>]+$", re.MULTILINE)
 
 
-# ---------------------------------------------------------------------------
-# Nav-icon garbage detection — UI element names scraped as content
-# ---------------------------------------------------------------------------
-
-# Common icon/nav element names found in scraped RSS/web pages
-_NAV_ICON_WORDS = frozenset(
-    {
-        # Directional icons
-        "arrow-down",
-        "arrow-up",
-        "arrow-left",
-        "arrow-right",
-        "chevron-down",
-        "chevron-up",
-        "chevron-left",
-        "chevron-right",
-        "left-arrow",
-        "right-arrow",
-        "top-nav",
-        "caret-down",
-        "caret-up",
-        # Action icons
-        "search",
-        "menu",
-        "close",
-        "hamburger",
-        "printer",
-        "print",
-        "share",
-        "bookmark",
-        "copy-link",
-        "download",
-        "upload",
-        # Social icons
-        "facebook",
-        "twitter",
-        "whatsapp",
-        "telegram",
-        "instagram",
-        "linkedin",
-        "youtube",
-        "email",
-        # UI elements
-        "comments",
-        "bell",
-        "user",
-        "account",
-        "cart",
-        "settings",
-        "notifications",
-    }
-)
-
-# Minimum word count and hit ratio to flag as nav-icon garbage
-_NAV_ICON_MIN_WORDS = 5
-_NAV_ICON_HIT_RATIO = 0.40
-
-
-def is_nav_icon_garbage(text: str) -> bool:
-    """Detect text dominated by UI icon names / nav element labels.
-
-    Returns True if 40%+ of words match known icon/nav vocabulary AND
-    there are at least 5 words. This catches scraped icon alt-text and
-    aria-labels from news sites (e.g., NDTV RSS).
-    """
-    if not text:
-        return False
-
-    # Tokenise: split on whitespace and common separators
-    words = re.split(r"[\s,;:()]+", text.lower().strip())
-    words = [w for w in words if w]  # remove empties
-
-    if len(words) < _NAV_ICON_MIN_WORDS:
-        return False
-
-    hits = sum(1 for w in words if w in _NAV_ICON_WORDS)
-    return hits / len(words) >= _NAV_ICON_HIT_RATIO
-
-
 def _strip_nav_icon_prefix(text: str) -> str:
     """Strip nav-icon word sequences from the beginning of lines.
 
@@ -245,7 +170,7 @@ def _strip_nav_icon_prefix(text: str) -> str:
         for i, w in enumerate(words):
             # Strip leading punctuation/commas to check the core word
             core = w.lower().strip(",:;!?()[]")
-            if core and core not in _NAV_ICON_WORDS:
+            if core and core not in NAV_ICON_WORDS:
                 first_real = i
                 break
         else:
@@ -437,54 +362,8 @@ def clean_extracted_text(raw: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Paywall / login-wall detection
+# clean_hash
 # ---------------------------------------------------------------------------
-
-_PAYWALL_INDICATORS = [
-    "you are logged in",
-    "you don't have any active subscription",
-    "no active subscription",
-    "active subscription",
-    "subscribed with another email",
-    "account subscription benefits",
-    "premium content",
-    "premium member",
-    "subscribers only",
-    "subscriber only",
-    "sign in to read",
-    "sign in to continue",
-    "create an account to read",
-    "subscribe to read",
-    "subscribe to continue",
-    "login to continue",
-    "logout and login",
-    "your active subscription",
-]
-
-_PAYWALL_THRESHOLD = 3  # need 3+ indicators to flag as paywall page
-
-
-def is_paywall_page(text: str) -> bool:
-    """Detect when extracted text is a login/subscription paywall page.
-
-    Returns True if the text contains 3+ distinct paywall indicator phrases.
-    Designed for whole-page detection — individual boilerplate lines are
-    handled separately by _RE_BOILERPLATE_LINE.
-    """
-    if not text:
-        return False
-    lower = text.lower()
-    hits = sum(1 for indicator in _PAYWALL_INDICATORS if indicator in lower)
-    return hits >= _PAYWALL_THRESHOLD
-
-
-# ---------------------------------------------------------------------------
-# Quality scoring + clean_hash
-# ---------------------------------------------------------------------------
-
-_MIN_CLEAN_CHARS = 100
-_MIN_QUALITY_RATIO = 0.08  # lowered from 0.15 — rescues real articles from HTML-heavy sites
-_RATIO_BYPASS_MIN_CHARS = 500  # bypass ratio check if clean_text is substantial
 
 
 def compute_clean_hash(clean_text: str) -> str:
@@ -497,49 +376,68 @@ def compute_clean_hash(clean_text: str) -> str:
     return hashlib.sha256(normalised.encode("utf-8")).hexdigest()
 
 
-def score_content_quality(raw_text: str, clean_text: str) -> tuple[str, str]:
-    """Return (quality, gate) based on cleaning ratio.
+# Markdown emphasis and heading marks. A line that is only these around a word
+# or two is a menu label rendered as markdown, such as "_Sections_".
+_TITLE_MARKUP_CHARS = "_*#"
+_RE_EMPHASIS_WRAPPED = re.compile(r"^[_*]+[^_*]{1,40}[_*]+$")
+_MENU_LABEL_MAX_WORDS = 3
 
-    quality: 'good' or 'low_quality'
-    gate: which gate determined the outcome — 'too_short', 'paywall',
-          'nav_icon', 'ratio', 'bypass', or 'passed'
 
-    A page where 92%+ of content is stripped as boilerplate is not useful.
-    A page with <100 chars of clean text has no real article content.
-    A page that is a paywall/login wall is not useful.
-    A page with >=500 chars of clean text is accepted regardless of ratio —
-    real articles from HTML-heavy sites can have very low clean/raw ratios.
+def _is_markup_title(line: str) -> bool:
+    """True when a line is markup rather than words.
+
+    Two shapes: a short emphasis-wrapped menu label such as "_Sections_", and a
+    line with no letters once markup is gone.
     """
-    if not clean_text or len(clean_text) < _MIN_CLEAN_CHARS:
-        return ("low_quality", "too_short")
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if _RE_EMPHASIS_WRAPPED.match(stripped) and len(stripped.split()) <= _MENU_LABEL_MAX_WORDS:
+        return True
+    core = stripped.strip(_TITLE_MARKUP_CHARS + " ")
+    return not any(char.isalpha() for char in core)
 
-    if is_paywall_page(raw_text) or is_paywall_page(clean_text):
-        return ("low_quality", "paywall")
 
-    # Check if clean text is dominated by nav-icon garbage
-    if is_nav_icon_garbage(clean_text):
-        return ("low_quality", "nav_icon")
+def _is_junk_title(line: str) -> bool:
+    """True when a body line is page chrome rather than a headline.
 
-    if not raw_text:
-        return ("good", "passed")
+    Markup, or a line of capitalised navigation words. The navigation test is
+    for body lines only: a Title Case headline reads the same way, so it is not
+    applied to a title the page or feed declared.
+    """
+    return _is_markup_title(line) or _is_nav_line(line.strip())
 
-    # Substantial clean text is accepted regardless of ratio — HTML-heavy sites
-    # produce legitimately low ratios even for real articles
-    if len(clean_text) >= _RATIO_BYPASS_MIN_CHARS:
-        return ("good", "bypass")
 
-    ratio = len(clean_text) / len(raw_text)
-    if ratio < _MIN_QUALITY_RATIO:
-        return ("low_quality", "ratio")
+def usable_title(candidate: str | None) -> str | None:
+    """Return the candidate title stripped, or None when it is page chrome.
 
-    return ("good", "passed")
+    For titles that come from somewhere other than the body, such as the feed
+    entry or the page metadata, so that they pass the same test a title guessed
+    from the body does.
+    """
+    if not candidate:
+        return None
+    stripped = candidate.strip()
+    if _is_markup_title(stripped) or is_nav_icon_garbage(stripped):
+        return None
+    return stripped
 
 
 def extract_title(clean_text: str) -> str | None:
     """Extract a title from clean text — first sentence or heading.
 
+    Leading lines that are page chrome, such as a "_Sections_" menu label, are
+    skipped first, so the title is guessed from where the story starts.
+
     Returns None if no usable title can be extracted.
     """
+    if not clean_text:
+        return None
+
+    lines = clean_text.split("\n")
+    while lines and _is_junk_title(lines[0]):
+        lines.pop(0)
+    clean_text = "\n".join(lines)
     if not clean_text:
         return None
 
@@ -547,7 +445,7 @@ def extract_title(clean_text: str) -> str | None:
     heading_match = re.match(r"^#{1,3}\s+(.+?)$", clean_text, re.MULTILINE)
     if heading_match:
         title = heading_match.group(1).strip()
-        if 10 <= len(title) <= 200 and not is_nav_icon_garbage(title):
+        if 10 <= len(title) <= 200 and not _is_junk_title(title) and usable_title(title):
             return title
 
     # Otherwise use first sentence (up to first period, question mark, or newline)

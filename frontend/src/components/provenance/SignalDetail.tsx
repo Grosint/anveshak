@@ -1,17 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { signalsApi } from '../../api/signals'
 import { provenanceApi } from '../../api/provenance'
-import { useProvenance } from '../../contexts/ProvenanceContext'
+import { useProvenance } from '../../contexts/provenance'
 import { Spinner } from '../ui/Spinner'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
-import { inferSeverity } from '../../lib/domain'
+import { displaySourceName, severityMeasurement, signalTitle, SEVERITY_VARIANT } from '../../lib/domain'
 import { formatDistanceToNow, format } from 'date-fns'
 import { TimelineItems } from './TimelineItems'
-
-const severityVariant: Record<string, 'danger' | 'warning' | 'success' | 'default'> = {
-  HIGH: 'danger', MEDIUM: 'warning', LOW: 'success',
-}
 
 interface SignalDetailProps {
   signalId: string
@@ -38,23 +34,24 @@ export default function SignalDetail({ signalId, topicId }: SignalDetailProps) {
   const ackMut = useMutation({
     mutationFn: signalsApi.acknowledge,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['signal', signalId] })
-      qc.invalidateQueries({ queryKey: ['signals-topic', topicId] })
+      void qc.invalidateQueries({ queryKey: ['signal', signalId] })
+      void qc.invalidateQueries({ queryKey: ['signals-topic', topicId] })
     },
   })
 
   const dismissMut = useMutation({
     mutationFn: signalsApi.dismiss,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['signal', signalId] })
-      qc.invalidateQueries({ queryKey: ['signals-topic', topicId] })
+      void qc.invalidateQueries({ queryKey: ['signal', signalId] })
+      void qc.invalidateQueries({ queryKey: ['signals-topic', topicId] })
     },
   })
 
   if (isLoading) return <div className="p-4"><Spinner label="Loading signal..." /></div>
   if (isError || !signal) return <div className="p-4 text-text-muted text-xs">Signal not found</div>
 
-  const sev = inferSeverity(signal)
+  const measurement = severityMeasurement(signal)
+  const title = signalTitle(signal)
   const sources = signal.sources ?? []
 
   // Derive enrichment from cluster data
@@ -68,14 +65,26 @@ export default function SignalDetail({ signalId, topicId }: SignalDetailProps) {
       {/* Header */}
       <div className="px-4 py-3">
         <div className="flex items-center gap-2 flex-wrap mb-2">
-          <Badge variant={severityVariant[sev] ?? 'default'}>{sev}</Badge>
           <Badge variant="ghost">{signal.signal_type.replace(/_/g, ' ')}</Badge>
           <Badge variant="default">{signal.status}</Badge>
         </div>
 
+        {/* Evidence leads, measurement follows. ADR 0001. */}
         <h3 className="text-sm font-semibold text-text-primary">
           {signal.cluster_label || signal.description}
         </h3>
+        <p className="text-[11px] text-text-secondary mt-1">{title}</p>
+
+        <div className="flex items-center gap-2 mt-2">
+          <span className="text-[10px] text-text-muted">{measurement.statement}</span>
+          <Badge
+            variant={SEVERITY_VARIANT[measurement.level] ?? 'ghost'}
+            className="font-mono"
+            aria-label={`Magnitude ${measurement.level}`}
+          >
+            {measurement.level}
+          </Badge>
+        </div>
 
         {signal.executive_summary && (
           <p className="text-[11px] text-text-secondary leading-relaxed mt-2">{signal.executive_summary}</p>
@@ -188,7 +197,7 @@ export default function SignalDetail({ signalId, topicId }: SignalDetailProps) {
               return (
                 <span key={i} className="text-[10px] bg-anveshak-muted rounded px-1.5 py-0.5">
                   <span className="font-semibold text-text-secondary">{src.platform.toUpperCase()}</span>{' '}
-                  <span className="text-text-muted">{src.source_name.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}</span>{' '}
+                  <span className="text-text-muted">{displaySourceName(src.source_name)}</span>{' '}
                   <span className={`font-mono font-bold ${credColor}`}>{Math.round(src.credibility_score)}</span>
                 </span>
               )

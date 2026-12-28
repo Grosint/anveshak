@@ -24,6 +24,7 @@ REDIS_URL = "redis://localhost:6379"
 # All 5 service queues
 SERVICE_QUEUES = {
     "analyst": "arq:analyst",
+    "analyst-control": "arq:analyst-control",
     "scraper": "arq:scraper",
     "reporter": "arq:reporter",
     "vision": "arq:vision",

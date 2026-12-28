@@ -16,7 +16,7 @@ def mock_conn():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_list_sources_returns_tuple(mock_conn):
-    from anveshak.api.db.sources import list_sources  # type: ignore[import]
+    from anveshak.api.db.sources import list_sources_by_org  # type: ignore[import]
 
     mock_conn.fetch.return_value = [
         {
@@ -29,7 +29,7 @@ async def test_list_sources_returns_tuple(mock_conn):
             "total": 1,
         }
     ]
-    items, total = await list_sources(mock_conn)
+    items, total = await list_sources_by_org(mock_conn, "org-a")
     assert len(items) == 1
     assert items[0]["name"] == "NDTV"
     assert "total" not in items[0]
@@ -90,7 +90,7 @@ async def test_update_credibility_calls_both_sqls(mock_conn):
         "deepfake amplification",
         "user:analyst1",
         now,
-        '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+        {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
     )
     assert mock_conn.execute.await_count == 2
     calls = [c[0][0] for c in mock_conn.execute.call_args_list]
@@ -99,24 +99,27 @@ async def test_update_credibility_calls_both_sqls(mock_conn):
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_count_report_warnings_returns_int(mock_conn):
-    from anveshak.api.db.sources import count_report_warnings  # type: ignore[import]
+def test_source_lists_carry_report_warning_count():
+    """Settings > Sources reads warning counts off the list, not per source (#76)."""
+    from anveshak.api.db.sources import (  # type: ignore[import]
+        SQL_LIST_SOURCES_BELOW_BY_ORG,
+        SQL_LIST_SOURCES_BY_ORG,
+    )
 
-    mock_conn.fetchval.return_value = 3
-    result = await count_report_warnings(mock_conn, "s1")
-    assert result == 3
-    assert isinstance(result, int)
+    for sql in (SQL_LIST_SOURCES_BY_ORG, SQL_LIST_SOURCES_BELOW_BY_ORG):
+        assert "AS report_warning_count" in sql
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_count_report_warnings_handles_none(mock_conn):
-    from anveshak.api.db.sources import count_report_warnings  # type: ignore[import]
+def test_org_source_list_counts_only_the_orgs_report_warnings():
+    """A source is global; its warnings on another org's reports must not count."""
+    from anveshak.api.db import sources  # type: ignore[import]
 
-    mock_conn.fetchval.return_value = None
-    result = await count_report_warnings(mock_conn, "s1")
-    assert result == 0
+    assert "t.org_id = $1" in sources._ORG_REPORT_WARNINGS_JOIN
+    for sql in (sources.SQL_LIST_SOURCES_BY_ORG, sources.SQL_LIST_SOURCES_BELOW_BY_ORG):
+        assert sources._ORG_REPORT_WARNINGS_JOIN in sql
+    # The platform-wide count went with the super-admin's unscoped lists (#86).
+    assert not hasattr(sources, "_ALL_REPORT_WARNINGS_JOIN")
 
 
 @pytest.mark.unit

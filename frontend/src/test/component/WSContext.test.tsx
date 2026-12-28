@@ -2,12 +2,13 @@
  * Tests for the real WSProvider component.
  *
  * Tests WebSocket connection, message handling, reconnect backoff (R3),
- * and cleanup behavior.
+ * the server's own close codes (issue #87), and cleanup behavior.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { WSProvider, useWS } from '../../contexts/WSContext'
+import { WSProvider } from '../../contexts/WSContext'
+import { useWS } from '../../contexts/ws'
 
 // ── Mock WebSocket ──────────────────────────────────────────────────────
 
@@ -17,7 +18,7 @@ class MockWebSocket {
   url: string
   readyState = 0 // CONNECTING
   onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((evt: { code: number }) => void) | null = null
   onmessage: ((evt: { data: string }) => void) | null = null
   onerror: (() => void) | null = null
 
@@ -36,9 +37,9 @@ class MockWebSocket {
     this.onopen?.()
   }
 
-  simulateClose() {
+  simulateClose(code = 1006) {
     this.readyState = 3
-    this.onclose?.()
+    this.onclose?.({ code })
   }
 
   simulateMessage(data: string) {
@@ -55,12 +56,19 @@ class MockWebSocket {
 
 // ── Mock AuthContext ────────────────────────────────────────────────────
 
-const mockAuth = {
+const mockAuth: {
+  token: string
+  isAuthenticated: boolean
+  user: { role?: string } | null
+  logout: ReturnType<typeof vi.fn>
+} = {
   token: 'test-jwt-token',
   isAuthenticated: true,
+  user: { role: 'analyst' },
+  logout: vi.fn(),
 }
 
-vi.mock('../../contexts/AuthContext', () => ({
+vi.mock('../../contexts/auth', () => ({
   useAuth: () => mockAuth,
 }))
 
@@ -121,6 +129,8 @@ beforeEach(() => {
   // Reset auth mock
   mockAuth.token = 'test-jwt-token'
   mockAuth.isAuthenticated = true
+  mockAuth.user = { role: 'analyst' }
+  mockAuth.logout = vi.fn()
 })
 
 afterEach(() => {
@@ -153,6 +163,16 @@ describe('WSProvider — connection', () => {
     renderWS()
     const ws = latestWS()
     expect(ws.url).toMatch(/^ws:\/\//)
+  })
+
+  // Signals belong to an organisation and the super-admin belongs to none, so
+  // the API refuses its socket (4003). Connecting would only retry forever.
+  // Issue #82.
+  it('does not connect for the super-admin', () => {
+    renderWS({ user: { role: 'super-admin' } })
+    expect(MockWebSocket.instances).toHaveLength(0)
+    act(() => { vi.advanceTimersByTime(30_000) })
+    expect(MockWebSocket.instances).toHaveLength(0)
   })
 
   it('does not connect when not authenticated', () => {
@@ -333,6 +353,44 @@ describe('WSProvider — reconnect (R3)', () => {
     const closeSpy = vi.spyOn(ws, 'close')
     act(() => { ws.simulateError() })
     expect(closeSpy).toHaveBeenCalled()
+  })
+})
+
+describe('WSProvider - server close codes (issue #87)', () => {
+  it.each([
+    [4001, 'invalid token'],
+    [4002, 'expired token'],
+    [4004, 'revoked token'],
+  ])('signs out and does not reconnect on %i (%s)', (code) => {
+    renderWS()
+    act(() => { latestWS().simulateOpen() })
+
+    act(() => { latestWS().simulateClose(code) })
+    act(() => { vi.advanceTimersByTime(60_000) })
+
+    expect(mockAuth.logout).toHaveBeenCalledTimes(1)
+    expect(MockWebSocket.instances).toHaveLength(1)
+  })
+
+  it('does not reconnect or sign out on 4003 (no organisation)', () => {
+    renderWS()
+
+    act(() => { latestWS().simulateClose(4003) })
+    act(() => { vi.advanceTimersByTime(60_000) })
+
+    expect(mockAuth.logout).not.toHaveBeenCalled()
+    expect(MockWebSocket.instances).toHaveLength(1)
+  })
+
+  it('still reconnects after a network drop (1006)', () => {
+    renderWS()
+    act(() => { latestWS().simulateOpen() })
+
+    act(() => { latestWS().simulateClose(1006) })
+    act(() => { vi.advanceTimersByTime(1000) })
+
+    expect(mockAuth.logout).not.toHaveBeenCalled()
+    expect(MockWebSocket.instances).toHaveLength(2)
   })
 })
 

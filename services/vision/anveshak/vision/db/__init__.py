@@ -6,7 +6,6 @@ All SQL is defined as module-level constants (AGENTS.md patterns + testability).
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Optional
@@ -14,7 +13,9 @@ from typing import Optional
 import asyncpg
 import structlog
 from anveshak.db import DBConnection
+from anveshak.quality import ContentOrigin, classify
 
+from ..metrics import content_quality_verdicts_total
 from ..settings import settings
 
 log = structlog.get_logger(__name__)
@@ -132,8 +133,7 @@ async def update_media_asset_exif_phash(
     exif_data: Optional[dict],
     phash: Optional[int],
 ) -> None:
-    exif_json = json.dumps(exif_data or {})
-    await conn.execute(SQL_UPDATE_MEDIA_ASSET_EXIF_PHASH, exif_json, phash, media_asset_id)
+    await conn.execute(SQL_UPDATE_MEDIA_ASSET_EXIF_PHASH, exif_data or {}, phash, media_asset_id)
 
 
 async def insert_vision_result(
@@ -154,8 +154,8 @@ async def insert_vision_result(
         SQL_INSERT_VISION_RESULT,
         result_id,
         media_asset_id,
-        json.dumps(yolo_detections),
-        json.dumps(clip_labels),
+        yolo_detections,
+        clip_labels,
         deepfake_score,
         deepfake_model,
         synthetic_probability,
@@ -169,10 +169,15 @@ async def tag_content_item(
     content_item_id: str,
     extra_labels: dict,
 ) -> None:
-    """Merge extra_labels into content_items.labels JSONB (criteria 4.11)."""
+    """Merge extra_labels into content_items.labels JSONB (criteria 4.11).
+
+    Passed as a dict: the jsonb codec serialises it, so `labels || $1` merges
+    two objects. A pre-serialised string would make the merge build an array
+    (ADR 0012).
+    """
     await conn.execute(
         SQL_TAG_CONTENT_ITEM_LABELS,
-        json.dumps(extra_labels),
+        extra_labels,
         datetime.now(UTC),
         content_item_id,
     )
@@ -232,9 +237,11 @@ SQL_UPSERT_MANUAL_SOURCE = """
 """
 
 SQL_INSERT_STUB_CONTENT_ITEM = """
-    INSERT INTO content_items (id, source_id, raw_text, clean_text, content_hash, topic_id, labels)
+    INSERT INTO content_items (id, source_id, raw_text, clean_text, content_hash, topic_id, labels,
+                               content_quality, quality_gate, quality_ruleset)
     VALUES ($1, $2, $3, $3, $4, $5,
-            '{"classification":"OPEN","domain":"vision","owner_org":"anveshak"}'::jsonb)
+            '{"classification":"OPEN","domain":"vision","owner_org":"anveshak"}'::jsonb,
+            $6, $7, $8)
     ON CONFLICT (content_hash) DO NOTHING
     RETURNING id
 """
@@ -267,6 +274,8 @@ async def get_or_create_stub_content_item(
     stub_hash = hashlib.sha256(f"manual:{content_hash}".encode()).hexdigest()
     stub_id = str(uuid.uuid4())
 
+    # The substance of an upload is the media, never the stub text (ADR 0011).
+    verdict = classify(stub_text, stub_text, origin=ContentOrigin.MEDIA)
     row = await conn.fetchrow(
         SQL_INSERT_STUB_CONTENT_ITEM,
         stub_id,
@@ -274,9 +283,13 @@ async def get_or_create_stub_content_item(
         stub_text,
         stub_hash,
         topic_id,
+        verdict.quality,
+        verdict.gate,
+        verdict.ruleset,
     )
     if row:
         content_item_id = str(row["id"])
+        content_quality_verdicts_total.labels(origin=ContentOrigin.MEDIA, gate=verdict.gate).inc()
     else:
         # ON CONFLICT: fetch existing. Reachable as None if the conflicting row
         # was deleted between the insert and this read (retention purge), so fail

@@ -108,8 +108,8 @@ async def insert_item_with_embedding(
             INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING
         """,
             item_id,
@@ -125,7 +125,7 @@ async def insert_item_with_embedding(
             embedding_str,
             now,
             now,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     return item_id
@@ -353,9 +353,11 @@ async def test_signal_delivery_loop_pushes_within_10s(
 
     # Run signal_delivery_loop in background; capture broadcast calls
     delivered: list[dict] = []
+    delivered_orgs: list[str] = []
 
-    async def capture_broadcast(payload: dict) -> None:
+    async def capture_broadcast(payload: dict, org_id: str) -> None:
         delivered.append(payload)
+        delivered_orgs.append(org_id)
 
     loop_task = asyncio.create_task(signal_delivery_loop(db_pool, capture_broadcast))
 
@@ -379,6 +381,11 @@ async def test_signal_delivery_loop_pushes_within_10s(
     assert delivered[0]["type"] == "signal"
     assert "signal_id" in delivered[0]
     assert "severity" in delivered[0]
+    async with db_pool.acquire() as conn:
+        topic_org = await conn.fetchval(
+            "SELECT org_id FROM topics WHERE id = $1", topic_threshold_2
+        )
+    assert delivered_orgs[0] == topic_org, "Signal must go to its own topic's org only"
 
 
 async def _wait_for_delivery(delivered: list, poll_interval: float = 0.1) -> None:

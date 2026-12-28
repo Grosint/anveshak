@@ -7,7 +7,6 @@ to record who did what, when, and from where. Defence/LEA requirement:
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Optional
@@ -22,7 +21,7 @@ SQL_INSERT_AUDIT = """
     INSERT INTO audit_trail (
         id, user_id, action, resource_type, resource_id,
         details, ip_address, created_at, labels
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb)
 """
 
 SQL_GET_AUDIT_TRAIL = """
@@ -68,7 +67,7 @@ SQL_GET_AUDIT_TRAIL_BY_RESOURCE_ID = """
     LIMIT $2 OFFSET $3
 """
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"audit","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "audit", "owner_org": "anveshak"}
 
 # ---------------------------------------------------------------------------
 # Repository functions
@@ -92,10 +91,10 @@ async def log_action(
         action,
         resource_type,
         resource_id,
-        json.dumps(details or {}),
+        details or {},
         ip_address,
         datetime.now(UTC),
-        _LABELS_JSON,
+        _LABELS,
     )
 
 

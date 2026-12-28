@@ -12,8 +12,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 from anveshak.scraper.clean import clean_extracted_text
 
 log = structlog.get_logger(__name__)
@@ -34,7 +34,7 @@ SQL_UPDATE_CLEAN_TEXT = """
 
 
 async def backfill(postgres_url: str, batch_size: int, dry_run: bool) -> None:
-    pool = await asyncpg.create_pool(postgres_url, min_size=2, max_size=5)
+    pool = await create_db_pool(postgres_url, min_size=2, max_size=5)
 
     async with pool.acquire() as conn:
         total = await conn.fetchval(SQL_COUNT)

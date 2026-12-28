@@ -5,6 +5,7 @@ import { Badge } from '../ui/Badge'
 import { Spinner } from '../ui/Spinner'
 import { EmptyState } from '../ui/EmptyState'
 import { SentimentBadge } from '../content/SentimentBadge'
+import { displaySourceName } from '../../lib/domain'
 
 const TIER_STYLES: Record<string, { bg: string; text: string; label: string }> = {
   high:    { bg: 'bg-emerald-500/20', text: 'text-emerald-400', label: 'High' },
@@ -160,7 +161,7 @@ export function ClusterBrowser({ topicId, onSelectContent }: ClusterBrowserProps
                     <div className="flex gap-1.5 flex-wrap mt-2">
                       {cluster.sources.map((src, i) => (
                         <span key={i} className="text-[9px] bg-anveshak-muted rounded px-1.5 py-0.5 text-text-muted">
-                          {src.platform.toUpperCase()} {src.source_name.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}
+                          {src.platform.toUpperCase()} {displaySourceName(src.source_name)}
                         </span>
                       ))}
                     </div>
@@ -209,7 +210,7 @@ export function ClusterBrowser({ topicId, onSelectContent }: ClusterBrowserProps
                                   </span>
                                 )}
                                 <span className="text-[10px] text-text-muted truncate">
-                                  {item.source_name?.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}
+                                  {item.source_name && displaySourceName(item.source_name)}
                                 </span>
                                 <RelevanceBadge tier={item.relevance_tier} />
                                 {item.sentiment && <SentimentBadge compound={item.sentiment.compound} />}

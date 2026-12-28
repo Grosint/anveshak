@@ -12,23 +12,49 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /usr/local/bin/uv
+# The uv cache lives in a BuildKit cache mount on every install below, so
+# wheels survive between builds. UV_LINK_MODE=copy because the mount is a
+# different filesystem from site-packages and uv cannot hardlink across it.
 ENV UV_SYSTEM_PYTHON=1 \
-    UV_NO_CACHE=1 \
+    UV_LINK_MODE=copy \
     PYTHONDONTWRITEBYTECODE=1
 
-COPY pyproject.toml /workspace/pyproject.toml
-COPY sdk/ /workspace/sdk/
-RUN uv pip install --system /workspace/sdk/
-
-WORKDIR /workspace/services/scraper
-COPY services/scraper/pyproject.toml .
-COPY services/scraper/anveshak/ anveshak/
-RUN uv pip install --system .
+# Hold every install below to the versions uv.lock pins. Without this each
+# build resolves the open ranges in pyproject.toml against PyPI afresh, so the
+# image drifts from what the tests ran on, and one new release can break it.
+# UV_CONSTRAINT applies to every `uv pip install`, including any added later,
+# and PIP_CONSTRAINT to anything that still goes through pip.
+# See tests/unit/test_dockerfile_dependency_lock.py.
+#
+# Layer order: dependencies first, source last. Only the manifests are copied
+# here, so a code edit leaves every layer down to the source COPY cached and
+# the build reinstalls nothing but the two local packages.
+# See tests/unit/test_dockerfile_layer_order.py.
+COPY pyproject.toml uv.lock /workspace/
+COPY sdk/pyproject.toml /workspace/sdk/
+COPY services/scraper/pyproject.toml /workspace/services/scraper/
+# requirements.txt is this service's locked third-party closure, the SDK's
+# included.
+RUN uv export --project /workspace --frozen --no-dev --all-packages --all-extras \
+        --no-emit-workspace --no-hashes --output-file /workspace/constraints.txt \
+    && uv export --project /workspace --frozen --no-dev --package anveshak-scraper \
+        --no-emit-workspace --no-hashes --output-file /workspace/requirements.txt
+ENV UV_CONSTRAINT=/workspace/constraints.txt \
+    PIP_CONSTRAINT=/workspace/constraints.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system -r /workspace/requirements.txt
 
 # Install Chromium browser (pinned via Playwright version)
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN python -m playwright install chromium --with-deps
+
+# Source last. Every dependency is already installed, so --no-deps.
+COPY sdk/ /workspace/sdk/
+WORKDIR /workspace/services/scraper
+COPY services/scraper/anveshak/ anveshak/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --no-deps /workspace/sdk/ .
 
 # ===== Stage 2: runtime — Playwright + Chromium, no build tools =====
 FROM python:3.12-slim AS runtime

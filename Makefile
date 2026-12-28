@@ -6,18 +6,28 @@
 #   make setup            full first-run: syscheck -> build -> infra up -> migrate -> pull-models -> all up -> download-models -> seed -> validate
 #
 # LIFECYCLE:
-#   make up               start full stack including vision (no rebuild)
-#   make up-vision        full stack + NVIDIA GPU overlay for vision
+#   make up               alias for up-dev
+#   make up-dev           application stack only, no observability (laptop default)
+#   make up-obs           application stack + observability (laptop)
+#   make up-prod          application stack + observability + prod resource limits,
+#                         on a VM whose .env sets DEPLOY_ENV=preprod|production (ADR 0010)
+#                         and ANVESHAK_GPU=true|false (true adds infra/compose.gpu.yml)
+#   make gpu-check        refuse ANVESHAK_GPU=true when Docker has no nvidia runtime
+#   make create-superadmin  first account on a VM (prompts; demo accounts are refused there)
+#   make nginx-install    render host nginx from the profile's ANVESHAK_DOMAIN and reload it
+#   make nginx-check      fail when installed nginx serves another domain than the profile
+#   make up-vision        full stack + NVIDIA GPU overlay for vision (laptop only)
 #   make up-bridge        core + Drishti bridge overlay
 #   make down             stop all containers
-#   make restart          restart all containers
+#   make restart          restart all containers (does not reload .env; re-run make up for that)
 #   make ps               container status (colorful table)
 #   make logs             tail all service logs
 #   make logs-<service>   tail one service (e.g. make logs-analyst)
 #
 # FRESH (rebuild from scratch):
-#   make fresh            clean-containers -> build -> up -> migrate -> validate
-#   make fresh-all        clean-volumes -> build -> up -> migrate -> pull-models -> seed-demo -> validate
+#   make fresh            clean-containers -> build -> up -> validate
+#   make fresh-all        clean-volumes -> build -> up -> pull-models -> validate
+#   Every up-* target starts PostgreSQL, migrates, then starts the application.
 #
 # CLEAN (graduated):
 #   make clean            Python caches only (__pycache__, .pytest_cache, .ruff_cache)
@@ -42,19 +52,24 @@
 #   make test-vector      vector pipeline unit tests only
 #   make test-integration integration tests (requires running stack)
 #   make test-vector-integration  vector cross-dependency tests (requires running stack)
-#   make test-e2e         end-to-end tests (requires full stack + credentials)
+#   make test-resilience  Ollama and reporter failure tests (requires running stack)
 #   make test-coverage    coverage report
 #
 # DATABASE:
 #   make migrate          run Alembic migrations
 #   make migrate-status   show current migration revision
 #   make migrate-rollback rollback one migration
-#   make seed-demo        load Indian Navy demo scenario
+#   make create-superadmin  first account on an empty database
+#   make demo-detect      run detection over SEED_ORG_ID's content
 #
 # QUALITY:
-#   make lint             ruff check
+#   make lint             ruff check + eslint
+#   make lint-python      ruff check
+#   make lint-frontend    eslint
 #   make format           ruff format + fix
 #   make typecheck        pyright
+#   make typecheck-frontend  tsc over the app and the API contract tests
+#   make gen-api-types    regenerate frontend API types from the API's OpenAPI schema
 #   make security-scan    bandit scan
 #
 # =============================================================================
@@ -63,9 +78,128 @@
 # Configuration
 # ---------------------------------------------------------------------------
 
-COMPOSE      := docker compose --env-file .env -p anveshak -f infra/compose.yml
+# Deployment profile. Empty means development: .env alone, base compose only.
+# preprod or production layers the committed, non-secret infra/env/<name>.env
+# over the VM's secret-bearing .env, and adds infra/compose.prod.yml. Compose
+# gives the later --env-file precedence, so the profile wins over .env on
+# every key it sets. See docs/adr/0010-preprod-may-use-a-cloud-model.md.
+#
+# The VM's .env is the authority. It is read once here, so every make target,
+# deploy.sh included, runs the same deployment, and a manual `make restart`
+# cannot start a different stack from the one deploy.sh started. A shell or
+# command-line DEPLOY_ENV that disagrees with .env is refused: on a production
+# VM, `make up-prod DEPLOY_ENV=preprod` would otherwise open the cloud path.
+# A laptop's .env leaves it empty, and there DEPLOY_ENV= on the command line
+# is honoured, for a dry run such as `make -n up-prod DEPLOY_ENV=preprod`.
+
+# One value as .env states it. Tolerates `export KEY=`, spaces and quotes, so
+# a line written either way is not read as unset.
+dotenv_value = $(shell sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?$(1)[[:space:]]*=//p' .env 2>/dev/null | tail -1 | sed -E 's/[[:space:]]+\#.*$$//' | tr -d ' "'"'")
+DOTENV_DEPLOY_ENV  := $(call dotenv_value,DEPLOY_ENV)
+DOTENV_ENVIRONMENT := $(call dotenv_value,ENVIRONMENT)
+ifneq ($(DOTENV_DEPLOY_ENV),)
+ifneq ($(origin DEPLOY_ENV),undefined)
+ifneq ($(DEPLOY_ENV),$(DOTENV_DEPLOY_ENV))
+$(error DEPLOY_ENV=$(DEPLOY_ENV) from the $(origin DEPLOY_ENV) disagrees with DEPLOY_ENV=$(DOTENV_DEPLOY_ENV) in .env; .env decides which deployment this is)
+endif
+endif
+override DEPLOY_ENV := $(DOTENV_DEPLOY_ENV)
+else
+DEPLOY_ENV ?=
+endif
+
+# A .env that names a real-data environment must also name its profile.
+# Without one, ENVIRONMENT=production would run on .env alone, with none of
+# the settings the profile pins.
+DEV_ENVIRONMENTS := development test local replay
+ifeq ($(DEPLOY_ENV),)
+ifneq ($(DOTENV_ENVIRONMENT),)
+ifeq ($(filter $(DOTENV_ENVIRONMENT),$(DEV_ENVIRONMENTS)),)
+$(error .env sets ENVIRONMENT=$(DOTENV_ENVIRONMENT) but no DEPLOY_ENV; set DEPLOY_ENV=preprod or production in .env)
+endif
+endif
+endif
+
+DEPLOY_PROFILE := $(if $(DEPLOY_ENV),infra/env/$(DEPLOY_ENV).env,)
+# An allowlist, not "any file that exists": the value picks which cloud guard
+# profile applies, and it is expanded into recipe shell below.
+DEPLOY_ENVS  := preprod production
+ifneq ($(DEPLOY_ENV),)
+ifeq ($(filter $(DEPLOY_ENV),$(DEPLOY_ENVS)),)
+$(error DEPLOY_ENV=$(DEPLOY_ENV) is not a deployment profile; use preprod or production)
+endif
+ifeq ($(wildcard $(DEPLOY_PROFILE)),)
+$(error DEPLOY_ENV=$(DEPLOY_ENV) has no profile at $(DEPLOY_PROFILE); use preprod or production)
+endif
+# Compose ranks the process environment above every --env-file, so a key the
+# profile sets that is also exported in the shell, or given on the make
+# command line, silently beats the profile. `ENVIRONMENT=development
+# LLM_CLOUD_ENABLED=true make up-prod` on a production VM would reach the
+# cloud path. Refused instead.
+PROFILE_KEYS := $(shell sed -n -E 's/^([A-Z_][A-Z0-9_]*)=.*/\1/p' $(DEPLOY_PROFILE))
+SHADOWED_KEYS := $(strip $(foreach k,$(PROFILE_KEYS),$(if $(filter environment command,$(firstword $(origin $(k)))),$(k))))
+ifneq ($(SHADOWED_KEYS),)
+$(error $(SHADOWED_KEYS) set in the shell or on the command line would override infra/env/$(DEPLOY_ENV).env; unset them)
+endif
+endif
+
+# GPU or CPU is a fact about the VM, not about the deployment environment, so
+# it is a per-VM .env key rather than a profile key: a production VM may run
+# on CPU, and a preprod VM may have a GPU. ANVESHAK_GPU=true adds
+# infra/compose.gpu.yml, which holds the nvidia reservations and nothing else.
+# On a VM it has no default. An empty value is refused rather than read as
+# false, so a production VM never drops to CPU because a key was forgotten.
+# .env decides, as with DEPLOY_ENV; a laptop's empty value lets a dry run pass
+# ANVESHAK_GPU on the command line.
+DOTENV_ANVESHAK_GPU := $(call dotenv_value,ANVESHAK_GPU)
+ifneq ($(DOTENV_ANVESHAK_GPU),)
+ifneq ($(origin ANVESHAK_GPU),undefined)
+ifneq ($(ANVESHAK_GPU),$(DOTENV_ANVESHAK_GPU))
+$(error ANVESHAK_GPU=$(ANVESHAK_GPU) from the $(origin ANVESHAK_GPU) disagrees with ANVESHAK_GPU=$(DOTENV_ANVESHAK_GPU) in .env; .env decides what hardware this VM has)
+endif
+endif
+override ANVESHAK_GPU := $(DOTENV_ANVESHAK_GPU)
+else
+ANVESHAK_GPU ?=
+endif
+# On a VM, the value must come from .env itself, not from the shell.
+ifneq ($(DOTENV_DEPLOY_ENV),)
+ifeq ($(DOTENV_ANVESHAK_GPU),)
+$(error .env sets DEPLOY_ENV=$(DOTENV_DEPLOY_ENV) but no ANVESHAK_GPU; set ANVESHAK_GPU=true or ANVESHAK_GPU=false in .env)
+endif
+endif
+ifneq ($(DEPLOY_ENV),)
+ifeq ($(filter $(ANVESHAK_GPU),true false),)
+$(error ANVESHAK_GPU='$(ANVESHAK_GPU)' on a DEPLOY_ENV=$(DEPLOY_ENV) VM; set ANVESHAK_GPU=true or ANVESHAK_GPU=false in .env)
+endif
+endif
+
+ENV_FILES    := --env-file .env $(if $(DEPLOY_PROFILE),--env-file $(DEPLOY_PROFILE),)
+PROD_FILES   := $(if $(DEPLOY_PROFILE),-f infra/compose.prod.yml,)
+GPU_FILES    := $(if $(and $(DEPLOY_PROFILE),$(filter true,$(ANVESHAK_GPU))),-f infra/compose.gpu.yml,)
+# For recipes that run a host-side script: export .env, then the profile, so
+# the script sees the same ENVIRONMENT the containers do.
+LOAD_ENV     := set -a; . ./.env; $(if $(DEPLOY_PROFILE),. ./$(DEPLOY_PROFILE);,) set +a
+# One environment value as compose resolves it for a service, profile
+# included. Usage in a recipe: x=$(call compose_env,report-worker,OLLAMA_MODEL)
+# Compose's own stderr is kept, so a missing required variable is reported
+# as itself rather than as an empty value.
+compose_env   = $$($(COMPOSE) config --format json | python3 scripts/compose_env.py $(1) $(2))
+
+COMPOSE      := docker compose $(ENV_FILES) -p anveshak -f infra/compose.yml $(PROD_FILES) $(GPU_FILES)
 COMPOSE_VIS  := $(COMPOSE) -f infra/compose.vision.yml
 COMPOSE_BRG  := $(COMPOSE) -f infra/compose.bridge.yml
+# Observability (Prometheus, Grafana, Loki, Promtail, Alertmanager, cAdvisor,
+# exporters) sits behind the `observability` profile, so a developer laptop is
+# not asked to hold ~800 MB of monitoring it is not reading.
+COMPOSE_OBS  := $(COMPOSE) --profile observability
+COMPOSE_PROD := $(COMPOSE) --profile observability
+# Every profile, for commands that must see containers regardless of how they
+# were started: down, ps, logs.
+COMPOSE_ALL  := $(COMPOSE) --profile observability --profile tracing
+# `up --remove-orphans` leaves profile-disabled containers running, since the
+# service still exists in the compose file, so up-dev stops these by name.
+OBS_SERVICES := loki promtail postgres-exporter redis-exporter prometheus alertmanager grafana cadvisor
 UV           := uv run
 
 # ANSI colour codes
@@ -86,14 +220,15 @@ _WARN  := $(_YEL)!$(_RST)
 _INFO  := $(_BLU)→$(_RST)
 _WORK  := $(_CYN)⟳$(_RST)
 
-.PHONY: all setup up up-vision up-bridge build build-nocache build-vision down restart \
+.PHONY: all setup up up-dev up-obs up-prod up-vision up-bridge build build-nocache build-vision down restart \
         ps logs init pull-models download-models migrate migrate-status migrate-hnsw \
-        migrate-rollback seed-demo seed-demo-iaf seed-demo-haryana seed-demo-kerala \
+        migrate-oneoff migrate-rollback schema-ready print-compose print-deploy-env gpu-check nginx-install nginx-check create-superadmin \
         fresh fresh-all \
-        test test-unit test-contract test-integration test-e2e test-full test-scrape \
+        test test-unit test-contract test-integration test-resilience test-full test-scrape \
         test-ci test-all test-nightly \
-        demo-check validate validate-vision health syscheck \
-        lint format typecheck security-scan \
+        demo-detect validate validate-vision health syscheck \
+        corpus-plan corpus-build demo-assert replay-freeze replay-restore \
+        lint lint-python lint-frontend format typecheck typecheck-frontend gen-api-types security-scan \
         clean clean-containers clean-volumes clean-cache purge nuke \
         verify-labels verify-reports verify-env check-env-sync shell-% \
         benchmark benchmark-clean benchmark-skip-analyse \
@@ -160,47 +295,25 @@ setup:
 	@$(COMPOSE) build
 	$(call success,Images built)
 	$(call step,Step 3/8,Starting infrastructure — postgres + redis + ollama)
-	@$(COMPOSE) up -d --remove-orphans postgres redis ollama
 	$(call step,Step 4/8,Waiting for infrastructure to be healthy...)
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		healthy=$$(docker compose --env-file .env -p anveshak -f infra/compose.yml ps --format json 2>/dev/null | python3 -c "import sys,json; lines=sys.stdin.read().strip().split('\n'); print(sum(1 for l in lines if json.loads(l).get('Health','')=='healthy'))" 2>/dev/null || echo 0); \
-		if [ "$$healthy" -ge 3 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-		printf "  $(_DIM)  waiting... ($$elapsed/$$timeout s)$(_RST)\r"; \
-	done
+	@$(COMPOSE) up -d --wait --remove-orphans postgres redis ollama
 	$(call success,Infrastructure healthy)
 	$(call step,Step 5/8,Running migrations + pulling Ollama model)
-	@$(COMPOSE) exec -T api alembic upgrade head 2>&1 || { \
-		printf "  $(_INFO) API not yet running — starting it for migrations...\n"; \
-		$(COMPOSE) up -d api; sleep 10; \
-		$(COMPOSE) exec -T api alembic upgrade head 2>&1 | tail -1; \
-	}
-	$(call success,Migrations applied)
-	@$(MAKE) --no-print-directory migrate-test 2>/dev/null || true
-	@printf "  $(_WORK) Pulling Ollama model (this may take several minutes on first run)...\n"
-	@$(COMPOSE) exec -T ollama ollama pull $$(grep -E '^OLLAMA_MODEL=' .env 2>/dev/null | cut -d= -f2 | sed 's/#.*//' | tr -d ' ' || echo "qwen2:7b") 2>&1 | tail -3
-	$(call success,Ollama model ready)
+	@$(MAKE) --no-print-directory migrate-oneoff
+	@$(MAKE) --no-print-directory migrate-test
+	@$(MAKE) --no-print-directory pull-models
 	$(call step,Step 6/8,Starting all services)
-	@$(COMPOSE) up -d --remove-orphans
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		unhealthy=$$(docker compose --env-file .env -p anveshak -f infra/compose.yml ps 2>/dev/null | grep -cE '(Restarting|unhealthy|starting)' || echo 0); \
-		if [ "$$unhealthy" -eq 0 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-		printf "  $(_DIM)  waiting for services... ($$elapsed/$$timeout s)$(_RST)\r"; \
-	done
+	@$(COMPOSE) up -d --wait --wait-timeout 900 --remove-orphans
 	$(call success,All services started)
 	$(call step,Step 7/8,Downloading vision models (YOLO + CLIP + deepfake))
 	@$(MAKE) --no-print-directory download-models
 	$(call success,Vision models ready)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_demo.sql 2>&1 | tail -1
-	$(call success,Demo scenario loaded)
 	$(call step,Step 8/8,Validating pipeline)
 	@$(UV) python scripts/validate_pipeline.py || { \
 		printf "\n"; \
 		printf "  $(_WARN) $(_YEL)Validation had failures — this is expected on first setup$(_RST)\n"; \
 		printf "  $(_INFO) Corpus will grow as scraper and social adapters run.\n"; \
+		printf "  $(_INFO) Clusters and Signals appear once detection runs: $(_BOLD)make demo-detect$(_RST)\n"; \
 	}
 	$(call header,Setup Complete)
 	@printf "  $(_GRN)$(_BOLD)Anveshak is ready!$(_RST)\n\n"
@@ -208,8 +321,8 @@ setup:
 	@printf "  API:                $(_CYN)http://localhost:8000$(_RST)\n"
 	@printf "  Grafana:            $(_CYN)http://localhost:3001$(_RST)\n"
 	@printf "  Prometheus:         $(_CYN)http://localhost:9090$(_RST)\n\n"
-	@printf "  Login:    $(_BOLD)demo@anveshak.local$(_RST) / $(_BOLD)AnveshakDemo2024!$(_RST)\n"
-	@printf "  Next:     $(_BOLD)make validate$(_RST)  to re-run validation anytime\n\n"
+	@printf "  First account: $(_BOLD)make create-superadmin$(_RST), then create an organisation in the workbench\n"
+	@printf "            $(_BOLD)make validate$(_RST)     to re-run validation anytime\n\n"
 
 # ---------------------------------------------------------------------------
 # Docker Compose lifecycle
@@ -233,23 +346,71 @@ build-vision:
 	@$(COMPOSE_VIS) build
 	$(call success,All images built (including vision))
 
-up:
-	$(call header,Starting Anveshak Core Stack)
+up: up-dev
+
+# A laptop only. On a VM whose .env sets DEPLOY_ENV, up-dev would stop the
+# observability stack production relies on, so it points at up-prod instead.
+up-dev:
+	@if [ -n "$(DEPLOY_ENV)" ]; then \
+		printf "\n  $(_FAIL) DEPLOY_ENV=$(DEPLOY_ENV): this is a deployment, run $(_BOLD)make up-prod$(_RST)\n\n"; \
+		exit 1; \
+	fi
+	$(call header,Starting Anveshak — Application Stack (no observability))
 	$(call check_env,infra/compose.yml)
+	@$(COMPOSE_ALL) rm -sf $(OBS_SERVICES) >/dev/null 2>&1 || true
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE) up -d --remove-orphans
-	$(call success,Core stack started)
+	$(call success,Application stack started)
+	$(call info,Observability is off. Run $(_BOLD)make up-obs$(_RST) for Prometheus/Grafana/Loki.)
 	@printf "\n  Run $(_BOLD)make ps$(_RST) to check health status\n"
 	@printf "  Run $(_BOLD)make health$(_RST) for quick health check\n\n"
 
+up-obs:
+	$(call header,Starting Anveshak — Application Stack + Observability)
+	$(call check_env,infra/compose.yml)
+	@$(MAKE) --no-print-directory schema-ready
+	@$(COMPOSE_OBS) up -d --remove-orphans
+	$(call success,Application stack started with observability)
+	@printf "\n  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
+	@printf "  Grafana:    $(_CYN)http://localhost:3001$(_RST)\n\n"
+
+# A deployment VM only. The profile decides whether this is preprod or
+# production, so an empty DEPLOY_ENV is refused rather than defaulted: a
+# guessed default would be the one difference ADR 0010 makes explicit.
+up-prod:
+	@if [ -z "$(DEPLOY_ENV)" ]; then \
+		printf "\n  $(_FAIL) $(_BOLD)DEPLOY_ENV is not set$(_RST)\n"; \
+		printf "  $(_INFO) On a VM, set $(_BOLD)DEPLOY_ENV=preprod$(_RST) or $(_BOLD)DEPLOY_ENV=production$(_RST) in .env\n"; \
+		printf "  $(_INFO) On a laptop, run $(_BOLD)make up-obs$(_RST)\n\n"; \
+		exit 1; \
+	fi
+	$(call header,Starting Anveshak — Full Stack + Observability ($(DEPLOY_ENV)))
+	@$(MAKE) --no-print-directory gpu-check
+	$(call check_env,infra/compose.yml infra/compose.prod.yml)
+	@$(MAKE) --no-print-directory schema-ready
+	@$(COMPOSE_PROD) up -d --remove-orphans
+	$(call success,Full stack started with observability)
+	@printf "\n  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
+	@printf "  Grafana:    $(_CYN)http://localhost:3001$(_RST)\n\n"
+
+# A laptop only. On a VM the GPU comes from ANVESHAK_GPU and
+# infra/compose.gpu.yml, and compose.vision.yml would reserve a GPU a CPU VM
+# does not have.
 up-vision:
+	@if [ -n "$(DEPLOY_ENV)" ]; then \
+		printf "\n  $(_FAIL) DEPLOY_ENV=$(DEPLOY_ENV): on a VM set ANVESHAK_GPU in .env and run $(_BOLD)make up-prod$(_RST)\n\n"; \
+		exit 1; \
+	fi
 	$(call header,Starting Anveshak + Vision GPU Overlay)
 	$(call check_env,infra/compose.yml infra/compose.vision.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_VIS) up -d --remove-orphans
 	$(call success,Core + Vision (GPU) stack started)
 
 up-bridge:
 	$(call header,Starting Anveshak + Drishti Bridge)
 	$(call check_env,infra/compose.yml infra/compose.bridge.yml)
+	@$(MAKE) --no-print-directory schema-ready
 	@$(COMPOSE_BRG) up -d --remove-orphans
 	$(call success,Core + Bridge stack started)
 
@@ -257,7 +418,7 @@ down:
 	$(call header,Stopping Anveshak)
 	@$(COMPOSE_BRG) down 2>/dev/null || true
 	@$(COMPOSE_VIS) down 2>/dev/null || true
-	@$(COMPOSE) down --remove-orphans
+	@$(COMPOSE_ALL) down --remove-orphans
 	$(call success,All containers stopped)
 
 restart:
@@ -267,14 +428,14 @@ restart:
 
 ps:
 	$(call header,Container Status)
-	@$(COMPOSE) ps --format "table {{.Name}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || $(COMPOSE) ps
+	@$(COMPOSE_ALL) ps --format "table {{.Name}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || $(COMPOSE_ALL) ps
 	@printf "\n"
 
 logs:
-	@$(COMPOSE) logs -f --tail=100
+	@$(COMPOSE_ALL) logs -f --tail=100
 
 logs-%:
-	@$(COMPOSE) logs -f --tail=100 $*
+	@$(COMPOSE_ALL) logs -f --tail=100 $*
 
 shell-%:
 	@$(COMPOSE) exec $* /bin/bash
@@ -289,13 +450,27 @@ init: pull-models migrate
 	@printf "  Frontend:   $(_CYN)http://localhost:3000$(_RST)\n"
 	@printf "  Prometheus: $(_CYN)http://localhost:9090$(_RST)\n"
 	@printf "  Grafana:    $(_CYN)http://localhost:3001$(_RST)\n\n"
-	@printf "  Next: $(_BOLD)make seed-demo$(_RST) to load the demo scenario\n\n"
+	@printf "  Next: $(_BOLD)make create-superadmin$(_RST) for the first account\n\n"
 
+# The model and the provider are read as compose resolves them, profile
+# included, rather than grepped from .env, which the profile overrides. When
+# LLM calls go to a cloud model (preprod, ADR 0010) nothing is pulled, and the
+# target says why rather than pulling a model nothing uses.
 pull-models:
 	$(call header,Pulling Ollama Models)
-	@printf "  $(_WORK) Pulling model (may take several minutes on first run)...\n"
-	@$(COMPOSE) exec -T ollama ollama pull $$(grep -E '^OLLAMA_MODEL=' .env 2>/dev/null | cut -d= -f2 | sed 's/#.*//' | tr -d ' ' || echo "qwen2:7b")
-	$(call success,Model ready)
+	@set -o pipefail; \
+	cloud=$(call compose_env,report-worker,LLM_CLOUD_ENABLED) || exit 1; \
+	if [ "$$cloud" = "true" ]; then \
+		printf "  $(_INFO) Skipped: LLM_CLOUD_ENABLED=true, LLM calls go to a cloud model (ADR 0010)\n"; \
+		exit 0; \
+	fi; \
+	model=$(call compose_env,report-worker,OLLAMA_MODEL) || exit 1; \
+	if [ -z "$$model" ]; then \
+		printf "  $(_FAIL) OLLAMA_MODEL did not resolve from the compose config\n"; exit 1; \
+	fi; \
+	printf "  $(_WORK) Pulling $$model (may take several minutes on first run)...\n"; \
+	$(COMPOSE) exec -T ollama ollama pull "$$model" 2>&1 | tail -3
+	$(call success,Model step done)
 
 download-models:
 	$(call header,Downloading Vision Models (YOLO + CLIP + Deepfake ONNX))
@@ -318,6 +493,31 @@ migrate:
 	@$(COMPOSE) exec -T api alembic upgrade head
 	$(call success,Migrations applied)
 
+# Migrations in a one-off container from the freshly built api image, for a
+# deploy. `exec` into the running api would use the old image, whose
+# migrations directory lacks the new revisions, and alembic would apply
+# nothing without an error. See learned/migration-not-visible-in-container.md.
+migrate-oneoff:
+	$(call header,Running Database Migrations (one-off container))
+	@$(COMPOSE) run --rm --no-deps api alembic upgrade head || { \
+		printf "\n  $(_FAIL) $(_BOLD)Migration failed; no application service was started$(_RST)\n"; \
+		printf "  $(_INFO) \"Can't locate revision '014'\" means a database from before the 001 baseline squash.\n"; \
+		printf "  $(_INFO) At the old head 014 its schema equals 001, so stamp it, then re-run:\n"; \
+		printf "  $(_INFO)   $(COMPOSE) run --rm --no-deps api alembic stamp 001\n\n"; \
+		exit 1; \
+	}
+	$(call success,Migrations applied)
+
+# Infrastructure first, for every target that starts the application: wait for
+# PostgreSQL to be healthy, then migrate, and only then start the services
+# that read the schema. On a fresh volume they otherwise start on an empty
+# database and crash-loop on `relation "topics" does not exist` until someone
+# runs `make migrate`. A no-op migration on an up-to-date schema is cheap.
+# See learned/makefile-infrastructure-first-setup.md.
+schema-ready:
+	@$(COMPOSE) up -d --wait postgres
+	@$(MAKE) --no-print-directory migrate-oneoff
+
 create-test-db:
 	$(call header,Creating Test Database)
 	@$(MAKE) --no-print-directory reset-test-db-if-orphaned
@@ -330,8 +530,8 @@ create-test-db:
 	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak_test -c "CREATE EXTENSION IF NOT EXISTS btree_gin;" 2>/dev/null
 	$(call success,Test database ready)
 
-# Migrations get squashed periodically, and the old revisions move to
-# migrations/archive/. A postgres volume that outlived a squash leaves
+# Migrations get squashed periodically, and the old revisions are deleted.
+# A postgres volume that outlived a squash leaves
 # anveshak_test stamped at a revision alembic can no longer walk from, and
 # `alembic upgrade head` fails with the opaque "Can't locate revision
 # identified by 'NNN'". The test DB holds no data worth keeping, so drop it
@@ -349,7 +549,7 @@ reset-test-db-if-orphaned:
 migrate-test:
 	$(call header,Running Test Database Migrations)
 	@$(MAKE) --no-print-directory create-test-db
-	@$(COMPOSE) exec -T -e POSTGRES_URL=postgresql://anveshak:$${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/anveshak_test \
+	@$(COMPOSE) run --rm --no-deps -e POSTGRES_URL=postgresql://anveshak:$${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/anveshak_test \
 		api alembic upgrade head
 	$(call success,Test DB migrations applied)
 
@@ -370,96 +570,22 @@ migrate-hnsw:
 	$(call success,Nothing to do — HNSW is the default index)
 
 # ---------------------------------------------------------------------------
-# Demo seed
+# Accounts
 # ---------------------------------------------------------------------------
 
-seed-demo:
-	$(call header,Loading Demo Scenario)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_demo.sql 2>&1 | tail -1
-	$(call success,Demo scenario loaded)
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-seed-demo-ec:
-	$(call header,Loading Engine C Demo — 4 Agency Scenarios)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_demo_engine_c.sql 2>&1 | tail -1
-	$(call success,Engine C demo loaded (MEA + Cyber + SEBI + NCB))
-	@printf "\n  Orgs: org_mea, org_cyber, org_sebi, org_ncb\n"
-	@printf "  Login: demo_{mea,cyber,sebi,ncb}@anveshak.local\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-seed-demo-iaf:
-	$(call header,Loading IAF Bengaluru Demo — Air Force Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_airforce_bengaluru_demo.sql 2>&1 | tail -1
-	$(call success,IAF demo loaded (3 topics — Chinese Air Power + Disinfo + PAF))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_iaf@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-seed-demo-tgcsb:
-	$(call header,Loading Telangana TGCSB Demo — Cyber Fraud Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_telangana_demo.sql 2>&1 | tail -1
-	$(call success,TGCSB demo loaded (topic tg-cyber-001 — investment fraud + mule accounts))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-pdf-telangana:
-	$(call header,Generating Telangana TGCSB Leave-Behind PDF)
-	@docker cp scripts/gen_telangana_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_telangana_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/telangana_leave_behind.pdf .
-	$(call success,PDF saved to ./telangana_leave_behind.pdf)
-
-seed-demo-haryana:
-	$(call header,Loading Haryana STF Demo — Narcotics Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_haryana_demo.sql 2>&1 | tail -1
-	$(call success,Haryana STF demo loaded (topic hr-stf-001 — drug trafficking + narcotics))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-pdf-haryana:
-	$(call header,Generating Haryana STF Leave-Behind PDF)
-	@docker cp scripts/gen_haryana_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_haryana_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/haryana_leave_behind.pdf .
-	$(call success,PDF saved to ./haryana_leave_behind.pdf)
-
-seed-demo-iaf-media:
-	$(call header,Seeding IAF Deepfake Media + Vision Results)
-	@docker cp scripts/seed_iaf_deepfake_media.py anveshak-analyse-vision-worker-1:/tmp/
-	@docker exec anveshak-analyse-vision-worker-1 python /tmp/seed_iaf_deepfake_media.py
-	$(call success,3 deepfake media assets + vision results seeded)
-
-pdf-iaf:
-	$(call header,Generating IAF Air Intelligence Leave-Behind PDF)
-	@docker cp scripts/gen_iaf_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_iaf_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/iaf_leave_behind.pdf .
-	$(call success,PDF saved to ./iaf_leave_behind.pdf)
-
-seed-demo-kerala:
-	$(call header,Loading Kerala Cyber Dome Demo — Online Child Protection Intelligence)
-	@$(COMPOSE) exec -T postgres psql -U anveshak -d anveshak < scripts/seed_kerala_demo.sql 2>&1 | tail -1
-	$(call success,Kerala demo loaded (topic kl-cyd-001 — child protection + predator networks))
-	@printf "\n  Login at $(_CYN)http://localhost:3000$(_RST)\n"
-	@printf "  Username: $(_BOLD)demo_cyber@anveshak.local$(_RST)\n"
-	@printf "  Password: $(_BOLD)AnveshakDemo2024!$(_RST)\n\n"
-
-pdf-kerala:
-	$(call header,Generating Kerala Cyber Dome Leave-Behind PDF)
-	@docker cp scripts/gen_kerala_leave_behind.py anveshak-report-worker-1:/tmp/
-	@docker exec anveshak-report-worker-1 python /tmp/gen_kerala_leave_behind.py
-	@docker cp anveshak-report-worker-1:/tmp/kerala_leave_behind.pdf .
-	$(call success,PDF saved to ./kerala_leave_behind.pdf)
+# The first account on an empty database, laptop or VM. Runs in
+# the api container, so the host needs no Python, and prompts on the terminal,
+# so the password is in no argv, env var or file. Refuses an existing username.
+# Organisations and their users are then created in the workbench.
+create-superadmin:
+	$(call header,Creating a Super-Admin)
+	@$(COMPOSE) exec api python -m anveshak.api.create_superadmin
 
 # ---------------------------------------------------------------------------
 # Fresh start shortcuts
 # ---------------------------------------------------------------------------
 
-fresh: clean-containers build-nocache up migrate download-models validate
+fresh: clean-containers build-nocache up download-models validate
 	$(call success,Fresh rebuild complete)
 
 fresh-all:
@@ -472,19 +598,9 @@ fresh-all:
 	fi
 	@$(MAKE) --no-print-directory clean-volumes
 	@$(MAKE) --no-print-directory build
-	@$(COMPOSE) up -d --remove-orphans postgres redis ollama
-	@printf "  $(_WORK) Waiting for infrastructure...\n"
-	@timeout=120; elapsed=0; \
-	while [ $$elapsed -lt $$timeout ]; do \
-		healthy=$$(docker compose --env-file .env -p anveshak -f infra/compose.yml ps --format json 2>/dev/null | python3 -c "import sys,json; lines=sys.stdin.read().strip().split('\n'); print(sum(1 for l in lines if json.loads(l).get('Health','')=='healthy'))" 2>/dev/null || echo 0); \
-		if [ "$$healthy" -ge 3 ]; then break; fi; \
-		sleep 5; elapsed=$$((elapsed + 5)); \
-	done
-	@$(MAKE) --no-print-directory migrate
 	@$(MAKE) --no-print-directory up
 	@$(MAKE) --no-print-directory pull-models
 	@$(MAKE) --no-print-directory download-models
-	@$(MAKE) --no-print-directory seed-demo
 	@$(MAKE) --no-print-directory validate
 	$(call success,Full fresh start complete)
 
@@ -534,9 +650,9 @@ test-integration: venv-check
 		analyse-worker python /tmp/test_multilingual_pipeline.py || _fail=1; \
 	exit $$_fail
 
-test-e2e: venv-check
-	$(call header,End-to-End Tests (~2min — requires make up + seed-demo))
-	@$(UV) pytest tests/e2e/ tests/resilience/ -v --tb=short -m "e2e or resilience"
+test-resilience: venv-check
+	$(call header,Resilience Tests (requires make up))
+	@$(UV) pytest tests/resilience/ -v --tb=short -m resilience
 
 # ── Frontend tests ─────────────────────────────────────────
 
@@ -550,13 +666,14 @@ test-frontend-coverage:
 
 # ── Composite targets ──────────────────────────────────────
 
-test: test-unit test-integration test-e2e
+test: test-unit test-integration test-resilience
 	$(call success,All tests passed)
 
 test-full: venv-check
 	$(call header,Full Test Suite + Coverage Gate (pre-release))
 	@$(MAKE) --no-print-directory test
 	@$(MAKE) --no-print-directory test-frontend
+	@$(MAKE) --no-print-directory typecheck-frontend
 	@$(UV) pytest tests/unit/ tests/contracts/ tests/integration/ \
 		--cov=services --cov=sdk \
 		--cov-report=term-missing --cov-report=html:htmlcov \
@@ -618,9 +735,103 @@ health:
 	fi
 	@printf "\n"
 
-demo-check:
-	$(call header,Demo Readiness Check)
-	@$(UV) python scripts/demo_check.py
+# Runs the same ARQ jobs production ingest runs, then waits for the Signal
+# engine. The seed writes content only, so this is what produces the Narrative
+# Clusters and Signals the demo shows.
+#
+# check_env sources .env and fails on an unset POSTGRES_PASSWORD, which compose
+# references without a default. Without it an empty password produced a valid
+# looking DSN and the script's own credential refusal never fired. The password
+# is exported rather than interpolated into a URL here, because the script
+# percent-encodes it and a Makefile cannot.
+demo-detect: venv-check
+	$(call check_env,infra/compose.yml)
+	$(call header,Running Detection Over SEED_ORG_ID's Content (~2-8min))
+	@$(LOAD_ENV); \
+		POSTGRES_URL="" \
+		REDIS_URL="$${DEMO_DETECT_REDIS_URL:-redis://localhost:6379/0}" \
+		$(UV) python scripts/run_demo_detection.py --org-id "$${SEED_ORG_ID:?set SEED_ORG_ID in .env}"
+
+# ---------------------------------------------------------------------------
+# Demonstration corpus, Replay assertions and the freeze - issue #54
+#
+# The corpus plan in infra/configs/corpora/ is read by all three: the build
+# collects against it, the assertions compare the database to the expectations
+# recorded in it before the run, and the freeze dumps the result to the exact
+# path the plan names.
+# ---------------------------------------------------------------------------
+
+# Reports which collection targets are still unpinned, and collects nothing.
+# Safe to run anywhere, which is the point: it answers what the build needs
+# before the build reaches the public internet.
+corpus-plan: venv-check
+	$(call header,Corpus Plan)
+	@$(UV) python scripts/build_corpus.py --dry-run
+
+# Reaches the public internet. Run it where that is intended and where the
+# collector account's OPSEC posture has been agreed, never on a demo host.
+corpus-build: venv-check
+	$(call header,Building the Demonstration Corpus)
+	@$(UV) python scripts/build_corpus.py
+
+# The run is the test. Exit code 1 means an expectation the plan recorded
+# before the run was not met, which is a finding to investigate at the seam.
+#
+# POSTGRES_URL is blanked for the reason demo-detect blanks it: .env may carry
+# the in-container DSN, which is unreachable from the host, and the script
+# assembles a host DSN from POSTGRES_PASSWORD instead. The organisation comes
+# from SEED_ORG_ID in .env, and TOPIC_ID overrides the Topic the assertions
+# scope to, which otherwise resolves to the one promoted from a Watch Space.
+demo-assert: venv-check
+	$(call check_env,infra/compose.yml)
+	$(call header,Asserting the Replay Against Its Plan)
+	@$(LOAD_ENV); \
+		POSTGRES_URL="" \
+		$(UV) python scripts/assert_demo_run.py $(if $(TOPIC_ID),--topic-id $(TOPIC_ID),)
+
+# The path comes from the plan rather than from here, so editing the plan moves
+# the artifact instead of silently doing nothing. The .gitignore rule names the
+# same path literally, because .gitignore cannot read a YAML file.
+REPLAY_DUMP = $(shell $(UV) python -c \
+	"from scripts.corpus_plan import load_plan; print(load_plan().dump_file)" 2>/dev/null)
+
+# The frozen artifact. Held outside version control at the exact path the plan
+# names, because a dump of material about identifiable people entering every
+# clone is not recoverable by deleting it later.
+#
+# It is the whole database: every organisation's content, and the users table
+# with its password hashes. That is what makes a restore reproduce a working
+# demonstration, and it is also why whether this artifact may leave the build
+# machine is a decision taken before the run rather than at demonstration time.
+replay-freeze:
+	$(call header,Freezing the Replay Result)
+	@test -n "$(REPLAY_DUMP)" || { \
+		printf "  $(_FAIL) could not read output.dump_file from the corpus plan\n"; exit 1; }
+	@mkdir -p "$$(dirname $(REPLAY_DUMP))"
+	@$(COMPOSE) exec -T postgres pg_dump -U anveshak -d anveshak \
+		--format=custom --compress=6 > "$(REPLAY_DUMP)"
+	@printf "  frozen: $(_BOLD)%s$(_RST) (%s)\n" "$(REPLAY_DUMP)" \
+		"$$(du -h $(REPLAY_DUMP) | cut -f1)"
+
+# Restores a frozen Replay so a demonstration repeats identically without
+# spending hours re-running it.
+#
+# pg_restore --clean drops and replaces every table in the target database, so
+# it carries the same typed guard the Replay's own reset does: the compose file
+# says which deployment this is, not which database is worth keeping, and a
+# shell aimed at the wrong one passes every check that reads a file.
+replay-restore:
+	$(call header,Restoring the Frozen Replay)
+	@test "$$ANVESHAK_ALLOW_REPLAY_RESET" = "1" || { \
+		printf "  $(_FAIL) refusing to drop and replace every table\n"; \
+		printf "  This restore is destructive. Set ANVESHAK_ALLOW_REPLAY_RESET=1 to confirm.\n"; \
+		exit 1; }
+	@test -f "$(REPLAY_DUMP)" || { \
+		printf "  $(_FAIL) no frozen dump at %s - run: make replay-freeze after a Replay\n" \
+			"$(REPLAY_DUMP)"; exit 1; }
+	@$(COMPOSE) exec -T postgres pg_restore -U anveshak -d anveshak --clean --if-exists \
+		< "$(REPLAY_DUMP)"
+	$(call success,Frozen Replay restored)
 
 validate:
 	$(call header,Pipeline Validation)
@@ -681,9 +892,16 @@ benchmark-skip-analyse:
 # Code quality
 # ---------------------------------------------------------------------------
 
-lint:
-	$(call header,Linting)
+lint: lint-python lint-frontend
+	$(call success,Lint clean)
+
+lint-python:
+	$(call header,Linting Python)
 	@$(UV) ruff check services/ sdk/ tests/ scripts/
+
+lint-frontend:
+	$(call header,Linting Frontend)
+	@cd frontend && npx eslint .
 
 format:
 	$(call header,Formatting)
@@ -694,6 +912,20 @@ format:
 typecheck:
 	$(call header,Type Checking)
 	@$(UV) pyright
+
+typecheck-frontend:
+	$(call header,Type Checking Frontend)
+	@cd frontend && npm run --silent typecheck
+
+# Regenerate the frontend API types from the API service's OpenAPI schema.
+# The schema is read from the FastAPI app object, so no stack needs to be up.
+# Commit both files: tests/contracts and the frontend contract suite fail when
+# either one is stale against the Pydantic models.
+gen-api-types: venv-check
+	$(call header,Generating Frontend API Types)
+	@$(UV) --package anveshak-api python scripts/export_openapi.py
+	@cd frontend && npm run --silent gen:api
+	$(call success,API types regenerated - commit frontend/src/api/generated/)
 
 security-scan:
 	$(call header,Security Scan)
@@ -725,7 +957,7 @@ clean-containers:
 	$(call header,Stopping and Removing Containers)
 	@$(COMPOSE_BRG) down --remove-orphans 2>/dev/null || true
 	@$(COMPOSE_VIS) down --remove-orphans 2>/dev/null || true
-	@$(COMPOSE) down --remove-orphans
+	@$(COMPOSE_ALL) down --remove-orphans
 	$(call success,Containers removed (volumes preserved))
 
 # clean-volumes — stop + remove containers + all volumes (DATA LOSS)
@@ -734,7 +966,7 @@ clean-volumes:
 	$(call warn,This deletes PostgreSQL data$(,) Redis cache$(,) Ollama models$(,) and all other volumes)
 	@$(COMPOSE_BRG) down -v 2>/dev/null || true
 	@$(COMPOSE_VIS) down -v 2>/dev/null || true
-	@$(COMPOSE) down -v --remove-orphans
+	@$(COMPOSE_ALL) down -v --remove-orphans
 	$(call success,Containers + volumes removed)
 
 # clean-cache — Docker build cache prune
@@ -782,7 +1014,7 @@ nuke:
 	$(call step,1/5,Stopping and removing containers + volumes)
 	@$(COMPOSE_BRG) down -v --remove-orphans 2>/dev/null || true
 	@$(COMPOSE_VIS) down -v --remove-orphans 2>/dev/null || true
-	@$(COMPOSE) down -v --remove-orphans 2>/dev/null || true
+	@$(COMPOSE_ALL) down -v --remove-orphans 2>/dev/null || true
 	$(call success,Containers and volumes removed)
 	$(call step,2/5,Removing all Anveshak images)
 	@docker images -q --filter reference='anveshak-*' 2>/dev/null | xargs docker rmi -f 2>/dev/null || true
@@ -811,13 +1043,60 @@ nuke:
 	@printf "\n  To start fresh: $(_BOLD)make setup$(_RST)\n\n"
 
 # =============================================================================
+# DEPLOYMENT HOOKS
+# =============================================================================
+
+# scripts/deploy.sh reads the compose command and the profile from here, so a
+# deploy and a manual make target can never run two different stacks.
+print-compose:
+	@echo '$(COMPOSE_PROD)'
+
+print-deploy-env:
+	@echo '$(DEPLOY_ENV)'
+
+# gpu-check - refuse ANVESHAK_GPU=true when Docker has no nvidia runtime
+# Without it the failure is `could not select device driver "nvidia"` from
+# the first container that reserves the GPU, half way through a deploy.
+# ANVESHAK_GPU=false is reported, never silent: ollama and vision run on CPU.
+gpu-check:
+ifeq ($(DEPLOY_ENV),)
+	@printf "  $(_INFO) No DEPLOY_ENV: not a deployment VM, infra/compose.gpu.yml is never applied (laptop GPU: make up-vision)\n"
+else ifeq ($(ANVESHAK_GPU),true)
+	@runtimes=$$(docker info --format '{{json .Runtimes}}' 2>/dev/null) || { \
+		printf "\n  $(_FAIL) $(_BOLD)docker info failed$(_RST): the daemon is down or this user cannot reach it\n\n"; \
+		exit 1; }; \
+	printf '%s' "$$runtimes" | grep -q '"nvidia"' || { \
+		printf "\n  $(_FAIL) $(_BOLD)ANVESHAK_GPU=true but Docker has no nvidia runtime$(_RST)\n"; \
+		printf "  $(_INFO) Install nvidia-container-toolkit (scripts/bootstrap-vm.sh), or set ANVESHAK_GPU=false in .env\n\n"; \
+		exit 1; }
+	@printf "  $(_PASS) ANVESHAK_GPU=true: nvidia runtime present, infra/compose.gpu.yml applied\n"
+else
+	@printf "  $(_INFO) ANVESHAK_GPU=false: no GPU reservation, ollama and vision are sized and scheduled for CPU\n"
+endif
+
+# nginx-install - render the host nginx config from the deployment profile
+# nginx-check   - fail when the installed server_name is not the profile's domain
+# LOAD_ENV reads .env and then the profile, so ANVESHAK_DOMAIN is the
+# profile's, exactly as the containers see it. scripts/nginx_install.sh holds
+# the steps and why they are ordered as they are.
+nginx-install nginx-check:
+	@if [ -z "$(DEPLOY_ENV)" ]; then \
+		printf "  $(_FAIL) $(_BOLD)DEPLOY_ENV is not set$(_RST); nginx is configured on a deployment VM only\n\n"; \
+		exit 1; \
+	fi
+	@$(LOAD_ENV); bash scripts/nginx_install.sh $(patsubst nginx-%,%,$@)
+
+# =============================================================================
 # BACKUP / RESTORE
 # =============================================================================
 
 # backup — PostgreSQL + Redis + media
+# The scripts take the compose command from here, so a backup on a VM reads
+# the same profile and overlay the running stack was started with.
+# BACKUP_ARGS passes flags through, e.g. BACKUP_ARGS=--postgres-only.
 backup:
 	$(call header,Creating Backup)
-	@bash scripts/backup.sh
+	@COMPOSE="$(COMPOSE)" bash scripts/backup.sh $(BACKUP_ARGS)
 
 # restore — from backup directory
 restore:
@@ -826,7 +1105,7 @@ restore:
 		printf "  $(_RED)Usage: make restore BACKUP_DIR=./backups/anveshak_20260417_120000$(_RST)\n"; \
 		exit 1; \
 	fi
-	@bash scripts/restore.sh $(BACKUP_DIR)
+	@COMPOSE="$(COMPOSE)" bash scripts/restore.sh $(RESTORE_ARGS) $(BACKUP_DIR)
 
 # =============================================================================
 # K3S DEPLOYMENT
@@ -861,11 +1140,13 @@ graph:
 	@graphify update .
 	$(call success,Knowledge graph updated)
 
-# agents-sync — regenerate .claude/skills symlinks from .agents/skills
-# Skills live harness-agnostically in .agents/skills/ (read directly by Codex and
-# Cursor). Claude Code only scans .claude/skills/, so each skill is symlinked in.
+# agents-sync - regenerate .claude symlinks from .agents
+# Skills and personas live harness-agnostically in .agents/ (read directly by
+# Codex and Cursor). Claude Code only scans .claude/skills/ and .claude/agents/,
+# so each one is symlinked in. Only symlinks are removed and rebuilt, so the
+# real agent definitions in .claude/agents/ are left alone.
 agents-sync:
-	$(call header,Syncing .claude/skills from .agents/skills)
+	$(call header,Syncing .claude from .agents)
 	@find .claude/skills -maxdepth 1 -type l -delete 2>/dev/null || true
 	@mkdir -p .claude/skills
 	@for d in .agents/skills/*/; do \
@@ -873,7 +1154,14 @@ agents-sync:
 		ln -sfn "../../.agents/skills/$$n" ".claude/skills/$$n"; \
 	done
 	@printf "  %s skills linked\n" "$$(find .claude/skills -maxdepth 1 -type l | wc -l | tr -d ' ')"
-	$(call success,Skill symlinks synced)
+	@find .claude/agents -maxdepth 1 -type l -delete 2>/dev/null || true
+	@mkdir -p .claude/agents
+	@for f in .agents/personas/*.md; do \
+		n=$$(basename $$f); \
+		ln -sfn "../../.agents/personas/$$n" ".claude/agents/$$n"; \
+	done
+	@printf "  %s personas linked\n" "$$(find .claude/agents -maxdepth 1 -type l | wc -l | tr -d ' ')"
+	$(call success,Skill and persona symlinks synced)
 
 # venv-check - fail early if .venv cannot actually run its console scripts
 #
@@ -922,6 +1210,15 @@ agents-check:
 		if [ ! -L ".claude/skills/$$n" ]; then echo "  NOT LINKED: $$n (run make agents-sync)"; fail=1; fi; \
 	done; \
 	for l in .claude/skills/*; do \
+		[ -e "$$l" ] || { echo "  BROKEN LINK: $$l"; fail=1; }; \
+	done; \
+	for f in .agents/personas/*.md; do \
+		n=$$(basename $$f); \
+		fm=$$(awk '/^---$$/{c++;next} c==1&&/^name:/{print $$2; exit}' "$$f" 2>/dev/null); \
+		if [ "$$fm" != "$${n%.md}" ]; then echo "  NAME MISMATCH: persona=$$n frontmatter=$$fm"; fail=1; fi; \
+		if [ ! -L ".claude/agents/$$n" ]; then echo "  NOT LINKED: $$n (run make agents-sync)"; fail=1; fi; \
+	done; \
+	for l in .claude/agents/*; do \
 		[ -e "$$l" ] || { echo "  BROKEN LINK: $$l"; fail=1; }; \
 	done; \
 	for a in .claude/agents/*.md; do \

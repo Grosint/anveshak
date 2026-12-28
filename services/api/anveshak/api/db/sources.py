@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Optional
 
 from anveshak.db import DBConnection
@@ -16,37 +17,51 @@ SQL_INSERT_SOURCE = """
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 """
 
-SQL_LIST_SOURCES = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count,
-           COUNT(*) OVER() AS total
-    FROM sources s
+# Every source list returns the same row shape, so the frontend `Source` type
+# holds whichever list answered. The shared pieces live here once, so a new
+# column cannot reach one list and miss another (#76).
+_SOURCE_LIST_COLUMNS = """
+    s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
+    s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
+    COALESCE(tc.topic_links_count, 0) AS topic_links_count,
+    COALESCE(wc.report_warning_count, 0) AS report_warning_count,
+    -- A source a search adapter registered on its own (ADR 0014). It has no
+    -- topic link by design, so the UI must not flag it as unlinked.
+    (s.labels ? 'discovered_by') AS discovered
+"""
+
+_TOPIC_LINKS_JOIN = """
     LEFT JOIN (
         SELECT source_id, COUNT(*) AS topic_links_count
         FROM topic_sources
         GROUP BY source_id
     ) tc ON tc.source_id = s.id
-    ORDER BY s.credibility_score DESC
-    LIMIT $1 OFFSET $2
 """
 
-SQL_LIST_SOURCES_BY_ORG = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count,
+# Sources are global, so a source's warnings span every org that reports on
+# it. Count only warnings on reports of the org bound to $1.
+_ORG_REPORT_WARNINGS_JOIN = """
+    LEFT JOIN (
+        SELECT w.source_id, COUNT(*) AS report_warning_count
+        FROM report_source_warnings w
+        JOIN reports r ON r.id = w.report_id
+        JOIN topics t ON t.id = r.topic_id
+        WHERE t.org_id = $1
+        GROUP BY w.source_id
+    ) wc ON wc.source_id = s.id
+"""
+
+SQL_LIST_SOURCES_BY_ORG = f"""
+    SELECT {_SOURCE_LIST_COLUMNS},
            COUNT(*) OVER() AS total
     FROM sources s
     JOIN org_sources os ON os.source_id = s.id
-    LEFT JOIN (
-        SELECT source_id, COUNT(*) AS topic_links_count
-        FROM topic_sources
-        GROUP BY source_id
-    ) tc ON tc.source_id = s.id
+    {_TOPIC_LINKS_JOIN}
+    {_ORG_REPORT_WARNINGS_JOIN}
     WHERE os.org_id = $1
     ORDER BY s.credibility_score DESC
     LIMIT $2 OFFSET $3
-"""
+"""  # nosec B608
 
 SQL_CHECK_SOURCE_VISIBILITY = """
     SELECT 1 FROM org_sources WHERE org_id = $1 AND source_id = $2
@@ -66,12 +81,6 @@ SQL_INSERT_CREDIBILITY_AUDIT = """
 
 SQL_TOGGLE_SOURCE_ACTIVE = "UPDATE sources SET is_active=$1, updated_at=$2 WHERE id=$3"
 
-SQL_COUNT_REPORT_WARNINGS = """
-    SELECT COUNT(*)
-    FROM report_source_warnings
-    WHERE source_id = $1
-"""
-
 SQL_GET_AUDIT_LOG = """
     SELECT id, source_id, old_score, new_score, reason, changed_by, created_at
     FROM credibility_audit_log
@@ -79,32 +88,18 @@ SQL_GET_AUDIT_LOG = """
     ORDER BY created_at DESC
 """
 
-SQL_LIST_SOURCES_BELOW = """
-    SELECT s.id, s.name, s.url_or_handle, s.platform, s.credibility_score, s.is_active,
-           s.health_status, s.consecutive_failures, s.health_error, s.last_checked_at,
-           COALESCE(tc.topic_links_count, 0) AS topic_links_count
+SQL_LIST_SOURCES_BELOW_BY_ORG = f"""
+    SELECT {_SOURCE_LIST_COLUMNS}
     FROM sources s
-    LEFT JOIN (
-        SELECT source_id, COUNT(*) AS topic_links_count
-        FROM topic_sources
-        GROUP BY source_id
-    ) tc ON tc.source_id = s.id
-    WHERE s.credibility_score < $1
+    JOIN org_sources os ON os.source_id = s.id
+    {_TOPIC_LINKS_JOIN}
+    {_ORG_REPORT_WARNINGS_JOIN}
+    WHERE os.org_id = $1 AND s.credibility_score < $2
     ORDER BY s.credibility_score ASC
-"""
-
-SQL_UPDATE_SOURCE_HEALTH = """
-    UPDATE sources
-    SET health_status        = $2,
-        consecutive_failures = $3,
-        health_error         = $4,
-        last_checked_at      = $5,
-        updated_at           = $5
-    WHERE id = $1
-"""
+"""  # nosec B608
 
 SQL_GET_SOURCE_FOR_HEALTH = """
-    SELECT id, url_or_handle, platform, health_status, consecutive_failures
+    SELECT id, url_or_handle, platform
     FROM sources WHERE id = $1
 """
 
@@ -162,7 +157,7 @@ SQL_CHECK_TOPIC_SOURCE = """
 SQL_ADD_ORG_SOURCE = """
     INSERT INTO org_sources (org_id, source_id)
     VALUES ($1, $2)
-    ON CONFLICT DO NOTHING
+    ON CONFLICT (org_id, source_id) DO NOTHING
 """
 
 # ---------------------------------------------------------------------------
@@ -178,7 +173,7 @@ async def insert_source(
     platform: str,
     credibility_score: float,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     *,
     org_id: Optional[str] = None,
 ) -> None:
@@ -193,20 +188,47 @@ async def insert_source(
         True,
         now,
         now,
-        labels_json,
+        labels,
         org_id,
     )
 
 
-async def list_sources(
+async def log_creation_baseline(
     conn: DBConnection,
-    limit: int = 50,
-    offset: int = 0,
-) -> tuple[list[dict[str, Any]], int]:
-    rows = await conn.fetch(SQL_LIST_SOURCES, limit, offset)
-    total = rows[0]["total"] if rows else 0
-    items = [{k: v for k, v in dict(r).items() if k != "total"} for r in rows]
-    return items, total
+    source_id: str,
+    *,
+    neutral_score: float,
+    baseline: float,
+    reason: str,
+    changed_by: str,
+    now: Any,
+    labels: dict[str, Any],
+    org_id: Optional[str],
+) -> None:
+    """Record why a Source was created away from the neutral score (#51).
+
+    Creation is not a change, so rule 8 does not require this. It is written
+    anyway: without it the only record of why a Source starts at 68 is a log
+    line, and the audit log an analyst opens to answer a challenge would be
+    empty for every Source the rubric placed.
+
+    `old_score` is the neutral score the Source would have been created at,
+    because that is what the baseline moved it from.
+
+    Caller MUST call this inside an open transaction, alongside the insert.
+    """
+    await conn.execute(
+        SQL_INSERT_CREDIBILITY_AUDIT,
+        str(uuid.uuid4()),
+        source_id,
+        neutral_score,
+        baseline,
+        reason,
+        changed_by,
+        now,
+        labels,
+        org_id,
+    )
 
 
 async def list_sources_by_org(
@@ -226,18 +248,24 @@ async def verify_source_access(
     conn: DBConnection,
     source_id: str,
     user: dict,
-) -> None:
-    """Raise 404 if source is not visible to user's org (unless super-admin)."""
-    from ..auth.rbac import get_user_org, is_super_admin
+) -> str:
+    """Raise 404 unless the source is visible to the caller's organisation.
 
-    if is_super_admin(user):
-        return
+    A caller with no organisation, the super-admin included, is refused
+    before the read: it reads no organisation's data (issue #86). Returns
+    the caller's organisation, to which the source is visible.
+    """
+    from fastapi import HTTPException
+
+    from ..auth.rbac import get_user_org
+
     org_id = get_user_org(user)
+    if not org_id:
+        raise HTTPException(status_code=404, detail="Source not found")
     exists = await conn.fetchval(SQL_CHECK_SOURCE_VISIBILITY, org_id, source_id)
     if not exists:
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=404, detail="Source not found")
+    return org_id
 
 
 async def get_source_score(conn: DBConnection, source_id: str) -> float | None:
@@ -259,7 +287,7 @@ async def update_credibility(
     reason: str,
     changed_by: str,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     org_id: str | None = None,
 ) -> None:
     """Atomically update score and write audit log inside caller's transaction."""
@@ -273,7 +301,7 @@ async def update_credibility(
         reason,
         changed_by,
         now,
-        labels_json,
+        labels,
         org_id,
     )
 
@@ -287,39 +315,19 @@ async def toggle_source_active(
     await conn.execute(SQL_TOGGLE_SOURCE_ACTIVE, is_active, now, source_id)
 
 
-async def count_report_warnings(conn: DBConnection, source_id: str) -> int:
-    result = await conn.fetchval(SQL_COUNT_REPORT_WARNINGS, source_id)
-    return int(result or 0)
-
-
 async def get_audit_log(conn: DBConnection, source_id: str) -> list[dict[str, Any]]:
     rows = await conn.fetch(SQL_GET_AUDIT_LOG, source_id)
     return [dict(r) for r in rows]
 
 
-async def list_sources_below(conn: DBConnection, threshold: float) -> list[dict[str, Any]]:
-    """Return sources with credibility_score < threshold, ascending (worst first)."""
-    rows = await conn.fetch(SQL_LIST_SOURCES_BELOW, threshold)
-    return [dict(r) for r in rows]
-
-
-async def update_source_health(
+async def list_sources_below_by_org(
     conn: DBConnection,
-    source_id: str,
-    health_status: str,
-    consecutive_failures: int,
-    health_error: Optional[str],
-    now: Any,
-) -> None:
-    """Write health check result. Called by scraper worker and API check-health endpoint."""
-    await conn.execute(
-        SQL_UPDATE_SOURCE_HEALTH,
-        source_id,
-        health_status,
-        consecutive_failures,
-        health_error,
-        now,
-    )
+    org_id: str,
+    threshold: float,
+) -> list[dict[str, Any]]:
+    """Return the org's sources with credibility_score < threshold, worst first."""
+    rows = await conn.fetch(SQL_LIST_SOURCES_BELOW_BY_ORG, org_id, threshold)
+    return [dict(r) for r in rows]
 
 
 async def get_source_for_health(conn: DBConnection, source_id: str) -> dict[str, Any] | None:

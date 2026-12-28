@@ -59,7 +59,7 @@ async def vector_topic(db_pool):
             "active",
             datetime.now(UTC),
             datetime.now(UTC),
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     yield topic_id
@@ -99,7 +99,7 @@ async def sources_three(db_pool):
                 70.0,
                 datetime.now(UTC),
                 datetime.now(UTC),
-                '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 "org-integration-test",
             )
         ids[platform] = sid
@@ -126,8 +126,8 @@ async def insert_item(pool, topic_id, source_id, text, embedding, captured_at=No
             INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING
         """,
             item_id,
@@ -143,7 +143,7 @@ async def insert_item(pool, topic_id, source_id, text, embedding, captured_at=No
             embedding_str,
             now,
             now,
-            '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+            {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
             "org-integration-test",
         )
     return item_id
@@ -318,7 +318,7 @@ async def test_cross_topic_convergence(db_pool, sources_three):
                 "active",
                 datetime.now(UTC),
                 datetime.now(UTC),
-                '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}',
+                {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"},
                 "org-integration-test",
             )
         topic_ids.append(tid)

@@ -28,6 +28,35 @@ class IdentifierMatch:
     confidence: float
 
 
+# Every identifier_type extract_identifiers() can emit. This is the vocabulary
+# of extracted_entities.entity_type and identifier_clusters.identifier_type for
+# identifiers, so a seed or a consumer keyed on any other spelling (UPI_ID,
+# PHONE, CRYPTO_WALLET) matches no row the pipeline writes. A unit test scans
+# this module's source and fails if an emitted type is missing here.
+IDENTIFIER_TYPES = frozenset(
+    {
+        "UPI",
+        "EMAIL",
+        "PHONE_IN",
+        "PHONE_INTL",
+        "CRYPTO_BTC",
+        "CRYPTO_ETH",
+        "CRYPTO_TRC20",
+        "TELEGRAM_HANDLE",
+        "INSTAGRAM_HANDLE",
+        "FACEBOOK_HANDLE",
+        "X_HANDLE",
+        "URL_DOMAIN",
+        "GSTIN",
+        "UDYAM",
+        "PAN",
+        "BANK_ACCOUNT",
+        "SEBI_REG",
+        "IFSC",
+    }
+)
+
+
 # ---------------------------------------------------------------------------
 # UPI bank suffixes (used to distinguish UPI from EMAIL)
 # ---------------------------------------------------------------------------
@@ -120,11 +149,63 @@ _RE_CRYPTO_TRC20 = re.compile(r"\b(T[a-zA-Z0-9]{33})\b")
 # SOCIAL HANDLES: @letter followed by 4-31 more alphanumeric/underscore chars
 _RE_SOCIAL_HANDLE = re.compile(r"(?<!\w)@([a-zA-Z][a-zA-Z0-9_]{4,31})(?!\w)")
 
+# The line an outlet's embedded tweet ends with, "— Name (@handle) Month D,
+# YYYY", and the line of tweet text above it. A handle in either is on X.
+# Without this, a news page quoting a tweet stored the police and ministers it
+# named as Telegram handles. Only one preceding line is taken: an embed puts
+# the tweet text there, and a wider reach would take the article's own text.
+_MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+_RE_X_EMBED = re.compile(
+    rf"(?m)(?:^[^\n]*\n)?^[ \t]*[—–-][ \t]*[^\n()]{{1,80}}\(@(?P<author>[A-Za-z0-9_]{{1,15}})\)"
+    rf"[ \t]+(?:{_MONTHS})[ \t]+\d{{1,2}},[ \t]+\d{{4}}"
+)
+# Platforms whose posts are on X, where every bare @handle is an X handle.
+_X_PLATFORMS = frozenset({"twitter", "x"})
+
+
+def _x_embed_handles(text: str, platform: str) -> set[str]:
+    """Lowercased handles the text's embedded tweets show to be on X.
+
+    A handle named in an embed is on X wherever else the text names it, so
+    the same account is never stored as both an X and a Telegram handle.
+    On Telegram only the quoted author counts, not the line above: a channel
+    could otherwise append a fake signature line and move its own handle out
+    of Telegram cross-domain matching.
+    """
+    handles: set[str] = set()
+    for embed in _RE_X_EMBED.finditer(text):
+        handles.add(embed.group("author").lower())
+        if platform != "telegram":
+            handles.update(h.lower() for h in _RE_SOCIAL_HANDLE.findall(embed.group(0)))
+    return handles
+
+
 # URL: http(s) URLs
 _RE_URL = re.compile(
     r"(https?://[^\s<>\"']+)",
     re.IGNORECASE,
 )
+
+# SPONSORED LINK: an ad widget scraped in with an article body, issue #78.
+# Crawl4AI renders each ad as one markdown link whose text carries the
+# widget's "Sponsored" label, e.g. [SponsoredSponsored Learn More](url "title")
+# or [22 Stars ... [See photos]Trips-shop | SponsoredSponsored ](url). Its
+# target URL is the advertiser's, not an identifier from the story. Link text
+# may hold one level of nested brackets. Every repeat is bounded so a page of
+# unbalanced brackets cannot backtrack for long.
+_LINK_TEXT_PART = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])"
+_RE_SPONSORED_LINK = re.compile(
+    r"\["
+    + _LINK_TEXT_PART
+    + r"{0,300}?Sponsored"
+    + _LINK_TEXT_PART
+    + r"{0,300}\]\(\s*(?P<target>[^\s()]{1,2000})(?:[^()\n]|\([^()\n]*\)){0,2000}\)"
+)
+
+# Only article pages carry ad widgets. Anyone can write the same markup into a
+# post, so on any other platform a "Sponsored" link is the author's own text,
+# and hiding its target would let a campaign hide its own link.
+_AD_WIDGET_PLATFORMS = frozenset({"rss", "web"})
 
 # GSTIN: 2-digit state code + 10-char PAN + 1 entity + Z + 1 check
 _RE_GSTIN = re.compile(
@@ -397,17 +478,136 @@ def _has_prefix(text: str, match_start: int) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _split_sponsored_links(text: str, platform: str) -> tuple[str, str]:
+    """Separate the target URLs of scraped ad links from the rest of the text.
+
+    Only the target URL is taken out. The link text and title stay, so an
+    identifier written inside an ad is still extracted; the advertiser's URL
+    is not. Text from a platform without ad widgets is returned unchanged.
+
+    Returns the text with every ad target URL removed, and those URLs joined
+    one per line.
+    """
+    if platform.lower() not in _AD_WIDGET_PLATFORMS:
+        return text, ""
+    targets: list[str] = []
+    parts: list[str] = []
+    last = 0
+    for m in _RE_SPONSORED_LINK.finditer(text):
+        targets.append(m.group("target"))
+        parts.append(text[last : m.start("target")])
+        last = m.end("target")
+    if not targets:
+        return text, ""
+    parts.append(text[last:])
+    return "".join(parts), "\n".join(targets)
+
+
+# The zero of every decimal digit block a supported language writes numbers
+# in: Arabic-Indic, Extended Arabic-Indic (Urdu), Devanagari, Bengali,
+# Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam. Each block
+# runs zero to nine. Built from code points so no file encoding can alter it.
+_INDIC_DIGIT_ZEROS = (
+    0x0660,
+    0x06F0,
+    0x0966,
+    0x09E6,
+    0x0A66,
+    0x0AE6,
+    0x0B66,
+    0x0BE6,
+    0x0C66,
+    0x0CE6,
+    0x0D66,
+)
+_TO_ASCII_DIGITS = {zero + n: ord("0") + n for zero in _INDIC_DIGIT_ZEROS for n in range(10)}
+
+
+def ascii_digits(text: str) -> str:
+    """text with every Indic and Arabic-Indic digit written as its ASCII digit.
+
+    The identifier patterns spell their digit ranges in ASCII, so a phone
+    number written in Devanagari digits would otherwise never match. The
+    mapping is one char to one char, so offsets are unchanged.
+    """
+    return text.translate(_TO_ASCII_DIGITS)
+
+
 def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
     """Extract actionable identifiers from text.
 
+    Digits in any supported script are read as ASCII digits first.
+
+    The context words that admit a PAN or a bank account number are English
+    only, so in untranslated text those two types are found only where the
+    text itself uses the English word.
+
     Args:
-        text: Clean text (post-translation English).
+        text: Clean text, in its own language or translated to English.
         platform: Source platform hint (e.g. "telegram", "instagram").
             Used for handle disambiguation and confidence adjustment.
 
     Returns:
         List of IdentifierMatch, deduplicated by (type, normalized_value).
     """
+    # An ad's target URL is the advertiser's, so it never becomes an
+    # identifier. The same URL named in the story itself is still extracted.
+    body, _ = _split_sponsored_links(ascii_digits(text or ""), platform)
+    return _extract(body, platform)
+
+
+# The types whose pattern admits a match only beside an English context word.
+# Untranslated text rarely has that word, so for these alone a match found
+# only in the translation is kept.
+_CONTEXT_WORD_TYPES = frozenset({"PAN", "BANK_ACCOUNT"})
+
+
+def extract_identifiers_from(
+    source: str, translation: str | None, platform: str = ""
+) -> list[IdentifierMatch]:
+    """Identifiers of an item, read from its source text and its translation.
+
+    The source text is the reliable copy: it covers the whole item, and
+    translation can mangle a UPI ID or a phone number, so a value with one
+    wrong digit that only the translation shows would link sources falsely.
+    A match found only in the translation is therefore kept only for a type
+    that needs an English context word (PAN, bank account). Where both texts
+    find a value, it is kept once, at the higher confidence.
+    """
+    best: dict[tuple[str, str], IdentifierMatch] = {}
+    for match in extract_identifiers(source, platform):
+        best[(match.identifier_type, match.normalized_value)] = match
+    for match in extract_identifiers(translation or "", platform):
+        key = (match.identifier_type, match.normalized_value)
+        kept = best.get(key)
+        if kept is None:
+            if match.identifier_type in _CONTEXT_WORD_TYPES:
+                best[key] = match
+        elif match.confidence > kept.confidence:
+            best[key] = match
+    return list(best.values())
+
+
+def sponsored_only_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
+    """Identifiers that come only from the text's ad target URLs.
+
+    These are what extract_identifiers produced for the text before it learned
+    to skip ads, and no longer produces. A backfill deletes them from rows
+    extracted earlier.
+    """
+    body, targets = _split_sponsored_links(ascii_digits(text or ""), platform)
+    if not targets:
+        return []
+    kept = {(m.identifier_type, m.normalized_value) for m in _extract(body, platform)}
+    return [
+        m
+        for m in _extract(targets, platform)
+        if (m.identifier_type, m.normalized_value) not in kept
+    ]
+
+
+def _extract(text: str, platform: str) -> list[IdentifierMatch]:
+    """Run every identifier pattern over text, with no ad handling."""
     if not text or not text.strip():
         return []
 
@@ -494,11 +694,14 @@ def extract_identifiers(text: str, platform: str = "") -> list[IdentifierMatch]:
 
     # --- SOCIAL HANDLES (@username) ---
     platform_lower = platform.lower() if platform else ""
+    x_handles = _x_embed_handles(text, platform_lower)
     for m in _RE_SOCIAL_HANDLE.finditer(text):
         raw_handle = m.group(1)
         norm = raw_handle.lower()
 
-        if platform_lower == "instagram":
+        if platform_lower in _X_PLATFORMS or norm in x_handles:
+            _add("X_HANDLE", f"@{raw_handle}", norm, 0.9)
+        elif platform_lower == "instagram":
             confidence = 0.9
             _add("INSTAGRAM_HANDLE", f"@{raw_handle}", norm, confidence)
         else:

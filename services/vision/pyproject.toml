@@ -30,6 +30,15 @@ dependencies = [
     "python-multipart>=0.0.9",
 ]
 
+[project.optional-dependencies]
+# ONNX export for vision-init, installed in the image only. An extra rather
+# than a dependency so the host venv stays without it, and declared at all so
+# uv.lock pins it like everything else the image installs.
+onnx-export = [
+    "optimum-onnx[onnxruntime]>=0.1",
+    "onnxscript>=0.7",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["anveshak"]
 

@@ -178,11 +178,6 @@ class TestCaseNumberGeneration:
         assert case_number == f"TRK-{year}-0001"
 
 
-# ---------------------------------------------------------------------------
-# 3. Repository functions
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.unit
 class TestTrackerRepository:
     """Core repository functions for trackers."""
@@ -252,13 +247,26 @@ class TestTrackerRepository:
 
         conn = AsyncMock()
         conn.execute = AsyncMock()
+        conn.fetchrow = AsyncMock(
+            return_value=asyncpg_record(
+                {
+                    "id": "note-1",
+                    "tracker_id": "trk-1",
+                    "user_id": "user-1",
+                    "user_name": "demo@anveshak.local",
+                    "body": "This is a note",
+                    "created_at": datetime.now(timezone.utc),
+                }
+            )
+        )
 
         result = await add_note(conn, "trk-1", "user-1", "This is a note")
-        assert result is not None
         assert result["body"] == "This is a note"
         assert result["user_id"] == "user-1"
-        assert "id" in result
-        assert "created_at" in result
+        assert result["user_name"] == "demo@anveshak.local"
+        # The note is read back by the id it was inserted under.
+        inserted_id = conn.execute.call_args_list[0].args[1]
+        assert conn.fetchrow.call_args.args[1] == inserted_id
 
     @pytest.mark.asyncio
     async def test_reject_content_inserts_exclusion(self):

@@ -70,7 +70,7 @@ async def insert_report(
     time_end: Any,
     credibility_min: float,
     now: Any,
-    labels_json: str,
+    labels: dict[str, Any],
     *,
     tracker_id: str | None = None,
 ) -> None:
@@ -84,7 +84,7 @@ async def insert_report(
         credibility_min,
         tracker_id,
         now,
-        labels_json,
+        labels,
     )
 
 

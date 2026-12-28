@@ -59,7 +59,7 @@ class RawItem:
     raw_text: str
     url: str
     platform: str  # web|telegram|twitter|reddit|bluesky|instagram|youtube|whatsapp
-    captured_at: datetime  # timezone-aware UTC
+    captured_at: datetime  # timezone-aware UTC — when Anveshak collected it
     source_handle: str  # channel/subreddit/handle — matches sources.url_or_handle
     media_urls: list[str] = field(default_factory=list)  # images/videos to download later (Phase 4)
     language: str | None = None  # ISO 639-1; None = detect in analyst pipeline
@@ -77,6 +77,30 @@ class RawItem:
     # Set it only where the platform guarantees a stable ID whose *text* can
     # legitimately change; leave it None everywhere else. See content_hash().
     stable_id: str | None = None
+    # When the platform says the content was published. None means the platform
+    # gave no publication time, and it stays None: writing now() here is what
+    # made captured_at unusable for a timeline in the first place. Profile and
+    # biography items have no publication time by nature and are always None.
+    #
+    # Appended rather than inserted next to captured_at, so every existing
+    # positional slot in this dataclass keeps its meaning.
+    published_at: datetime | None = None
+    # Which signal produced published_at, e.g. "jsonld_date_published" or
+    # "url_path_date". Recorded on the row through the content labels, so a
+    # question about a date is answerable from the item rather than from
+    # whoever collected it: a day-granular URL date and an outlet's own
+    # assertion are not the same claim. None wherever published_at is None.
+    published_at_signal: str | None = None
+    # Provenance an adapter or importer knows and the columns have nowhere to
+    # put, e.g. how an item was discovered. Merged into the content labels,
+    # which is where this codebase keeps per-item derived metadata. Keys that
+    # the labels structure owns (classification, domain, owner_org, source_id)
+    # are ignored rather than overwritten: an item may not reclassify itself.
+    extra_labels: dict[str, str] | None = None
+    # Display name for the source, used only when ingest registers a source the
+    # adapter discovered (SourceAdapterBase.registers_sources). An adapter that
+    # collects from analyst-registered sources leaves it None.
+    source_name: str | None = None
 
     def content_hash(self) -> str:
         """SHA-256 dedup key — architectural rule 3.
@@ -113,6 +137,11 @@ class SourceAdapterBase(ABC):
     adapter_id: str  # kebab-case identifier, e.g. "reddit-v1"
     platform: str  # matches sources.platform column value
     adapter_version: str  # semver
+    # True only for an adapter that finds content by search rather than from
+    # sources an analyst registered. Ingest then registers the account a post
+    # came from as a source, instead of dropping the post as an unknown source.
+    # Every channel adapter stays strict: an unknown handle there is a drop.
+    registers_sources: bool = False
 
     @abstractmethod
     async def authenticate(self) -> None:

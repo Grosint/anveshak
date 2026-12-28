@@ -22,7 +22,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +217,7 @@ class TestLocationEntitiesIncludeBackfilled:
                 "Pangong Tso",
                 0.95,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Backfill to Topic B

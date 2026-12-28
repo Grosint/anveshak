@@ -101,7 +101,7 @@
       "type": "bargauge",
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_items_fetched_total[$timerange])", "legendFormat": "Scraped", "refId": "A"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"good\"}[$timerange])", "legendFormat": "Gate 1-4 Pass", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(increase(content_quality_verdicts_total{gate=~\"passed|exempt_tipline|exempt_media\"}[$timerange]))", "legendFormat": "Gate 1-4 Pass", "refId": "B"},
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(analyst_embedding_completed_total[$timerange])", "legendFormat": "Embedded", "refId": "C"},
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(analyst_clusters_created_total[$timerange])", "legendFormat": "Clustered", "refId": "D"},
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(analyst_signals_fired_total[$timerange])", "legendFormat": "In Signals", "refId": "E"}
@@ -131,7 +131,7 @@
       "title": "Scraper Gates (1-4)",
       "type": "timeseries",
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(scraper_content_quality_total{quality=\"low_quality\"}[5m])", "legendFormat": "{{gate}}", "refId": "A"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum by (gate) (increase(content_quality_verdicts_total{gate!~\"passed|exempt_tipline|exempt_media\"}[5m]))", "legendFormat": "{{gate}}", "refId": "A"}
       ],
       "links": [{"title": "Drill: Quality Gates", "url": "/d/pipeline-quality"}]
     },
@@ -142,7 +142,7 @@
       "id": 7,
       "description": "Analyst quality gate outcomes (gates 5-8).",
       "options": {"legend": {"displayMode": "table", "placement": "right", "calcs": ["sum"]}, "tooltip": {"mode": "multi"}},
-      "title": "Analyst Gates (5-8)",
+      "title": "Analyst Gates (5-7)",
       "type": "timeseries",
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "increase(analyst_content_skipped_quality_total[5m])", "legendFormat": "{{gate}}", "refId": "A"}

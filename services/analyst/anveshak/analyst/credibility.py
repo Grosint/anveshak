@@ -14,7 +14,9 @@ Three automatic scoring passes, all audit-logged (AGENTS.md rule 8):
 
 3. Contradiction drop (7.2):
    Sources with a high ratio of unclustered items on topics that have real clusters
-   → score reduced.  Governed by settings.credibility_min_auto_drop.
+   → score reduced.  Only items clustering was able to consider are counted:
+   embedded, fully translated, not low_quality, and above the topic relevance
+   gate.  Governed by settings.credibility_min_auto_drop.
    Runs as a daily ARQ cron job.
 
 All score changes are clamped to [0.0, 100.0] (7.5).
@@ -27,8 +29,10 @@ from datetime import UTC, datetime
 
 import asyncpg
 import structlog
+from anveshak.clock import resolve_reference_time
 from anveshak.db import DBConnection
 
+from .clustering import SQL_TOPIC_MEMBERSHIP, cluster_eligible_predicate
 from .metrics import analyst_credibility_changes_total
 from .settings import settings
 
@@ -52,7 +56,7 @@ SQL_DEEPFAKE_AMPLIFIERS = """
     JOIN media_assets ma ON ma.content_item_id = ci.id
     JOIN vision_results vr ON vr.media_asset_id = ma.id
     WHERE vr.deepfake_score > 0.8
-      AND vr.processed_at > NOW() - INTERVAL '7 days'
+      AND vr.processed_at > $1::timestamptz - INTERVAL '7 days'
       AND s.auto_score_enabled = TRUE
       AND s.credibility_score > 0
     GROUP BY s.id, s.name, s.credibility_score, s.org_id
@@ -94,27 +98,42 @@ SQL_CROSS_VERIFY_SOURCES = """
 
 # Contradiction (7.2): sources with a high ratio of unclustered items
 # on topics that have real clusters.
-SQL_CONTRADICTION_SOURCES = """
+#
+# Both counts cover only items clustering was able to consider, read in the
+# topics clustering reads them in. Scope and eligibility both come from
+# clustering's own definitions: SQL_TOPIC_MEMBERSHIP pairs an item with the
+# topic that collected it and with every topic backfill linked it to, and
+# cluster_eligible_predicate admits it under that topic. An item below the
+# topic relevance gate never reaches clustering, so counting it as noise
+# penalises a general outlet for every off-topic article it publishes.
+# The relevance threshold is the per-topic override of the topic the item is
+# read under, else $4, the global default: the same rule as
+# relevance.resolve_threshold. An item read under two clustered topics is
+# still one item, so both counts are DISTINCT.
+SQL_CONTRADICTION_SOURCES = f"""
     SELECT
         s.id              AS source_id,
         s.name            AS source_name,
         s.credibility_score,
         s.org_id,
-        COUNT(*) FILTER (WHERE ci.narrative_cluster_id IS NULL) AS noise_count,
-        COUNT(*)                                                 AS total_count
+        COUNT(DISTINCT ci.id) FILTER (WHERE ci.narrative_cluster_id IS NULL) AS noise_count,
+        COUNT(DISTINCT ci.id)                                                 AS total_count
     FROM content_items ci
     JOIN sources s ON s.id = ci.source_id
-    WHERE ci.topic_id IN (
+    JOIN {SQL_TOPIC_MEMBERSHIP} m ON m.content_item_id = ci.id
+    JOIN topics t ON t.id = m.topic_id
+    WHERE t.id IN (
         SELECT DISTINCT topic_id
         FROM narrative_clusters
         WHERE item_count >= $1
     )
       AND s.auto_score_enabled = TRUE
       AND s.credibility_score  > 0
-      AND ci.captured_at > NOW() - INTERVAL '7 days'
+      AND ci.captured_at > $3::timestamptz - INTERVAL '7 days'
+      AND {cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")}
     GROUP BY s.id, s.name, s.credibility_score, s.org_id
-    HAVING COUNT(*) >= $2
-"""
+    HAVING COUNT(DISTINCT ci.id) >= $2
+"""  # nosec B608 - interpolates module constants only, never input
 
 _CHANGED_BY = "analyst.auto_credibility"
 
@@ -197,9 +216,14 @@ async def apply_credibility_boost(
 
 async def find_deepfake_amplifiers(
     conn: DBConnection,
+    now: datetime | None = None,
 ) -> list[asyncpg.Record]:
-    """Return sources that have amplified high-confidence deepfakes recently."""
-    return await conn.fetch(SQL_DEEPFAKE_AMPLIFIERS)
+    """Return sources that amplified high-confidence deepfakes in the 7 days
+    before `now`, which defaults to the current time."""
+    return await conn.fetch(
+        SQL_DEEPFAKE_AMPLIFIERS,
+        now if now is not None else datetime.now(UTC),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -207,15 +231,21 @@ async def find_deepfake_amplifiers(
 # ---------------------------------------------------------------------------
 
 
-async def run_credibility_update(pool: asyncpg.Pool) -> int:
+async def run_credibility_update(
+    pool: asyncpg.Pool,
+    reference_time: datetime | None = None,
+) -> int:
     """Run one credibility auto-update pass. Returns number of sources updated.
 
-    Criteria 2.21–2.24.
+    Criteria 2.21–2.24. reference_time bounds the deepfake window and stamps
+    every audit log entry this pass writes, defaulting to the current time.
+    See ADR 0003.
     """
     updated = 0
+    now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
-        amplifiers = await find_deepfake_amplifiers(conn)
+        amplifiers = await find_deepfake_amplifiers(conn, now)
 
         for row in amplifiers:
             source_id: str = row["source_id"]
@@ -229,10 +259,9 @@ async def run_credibility_update(pool: asyncpg.Pool) -> int:
                 continue  # score already at minimum or no meaningful change
 
             reason = (
-                f"Auto-reduced: {deepfake_count} deepfake-amplified item(s) "
-                f"detected in last 7 days (score > 0.8)"
+                f"Auto-reduced: shared {deepfake_count} item(s) with deepfake "
+                f"probability above 0.8 in last 7 days"
             )
-            now = datetime.now(UTC)
 
             async with conn.transaction():  # criteria 2.24: single transaction
                 await apply_credibility_drop(
@@ -263,13 +292,19 @@ async def run_credibility_update(pool: asyncpg.Pool) -> int:
 # ---------------------------------------------------------------------------
 
 
-async def run_cross_verification_update(pool: asyncpg.Pool, topic_id: str) -> int:
+async def run_cross_verification_update(
+    pool: asyncpg.Pool,
+    topic_id: str,
+    reference_time: datetime | None = None,
+) -> int:
     """Boost credibility of high-credibility sources confirmed by multi-platform clusters.
 
     Criteria 7.1. Triggered from the run_clustering ARQ job — not a cron.
-    Returns number of sources boosted.
+    Returns number of sources boosted. reference_time stamps every audit log
+    entry this pass writes, defaulting to the current time. See ADR 0003.
     """
     updated = 0
+    now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -291,7 +326,6 @@ async def run_cross_verification_update(pool: asyncpg.Pool, topic_id: str) -> in
                 f"Auto-boosted: source confirmed in multi-platform cluster "
                 f"(cross-verification, topic {topic_id})"
             )
-            now = datetime.now(UTC)
 
             async with conn.transaction():
                 await apply_credibility_boost(
@@ -322,21 +356,33 @@ async def run_cross_verification_update(pool: asyncpg.Pool, topic_id: str) -> in
 # ---------------------------------------------------------------------------
 
 
-async def run_contradiction_update(pool: asyncpg.Pool) -> int:
+async def run_contradiction_update(
+    pool: asyncpg.Pool,
+    reference_time: datetime | None = None,
+) -> int:
     """Reduce credibility of sources with a high noise-item ratio on clustered topics.
 
-    Criteria 7.2. Noise = content_items where narrative_cluster_id IS NULL on a
-    topic that has real clusters. A source whose items are predominantly unclustered
-    while other sources cluster successfully is treated as a contradiction signal.
-    Returns number of sources penalised.
+    Criteria 7.2. Noise = items left unclustered among the items eligible for
+    clustering, on a topic that has real clusters. Eligible means embedded, fully
+    translated, not low_quality, and above the topic relevance gate, exactly the
+    set clustering reads. A source whose eligible items are predominantly
+    unclustered while other sources cluster successfully is treated as a
+    contradiction signal. credibility_contradiction_min_items counts eligible
+    items, so a source with fewer relevant items than that is not judged.
+    Returns number of sources penalised. reference_time bounds the content
+    window and stamps every audit log entry, defaulting to the current time.
+    See ADR 0003.
     """
     updated = 0
+    now = resolve_reference_time(reference_time)
 
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             SQL_CONTRADICTION_SOURCES,
             settings.credibility_contradiction_min_items,
             settings.credibility_contradiction_min_items,
+            now,
+            settings.topic_relevance_threshold,
         )
 
         for row in rows:
@@ -357,11 +403,10 @@ async def run_contradiction_update(pool: asyncpg.Pool) -> int:
                 continue  # below minimum drop threshold — skip audit log noise
 
             reason = (
-                f"Auto-reduced: {noise_count}/{total_count} items unclustered "
+                f"Auto-reduced: {noise_count}/{total_count} relevant items unclustered "
                 f"(noise ratio {noise_ratio:.2f} >= threshold "
                 f"{settings.credibility_noise_ratio_threshold})"
             )
-            now = datetime.now(UTC)
 
             async with conn.transaction():
                 await apply_credibility_drop(

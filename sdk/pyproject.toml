@@ -11,7 +11,14 @@ dependencies = [
     "pydantic-settings>=2.2",
     "httpx>=0.27",
     "structlog>=24.1",
+    # Concern taxonomy and any other versioned config the SDK reads.
+    "pyyaml>=6.0",
 ]
+
+[project.optional-dependencies]
+# anveshak.geo imports geonamescache on first use. Only the services that
+# geocode hold it: analyst, reporter and api.
+geo = ["geonamescache>=2.0"]
 
 [tool.hatch.build]
 include = ["anveshak/"]

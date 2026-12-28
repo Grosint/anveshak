@@ -14,10 +14,10 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 
-import asyncpg
 import pytest
+from anveshak.db import create_db_pool
 
-from tests.conftest import LABELS_JSON, POSTGRES_URL
+from tests.conftest import POSTGRES_URL, TEST_LABELS
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.fixture
 async def db_pool():
-    pool = await asyncpg.create_pool(POSTGRES_URL, min_size=1, max_size=3)
+    pool = await create_db_pool(POSTGRES_URL, min_size=1, max_size=3)
     yield pool
     await pool.close()
 
@@ -61,7 +61,7 @@ async def pipeline_topic(db_pool):
             "active",
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
     yield topic_id
@@ -100,7 +100,7 @@ async def pipeline_sources(db_pool):
                 handle,
                 platform,
                 75.0,
-                LABELS_JSON,
+                TEST_LABELS,
                 "org-integration-test",
             )
         ids[platform] = sid
@@ -133,8 +133,8 @@ async def _insert_raw_content(
             INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{embedding_str}'::vector,$11,$12,$13,$14)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{embedding_str}'::vector,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING
             """,
             item_id,
@@ -149,7 +149,7 @@ async def _insert_raw_content(
             75.0,
             now,
             now,
-            LABELS_JSON,
+            TEST_LABELS,
             "org-integration-test",
         )
     return item_id
@@ -283,8 +283,8 @@ async def test_content_dedup_prevents_double_counting(db_pool, pipeline_topic, p
                 INSERT INTO content_items (
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
-                    created_at, updated_at, labels, org_id
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+                    created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 item_id,
@@ -299,7 +299,7 @@ async def test_content_dedup_prevents_double_counting(db_pool, pipeline_topic, p
                 75.0,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
                 "org-integration-test",
             )
 

@@ -18,7 +18,7 @@ import time
 import traceback
 from typing import Any
 
-# Ensure HOME is set — Crawl4AI / Playwright need a writable home dir
+# Ensure HOME is set - Crawl4AI / Playwright need a writable home dir
 if not os.environ.get("HOME") or os.environ["HOME"] == "/nonexistent":
     os.environ["HOME"] = "/tmp"
 
@@ -85,12 +85,14 @@ def _progress(message: str) -> None:
     produced a bare `Timeout (600s)` row with nothing to act on. Writing to the
     original fd 2 means a killed run still says which source it was on.
     """
-    sys.__stderr__.write(f"[progress] {message}\n")
-    sys.__stderr__.flush()
+    stream = sys.__stderr__
+    if stream is not None:
+        stream.write(f"[progress] {message}\n")
+        stream.flush()
 
 
 # ---------------------------------------------------------------------------
-# RSS tests — uses real fetch_rss_items()
+# RSS tests - uses real fetch_rss_items()
 # ---------------------------------------------------------------------------
 
 
@@ -118,76 +120,45 @@ async def test_rss(name: str, url: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Web tests — uses real create_shared_crawler() + fetch_url_with_crawler()
+# Web tests - uses real fetch_article(), one browser per article as in production
 # ---------------------------------------------------------------------------
 
 
 async def test_web_all(sources: list[tuple[str, str]]) -> list[dict]:
-    """Test all web sources sharing one Crawl4AI browser instance (same as production)."""
-    from anveshak.scraper.fetch import create_shared_crawler, fetch_url_with_crawler
+    """Test all web sources as scrape_topic reads them: a browser per article, then the gate."""
+    from anveshak.scraper.body_gate import judge_page_body
+    from anveshak.scraper.fetch import fetch_article
+    from anveshak.scraper.settings import settings
 
     results = []
-    try:
-        async with create_shared_crawler() as (crawler, run_cfg):
-            for name, url in sources:
-                _progress(f"web: {name}")
-                t0 = time.monotonic()
-                try:
-                    text = await fetch_url_with_crawler(url, crawler, run_cfg)
-                    elapsed = time.monotonic() - t0
-                    if text and len(text.strip()) >= 200:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                True,
-                                len(text),
-                                "Crawl4AI extracted",
-                                elapsed,
-                            )
-                        )
-                    elif text:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                False,
-                                len(text),
-                                f"Too short ({len(text)} chars, need 200+)",
-                                elapsed,
-                            )
-                        )
-                    else:
-                        results.append(
-                            _result(
-                                "web",
-                                name,
-                                False,
-                                0,
-                                "No text extracted",
-                                elapsed,
-                            )
-                        )
-                except Exception as exc:
-                    elapsed = time.monotonic() - t0
-                    results.append(_result("web", name, False, 0, str(exc)[:120], elapsed))
-    except Exception as exc:
-        # Browser failed to start — mark all as failed
-        for name, url in sources:
-            results.append(
-                _result("web", name, False, 0, f"Browser init failed: {str(exc)[:80]}", 0)
+    for name, url in sources:
+        _progress(f"web: {name}")
+        t0 = time.monotonic()
+        try:
+            article = await fetch_article(url)
+            body, reason = judge_page_body(
+                article, url, min_chars=settings.scraper_page_body_min_chars
             )
+            elapsed = time.monotonic() - t0
+            if body is not None:
+                results.append(_result("web", name, True, len(body), "Stored as fetched", elapsed))
+            else:
+                chars = len((article.text or "").strip())
+                results.append(_result("web", name, False, chars, f"Refused: {reason}", elapsed))
+        except Exception as exc:
+            elapsed = time.monotonic() - t0
+            results.append(_result("web", name, False, 0, str(exc)[:120], elapsed))
     return results
 
 
 # ---------------------------------------------------------------------------
-# Onion tests — uses real create_tor_crawler() + fetch_url_via_tor()
+# Onion tests - uses real create_tor_crawler() + fetch_article_via_tor()
 # ---------------------------------------------------------------------------
 
 
 async def test_onion_all(sources: list[tuple[str, str]]) -> list[dict]:
     """Test onion sources through Tor using the real dark web fetch path."""
-    from anveshak.scraper.fetch import create_tor_crawler, fetch_url_via_tor, validate_onion_url
+    from anveshak.scraper.fetch import create_tor_crawler, fetch_article_via_tor, validate_onion_url
     from anveshak.scraper.settings import settings
 
     results = []
@@ -233,7 +204,7 @@ async def test_onion_all(sources: list[tuple[str, str]]) -> list[dict]:
                 t0 = time.monotonic()
                 try:
                     validate_onion_url(url)
-                    text = await fetch_url_via_tor(url, crawler, run_cfg)
+                    text = (await fetch_article_via_tor(url, crawler, run_cfg)).text
                     elapsed = time.monotonic() - t0
                     if text and len(text.strip()) >= 50:
                         results.append(
@@ -321,9 +292,10 @@ if __name__ == "__main__":
     try:
         results = asyncio.run(main())
         # Write to fd 1 directly to bypass any buffering issues
-        sys.__stdout__.write(json.dumps(results))
-        sys.__stdout__.write("\n")
-        sys.__stdout__.flush()
+        out = sys.__stdout__ or sys.stdout
+        out.write(json.dumps(results))
+        out.write("\n")
+        out.flush()
     except Exception:
         # If something crashes entirely, output an error result
         print(

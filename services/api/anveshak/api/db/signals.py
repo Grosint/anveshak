@@ -10,23 +10,6 @@ from anveshak.db import DBConnection
 # SQL constants
 # ---------------------------------------------------------------------------
 
-SQL_LIST_SIGNALS = """
-    SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
-           s.status, s.created_at,
-           nc.label AS cluster_label,
-           nc.independent_source_count,
-           nc.item_count AS cluster_item_count,
-           nc.executive_summary,
-           t.name AS topic_name,
-           COUNT(*) OVER() AS total
-    FROM signals s
-    LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
-    LEFT JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-    ORDER BY s.created_at DESC
-    LIMIT $2 OFFSET $3
-"""
-
 SQL_LIST_SIGNALS_BY_TOPIC = """
     SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
            s.status, s.created_at,
@@ -42,24 +25,6 @@ SQL_LIST_SIGNALS_BY_TOPIC = """
     WHERE s.status = $1 AND s.topic_id = $2
     ORDER BY s.created_at DESC
     LIMIT $3 OFFSET $4
-"""
-
-SQL_LIST_SIGNALS_SINCE = """
-    SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
-           s.status, s.created_at,
-           nc.label AS cluster_label,
-           nc.independent_source_count,
-           nc.item_count AS cluster_item_count,
-           nc.executive_summary,
-           t.name AS topic_name
-    FROM signals s
-    LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
-    LEFT JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-      AND s.created_at >= $2
-      AND s.created_at <= $3
-    ORDER BY s.created_at DESC
-    LIMIT 5000
 """
 
 SQL_LIST_SIGNALS_SINCE_BY_ORG = """
@@ -96,6 +61,7 @@ SQL_LIST_SIGNALS_SINCE_BY_TOPIC = """
       AND s.created_at >= $2
       AND s.created_at <= $3
       AND s.topic_id = $4
+      AND t.org_id = $5
     ORDER BY s.created_at DESC
     LIMIT 200
 """
@@ -117,6 +83,8 @@ SQL_LIST_SIGNALS_BY_ORG = """
     LIMIT $3 OFFSET $4
 """
 
+SQL_GET_SIGNAL_TOPIC = "SELECT topic_id FROM signals WHERE id = $1"
+
 SQL_GET_SIGNAL_BY_ID = """
     SELECT s.id, s.topic_id, s.cluster_id, s.signal_type, s.description, s.evidence,
            s.status, s.created_at,
@@ -129,25 +97,6 @@ SQL_GET_SIGNAL_BY_ID = """
     LEFT JOIN narrative_clusters nc ON nc.id = s.cluster_id
     LEFT JOIN topics t ON t.id = s.topic_id
     WHERE s.id = $1
-"""
-
-# Per-signal enrichment: source breakdown + timeline from cluster items
-SQL_SIGNAL_SOURCES = """
-    SELECT DISTINCT ON (src.id)
-           src.url_or_handle AS source_name,
-           src.platform,
-           src.credibility_score
-    FROM content_items ci
-    JOIN sources src ON src.id = ci.source_id
-    WHERE ci.narrative_cluster_id = $1
-    ORDER BY src.id, src.credibility_score DESC
-"""
-
-SQL_SIGNAL_TIMELINE = """
-    SELECT MIN(ci.captured_at) AS first_seen,
-           MAX(ci.captured_at) AS last_seen
-    FROM content_items ci
-    WHERE ci.narrative_cluster_id = $1
 """
 
 # Batch enrichment: 2 queries for ALL signals instead of 2 per signal
@@ -169,6 +118,29 @@ SQL_BATCH_TIMELINE = """
     FROM content_items ci
     WHERE ci.narrative_cluster_id = ANY($1::text[])
     GROUP BY ci.narrative_cluster_id
+"""
+
+# An identifier_convergence signal has no narrative cluster. Its evidence names
+# the identifier cluster, whose items carry the sources and the timeline.
+SQL_BATCH_IDENTIFIER_SOURCES = """
+    SELECT ici.identifier_cluster_id AS cluster_id,
+           src.url_or_handle AS source_name,
+           src.platform,
+           src.credibility_score
+    FROM identifier_cluster_items ici
+    JOIN sources src ON src.id = ici.source_id
+    WHERE ici.identifier_cluster_id = ANY($1::text[])
+    ORDER BY ici.identifier_cluster_id, src.credibility_score DESC
+"""
+
+SQL_BATCH_IDENTIFIER_TIMELINE = """
+    SELECT ici.identifier_cluster_id AS cluster_id,
+           MIN(ci.captured_at) AS first_seen,
+           MAX(ci.captured_at) AS last_seen
+    FROM identifier_cluster_items ici
+    JOIN content_items ci ON ci.id = ici.content_item_id
+    WHERE ici.identifier_cluster_id = ANY($1::text[])
+    GROUP BY ici.identifier_cluster_id
 """
 
 SQL_ACKNOWLEDGE = """
@@ -267,20 +239,9 @@ SQL_MISSED_SIGNALS = """
     JOIN topics t ON t.id = s.topic_id
     WHERE s.created_at > $1
       AND s.status = 'new'
-      AND (t.org_id = $2 OR t.org_id IS NULL)
+      AND t.org_id = $2
     ORDER BY s.created_at ASC
     LIMIT 100
-"""
-
-SQL_DAILY_COUNTS = """
-    SELECT DATE(s.created_at) AS signal_date, COUNT(*) AS count
-    FROM signals s
-    JOIN topics t ON t.id = s.topic_id
-    WHERE s.status = $1
-      AND s.created_at >= $2
-      AND s.created_at <= $3
-    GROUP BY DATE(s.created_at)
-    ORDER BY signal_date
 """
 
 SQL_DAILY_COUNTS_BY_ORG = """
@@ -300,92 +261,80 @@ SQL_DAILY_COUNTS_BY_ORG = """
 # ---------------------------------------------------------------------------
 
 
-async def _enrich_signal(conn: DBConnection, signal: dict) -> dict:
-    """Add source breakdown and timeline to a signal dict (single-signal fallback)."""
-    cluster_id = signal.get("cluster_id")
-    if not cluster_id:
-        signal["sources"] = []
-        signal["first_seen"] = None
-        signal["last_seen"] = None
-        return signal
-
-    source_rows = await conn.fetch(SQL_SIGNAL_SOURCES, cluster_id)
-    signal["sources"] = [
-        {
-            "source_name": r["source_name"],
-            "platform": r["platform"],
-            "credibility_score": float(r["credibility_score"]),
-        }
-        for r in source_rows
-    ]
-
-    timeline = await conn.fetchrow(SQL_SIGNAL_TIMELINE, cluster_id)
-    if timeline:
-        signal["first_seen"] = (
-            timeline["first_seen"].isoformat() if timeline["first_seen"] else None
-        )
-        signal["last_seen"] = timeline["last_seen"].isoformat() if timeline["last_seen"] else None
-    else:
-        signal["first_seen"] = None
-        signal["last_seen"] = None
-
-    return signal
+def _identifier_cluster_id(signal: dict[str, Any]) -> str | None:
+    if signal.get("signal_type") != "identifier_convergence":
+        return None
+    evidence = signal.get("evidence") or {}
+    value = evidence.get("identifier_cluster_id")
+    return value if isinstance(value, str) else None
 
 
-async def _batch_enrich(conn: DBConnection, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Batch-enrich all signals with 2 queries total (instead of 2 per signal)."""
-    cluster_ids = list({s["cluster_id"] for s in signals if s.get("cluster_id")})
-
-    # Default empty enrichment for all signals
-    for s in signals:
-        s.setdefault("sources", [])
-        s.setdefault("first_seen", None)
-        s.setdefault("last_seen", None)
-
+async def _fetch_enrichment(
+    conn: DBConnection, sources_sql: str, timeline_sql: str, cluster_ids: list[str]
+) -> tuple[dict[str, list[dict]], dict[str, dict]]:
+    """Sources (deduplicated per cluster) and first/last seen, keyed by cluster id."""
     if not cluster_ids:
-        return signals
+        return {}, {}
+    source_rows = await conn.fetch(sources_sql, cluster_ids)
+    timeline_rows = await conn.fetch(timeline_sql, cluster_ids)
 
-    # Batch: 2 queries total
-    source_rows = await conn.fetch(SQL_BATCH_SOURCES, cluster_ids)
-    timeline_rows = await conn.fetch(SQL_BATCH_TIMELINE, cluster_ids)
-
-    # Index sources by cluster_id (dedup per source within cluster)
-    sources_by_cluster: dict[str, list[dict]] = {}
-    seen_sources: dict[str, set[str]] = {}
+    sources: dict[str, list[dict]] = {}
+    seen: dict[str, set[str]] = {}
     for r in source_rows:
         cid = r["cluster_id"]
-        src_key = f"{r['source_name']}:{r['platform']}"
-        if cid not in seen_sources:
-            seen_sources[cid] = set()
-            sources_by_cluster[cid] = []
-        if src_key not in seen_sources[cid]:
-            seen_sources[cid].add(src_key)
-            sources_by_cluster[cid].append(
-                {
-                    "source_name": r["source_name"],
-                    "platform": r["platform"],
-                    "credibility_score": float(r["credibility_score"]),
-                }
-            )
+        key = f"{r['source_name']}:{r['platform']}"
+        if key in seen.setdefault(cid, set()):
+            continue
+        seen[cid].add(key)
+        sources.setdefault(cid, []).append(
+            {
+                "source_name": r["source_name"],
+                "platform": r["platform"],
+                "credibility_score": float(r["credibility_score"]),
+            }
+        )
 
-    # Index timelines by cluster_id
-    timeline_by_cluster: dict[str, dict] = {}
-    for r in timeline_rows:
-        timeline_by_cluster[r["cluster_id"]] = {
+    timelines = {
+        r["cluster_id"]: {
             "first_seen": r["first_seen"].isoformat() if r["first_seen"] else None,
             "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None,
         }
+        for r in timeline_rows
+    }
+    return sources, timelines
 
-    # Apply to signals
+
+async def _batch_enrich(conn: DBConnection, signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add sources and first/last seen to every signal, in at most 4 queries.
+
+    A narrative signal is enriched from its narrative cluster's items, an
+    identifier signal from its identifier cluster's items.
+    """
+    narrative_ids = list({s["cluster_id"] for s in signals if s.get("cluster_id")})
+    identifier_ids = list({cid for s in signals if (cid := _identifier_cluster_id(s))})
+
+    narrative = await _fetch_enrichment(conn, SQL_BATCH_SOURCES, SQL_BATCH_TIMELINE, narrative_ids)
+    identifier = await _fetch_enrichment(
+        conn, SQL_BATCH_IDENTIFIER_SOURCES, SQL_BATCH_IDENTIFIER_TIMELINE, identifier_ids
+    )
+
     for s in signals:
-        cid = s.get("cluster_id")
-        if cid:
-            s["sources"] = sources_by_cluster.get(cid, [])
-            tl = timeline_by_cluster.get(cid, {})
-            s["first_seen"] = tl.get("first_seen")
-            s["last_seen"] = tl.get("last_seen")
+        if s.get("cluster_id"):
+            (sources, timelines), cid = narrative, s["cluster_id"]
+        else:
+            (sources, timelines), cid = identifier, _identifier_cluster_id(s)
+        timeline = timelines.get(cid, {}) if cid else {}
+        s["sources"] = sources.get(cid, []) if cid else []
+        s["first_seen"] = timeline.get("first_seen")
+        s["last_seen"] = timeline.get("last_seen")
 
     return signals
+
+
+async def get_signal_topic_id(conn: DBConnection, signal_id: str) -> str | None:
+    """The topic a signal belongs to, which decides who may see it. None if no signal."""
+    row = await conn.fetchrow(SQL_GET_SIGNAL_TOPIC, signal_id)
+    return row["topic_id"] if row else None
 
 
 async def get_signal(
@@ -401,17 +350,15 @@ async def get_signal(
     return enriched[0] if enriched else None
 
 
-async def list_signals(
+async def list_signals_by_topic(
     conn: DBConnection,
     status: str,
+    topic_id: str,
     limit: int = 50,
     offset: int = 0,
-    topic_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    if topic_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_BY_TOPIC, status, topic_id, limit, offset)
-    else:
-        rows = await conn.fetch(SQL_LIST_SIGNALS, status, limit, offset)
+    """One topic's signals. The caller has already run verify_topic_access."""
+    rows = await conn.fetch(SQL_LIST_SIGNALS_BY_TOPIC, status, topic_id, limit, offset)
     total = rows[0]["total"] if rows else 0
     items = [{k: v for k, v in dict(r).items() if k != "total"} for r in rows]
     return await _batch_enrich(conn, items), total
@@ -437,15 +384,16 @@ async def list_signals_filtered(
     since: Any,
     until: Any,
     *,
+    org_id: str,
     topic_id: str | None = None,
-    org_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Signals in a time range for one organisation, optionally one topic of it."""
     if topic_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_TOPIC, status, since, until, topic_id)
-    elif org_id:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_ORG, status, since, until, org_id)
+        rows = await conn.fetch(
+            SQL_LIST_SIGNALS_SINCE_BY_TOPIC, status, since, until, topic_id, org_id
+        )
     else:
-        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE, status, since, until)
+        rows = await conn.fetch(SQL_LIST_SIGNALS_SINCE_BY_ORG, status, since, until, org_id)
     signals = [dict(r) for r in rows]
     return await _batch_enrich(conn, signals)
 
@@ -519,9 +467,9 @@ async def _build_cluster_graph(
                 "label": r["content_title"] or r["content_excerpt"] or "Content",
                 "data": {
                     "url": r["content_url"],
-                    "captured_at": r["content_captured_at"].isoformat()
-                    if r["content_captured_at"]
-                    else None,
+                    "captured_at": (
+                        r["content_captured_at"].isoformat() if r["content_captured_at"] else None
+                    ),
                 },
             }
             edges.append({"source": cluster_node_id, "target": ci_id, "type": "contains"})
@@ -535,9 +483,9 @@ async def _build_cluster_graph(
                     "label": r["source_name"] or "Source",
                     "data": {
                         "platform": r["source_platform"],
-                        "credibility": float(r["source_credibility"])
-                        if r["source_credibility"]
-                        else None,
+                        "credibility": (
+                            float(r["source_credibility"]) if r["source_credibility"] else None
+                        ),
                     },
                 }
             if not any(e["source"] == ci_id and e["target"] == src_id for e in edges):
@@ -594,9 +542,9 @@ def _build_topic_graph(rows: list, first: dict) -> dict[str, Any]:
                 "label": r["content_title"] or r["content_excerpt"] or "Content",
                 "data": {
                     "url": r["content_url"],
-                    "captured_at": r["content_captured_at"].isoformat()
-                    if r["content_captured_at"]
-                    else None,
+                    "captured_at": (
+                        r["content_captured_at"].isoformat() if r["content_captured_at"] else None
+                    ),
                 },
             }
             edges.append({"source": topic_node_id, "target": ci_id, "type": "contains"})
@@ -610,9 +558,9 @@ def _build_topic_graph(rows: list, first: dict) -> dict[str, Any]:
                     "label": r["source_name"] or "Source",
                     "data": {
                         "platform": r["source_platform"],
-                        "credibility": float(r["source_credibility"])
-                        if r["source_credibility"]
-                        else None,
+                        "credibility": (
+                            float(r["source_credibility"]) if r["source_credibility"] else None
+                        ),
                     },
                 }
             if not any(e["source"] == ci_id and e["target"] == src_id for e in edges):
@@ -627,20 +575,19 @@ async def daily_signal_counts(
     since: Any,
     until: Any,
     *,
-    org_id: str | None = None,
+    org_id: str,
 ) -> list[dict[str, Any]]:
-    """Return per-day signal counts for the calendar strip."""
-    if org_id:
-        rows = await conn.fetch(SQL_DAILY_COUNTS_BY_ORG, status, since, until, org_id)
-    else:
-        rows = await conn.fetch(SQL_DAILY_COUNTS, status, since, until)
+    """Return one organisation's per-day signal counts for the calendar strip."""
+    rows = await conn.fetch(SQL_DAILY_COUNTS_BY_ORG, status, since, until, org_id)
     return [{"date": r["signal_date"].isoformat(), "count": r["count"]} for r in rows]
 
 
 async def get_missed_signals(
     conn: DBConnection,
     since: Any,
-    org_id: str | None = None,
+    *,
+    org_id: str,
 ) -> list[dict[str, Any]]:
+    """Signals since `since` for one organisation's reconnecting session."""
     rows = await conn.fetch(SQL_MISSED_SIGNALS, since, org_id)
     return [dict(r) for r in rows]

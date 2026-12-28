@@ -5,6 +5,7 @@ import { trackersApi, type Tracker } from '../api/trackers'
 import { Spinner } from '../components/ui/Spinner'
 import { Pagination } from '../components/ui/Pagination'
 import { CreateTrackerModal } from '../components/trackers/CreateTrackerModal'
+import { personLabel } from '../lib/domain'
 
 type StatusFilter = 'all' | 'watching' | 'active' | 'concluded'
 
@@ -163,7 +164,7 @@ export default function Trackers() {
                       </span>
                     </td>
                     <td className="py-3 px-3 text-text-muted text-xs">
-                      {tracker.assigned_to || '—'}
+                      {tracker.assigned_to ? personLabel(tracker.assigned_to_name) : '—'}
                     </td>
                     <td className="py-3 px-3 text-text-muted text-xs whitespace-nowrap">
                       {relativeTime(tracker.created_at)}

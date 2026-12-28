@@ -203,7 +203,7 @@ class TestGenerateSourceAssessment:
                     "topic_id": "t1",
                     "source_id": "s1",
                     "generated_at": "2026-06-22T10:00:00+00:00",  # already done
-                    "stats": "{}",
+                    "stats": {},
                     "platform_metadata": None,
                 }
             )
@@ -224,7 +224,7 @@ class TestGenerateSourceAssessment:
                     "topic_id": "t1",
                     "source_id": "s1",
                     "generated_at": None,
-                    "stats": "{}",
+                    "stats": {},
                     "platform_metadata": None,
                 }
             )
@@ -304,7 +304,7 @@ class TestGenerateSourceAssessment:
                     "topic_id": "t1",
                     "source_id": "s1",
                     "generated_at": None,
-                    "stats": "{}",
+                    "stats": {},
                     "platform_metadata": None,
                 }
             )

@@ -15,8 +15,8 @@ import asyncio
 import os
 import re
 
-import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 
 log = structlog.get_logger(__name__)
 
@@ -52,7 +52,7 @@ async def regenerate(
     batch_size: int,
     delay: float,
 ) -> None:
-    pool = await asyncpg.create_pool(postgres_url, min_size=2, max_size=5)
+    pool = await create_db_pool(postgres_url, min_size=2, max_size=5)
 
     async with pool.acquire() as conn:
         clusters = await conn.fetch(SQL_BAD_LABEL_CLUSTERS)

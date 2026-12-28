@@ -29,22 +29,39 @@ _SERVICES_DIR = Path(__file__).resolve().parents[2] / "services"
 # ---------------------------------------------------------------------------
 
 WORKER_MODULES = {
-    "analyst": "anveshak.analyst.jobs",
-    "scraper": "anveshak.scraper.jobs",
-    "reporter": "anveshak.reporter.worker",
-    "vision": "anveshak.vision.jobs",
-    "social": "anveshak.social.jobs",
+    "analyst": ("anveshak.analyst.jobs", "WorkerSettings"),
+    # #70 - every analyst job but analyse_content, on its own queue
+    "analyst-control": ("anveshak.analyst.jobs", "ControlWorkerSettings"),
+    "scraper": ("anveshak.scraper.jobs", "WorkerSettings"),
+    "reporter": ("anveshak.reporter.worker", "WorkerSettings"),
+    "vision": ("anveshak.vision.jobs", "WorkerSettings"),
+    "social": ("anveshak.social.jobs", "WorkerSettings"),
 }
+
+
+def _jobs_constants() -> dict[str, str]:
+    """Queue and job-name constants exported by anveshak.jobs, by name.
+
+    An enqueue that passes `_queue_name=ANALYST_CONTROL_QUEUE` or the job name
+    `JOB_ANALYSE_CONTENT` is as checkable as one passing the literal, so the
+    scan resolves these names.
+    """
+    jobs = importlib.import_module("anveshak.jobs")
+    return {
+        name: value
+        for name, value in vars(jobs).items()
+        if (name.endswith("_QUEUE") or name.startswith("JOB_")) and isinstance(value, str)
+    }
 
 
 def _load_worker_settings():
     """Import all WorkerSettings and return {queue_name: (service, functions_list)}."""
     workers = {}
     errors = []
-    for service, module_path in WORKER_MODULES.items():
+    for service, (module_path, class_name) in WORKER_MODULES.items():
         try:
             mod = importlib.import_module(module_path)
-            ws = getattr(mod, "WorkerSettings")
+            ws = getattr(mod, class_name)
             qn = getattr(ws, "queue_name", None)
             funcs = getattr(ws, "functions", [])
             func_names = [
@@ -78,8 +95,11 @@ def _scan_enqueue_calls():
     AST also drops the need to track docstring and comment state by hand, and
     binds `_queue_name` to its own call instead of guessing from a line window.
     """
+    constants = _jobs_constants()
     results = []
-    for py_file in sorted(_SERVICES_DIR.rglob("*.py")):
+    # The SDK holds the one analyse_content enqueue every service calls (#70).
+    files = [*_SERVICES_DIR.rglob("*.py"), *(_SERVICES_DIR.parent / "sdk").rglob("*.py")]
+    for py_file in sorted(files):
         if "__pycache__" in str(py_file):
             continue
         try:
@@ -102,7 +122,11 @@ def _scan_enqueue_calls():
             if not node.args:
                 continue
             first = node.args[0]
-            if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+            if isinstance(first, ast.Name) and first.id in constants:
+                function_name = constants[first.id]
+            elif isinstance(first, ast.Constant) and isinstance(first.value, str):
+                function_name = first.value
+            else:
                 continue
 
             queue_name = None
@@ -110,13 +134,15 @@ def _scan_enqueue_calls():
                 if kw.arg == "_queue_name" and isinstance(kw.value, ast.Constant):
                     if isinstance(kw.value.value, str):
                         queue_name = kw.value.value
+                elif kw.arg == "_queue_name" and isinstance(kw.value, ast.Name):
+                    queue_name = constants.get(kw.value.id)
 
             results.append(
                 {
-                    "file": str(py_file.relative_to(_SERVICES_DIR)),
+                    "file": str(py_file.relative_to(_SERVICES_DIR.parent)),
                     "line": node.lineno,
                     "queue_name": queue_name,
-                    "function_name": first.value,
+                    "function_name": function_name,
                 }
             )
 
@@ -326,9 +352,9 @@ class TestWorkerHealthchecks:
     def test_every_worker_sets_health_check_interval(self):
         """ARQ defaults to 3600s, so an unset interval means an hour-long blind spot."""
         unset = []
-        for service, module_path in WORKER_MODULES.items():
+        for service, (module_path, class_name) in WORKER_MODULES.items():
             mod = importlib.import_module(module_path)
-            interval = getattr(mod.WorkerSettings, "health_check_interval", None)
+            interval = getattr(getattr(mod, class_name), "health_check_interval", None)
             if interval is None or interval > 60:
                 unset.append(f"{service}={interval}")
         assert not unset, (
@@ -386,7 +412,9 @@ class TestSchedulerHeartbeats:
     @pytest.mark.parametrize("module_path", sorted(SCHEDULER_MODULES.values()))
     def test_scheduler_sleeps_with_a_heartbeat(self, module_path):
         """A bare asyncio.sleep between cycles lets the key expire mid-sleep."""
-        source = Path(importlib.import_module(module_path).__file__).read_text()
+        module_file = importlib.import_module(module_path).__file__
+        assert module_file is not None
+        source = Path(module_file).read_text()
         assert "sleep_with_heartbeat" in source, (
             f"{module_path} sleeps without refreshing its health key; the container "
             f"would report unhealthy while the loop is perfectly fine."

@@ -338,13 +338,18 @@ class TestSentimentIncludesBackfilled:
         for i in range(2):
             item_id = str(uuid.uuid4())
             content_hash = hashlib.sha256(f"positive-{i}-{uuid.uuid4()}".encode()).hexdigest()
-            labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","sentiment":{"compound":0.5}}'
+            labels = {
+                "classification": "OPEN",
+                "domain": "osint",
+                "owner_org": "anveshak",
+                "sentiment": {"compound": 0.5},
+            }
             async with db_pool.acquire() as conn:
                 await conn.execute(
                     """INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,
                        language, content_hash, url, captured_at, credibility_score_at_capture,
-                       created_at, updated_at, labels, org_id)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+                       created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')""",
                     item_id,
                     topic_b,
                     source,
@@ -366,13 +371,18 @@ class TestSentimentIncludesBackfilled:
         for i in range(2):
             item_id = str(uuid.uuid4())
             content_hash = hashlib.sha256(f"negative-{i}-{uuid.uuid4()}".encode()).hexdigest()
-            labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","sentiment":{"compound":-0.8}}'
+            labels = {
+                "classification": "OPEN",
+                "domain": "osint",
+                "owner_org": "anveshak",
+                "sentiment": {"compound": -0.8},
+            }
             async with db_pool.acquire() as conn:
                 await conn.execute(
                     """INSERT INTO content_items (id, topic_id, source_id, raw_text, clean_text,
                        language, content_hash, url, captured_at, credibility_score_at_capture,
-                       created_at, updated_at, labels, org_id)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+                       created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, 'good', 'passed', 'test:fixture')""",
                     item_id,
                     topic_a,
                     source,

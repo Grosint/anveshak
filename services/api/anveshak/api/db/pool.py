@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import AsyncGenerator
 
 import asyncpg
 import structlog
-from anveshak.db import DBConnection
+from anveshak.db import DBConnection, create_db_pool
 
 from ..settings import settings
 
@@ -17,36 +16,15 @@ log = structlog.get_logger(__name__)
 _pool: asyncpg.Pool | None = None
 
 
-async def _init_connection(conn: DBConnection) -> None:
-    """Register JSON/JSONB codecs so json_agg() results and jsonb columns are
-    automatically decoded into Python objects instead of raw strings.
-
-    Without this, asyncpg returns every json/jsonb column as a plain string,
-    which means json_agg() results (source_warnings, geojson, source_snapshot,
-    labels, etc.) arrive as string "[{...}]" and calling .map() on them in the
-    frontend throws TypeError.
-    """
-    await conn.set_type_codec(
-        "json",
-        encoder=json.dumps,
-        decoder=json.loads,
-        schema="pg_catalog",
-    )
-    await conn.set_type_codec(
-        "jsonb",
-        encoder=json.dumps,
-        decoder=json.loads,
-        schema="pg_catalog",
-    )
-
-
 async def create_pool() -> asyncpg.Pool:
     global _pool
-    _pool = await asyncpg.create_pool(
-        settings.postgres_url.replace("+asyncpg", ""),
+    _pool = await create_db_pool(
+        settings.postgres_url,
         min_size=2,
         max_size=settings.postgres_pool_size,
-        init=_init_connection,
+        # Issue #83: JIT compilation took 5s of a 15s overview query. API
+        # queries are short and index-backed, so compiling them never pays off.
+        server_settings={"jit": "off"},
     )
     log.info("database.pool_created", max_size=settings.postgres_pool_size)
     return _pool
@@ -95,12 +73,13 @@ async def create_pool_with_retry(
 ) -> asyncpg.Pool:
     """Create asyncpg pool with exponential backoff on connection failure.
 
-    Prevents permanent failure if Postgres is slow to start.
+    Prevents permanent failure if Postgres is slow to start. Each attempt goes
+    through create_db_pool, so the pool carries the one JSONB codec.
     """
     last_exc: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
-            pool = await asyncpg.create_pool(dsn, **kwargs)
+            pool = await create_db_pool(dsn, **kwargs)
             if attempt > 1:
                 log.info("database.pool_retry_succeeded", attempt=attempt)
             return pool

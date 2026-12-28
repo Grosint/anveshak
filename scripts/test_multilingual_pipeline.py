@@ -161,8 +161,10 @@ SQL_INSERT = """
     INSERT INTO content_items (
         id, topic_id, source_id, raw_text, clean_text, language,
         content_hash, url, captured_at, credibility_score_at_capture,
-        created_at, updated_at, labels, content_quality, clean_hash, title, org_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'org-test')
+        created_at, updated_at, labels, content_quality, clean_hash, title, org_id,
+        quality_gate, quality_ruleset
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'org-test',
+              $17, $18)
     RETURNING id
 """
 
@@ -179,6 +181,14 @@ def _compute_hash(text: str) -> str:
 
 async def _setup(pool):
     async with pool.acquire() as conn:
+        # Items are inserted with fixed text, so rows left by a run that died
+        # before _cleanup collide on content_hash and fail the next run.
+        await conn.execute(
+            "DELETE FROM extracted_entities WHERE content_item_id IN "
+            "(SELECT id FROM content_items WHERE topic_id = $1)",
+            TEST_TOPIC_ID,
+        )
+        await conn.execute("DELETE FROM content_items WHERE topic_id = $1", TEST_TOPIC_ID)
         await conn.execute(SQL_ENSURE_ORG)
         await conn.execute(
             SQL_ENSURE_TOPIC, TEST_TOPIC_ID, "Multilingual Pipeline Test", ["multilingual", "test"]
@@ -198,7 +208,12 @@ async def _insert_item(pool, text: str, lang: str, url: str) -> str:
     item_id = str(uuid.uuid4())
     content_hash = _compute_hash(text)
     now = datetime.now(UTC)
-    labels = '{"classification":"OPEN","domain":"test","owner_org":"anveshak"}'
+    labels = {"classification": "OPEN", "domain": "test", "owner_org": "anveshak"}
+    # Classified like any web page, so a test text the classifier rejects shows
+    # up as a skipped item rather than as an analysis no real item would get.
+    from anveshak.quality import ContentOrigin, classify
+
+    verdict = classify(text, text, origin=ContentOrigin.SCRAPED_PAGE)
     async with pool.acquire() as conn:
         await conn.fetchrow(
             SQL_INSERT,
@@ -215,9 +230,11 @@ async def _insert_item(pool, text: str, lang: str, url: str) -> str:
             now,
             now,
             labels,
-            "good",
+            verdict.quality,
             content_hash,
             "Test",
+            verdict.gate,
+            verdict.ruleset,
         )
     return item_id
 
@@ -255,7 +272,8 @@ async def test_translation_chinese(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_A["zh"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -283,7 +301,8 @@ async def test_translation_russian(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_B["ru"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -311,7 +330,8 @@ async def test_translation_hindi(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_A["hi"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -339,7 +359,8 @@ async def test_translation_bengali(pool) -> tuple[dict, str | None]:
     item = NARRATIVE_B["bn"]
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(item["text"], item["lang"])
+        result = translate_to_english(item["text"], item["lang"])
+        translated = result.text if result else None
         elapsed = time.monotonic() - t0
 
         if translated is None:
@@ -446,7 +467,8 @@ async def test_yake_on_translated(pool) -> tuple[dict, str | None]:
 
     t0 = time.monotonic()
     try:
-        translated = translate_to_english(NARRATIVE_A["zh"]["text"], "zh")
+        result = translate_to_english(NARRATIVE_A["zh"]["text"], "zh")
+        translated = result.text if result else None
         if translated is None:
             return _result(
                 "yake_on_translated", False, "translation returned None", time.monotonic() - t0
@@ -614,11 +636,11 @@ async def test_cross_language_clustering(pool) -> tuple[dict, list[str]]:
 
 
 async def main():
-    import asyncpg
     from anveshak.analyst.embeddings import load_encoder
 
     # Load models at startup (same as production worker)
     from anveshak.analyst.nlp import load_models
+    from anveshak.db import create_db_pool
 
     load_models()
     load_encoder()
@@ -626,7 +648,7 @@ async def main():
     postgres_url = os.environ.get(
         "POSTGRES_URL", "postgresql://anveshak:anveshak@postgres:5432/anveshak"
     )
-    pool = await asyncpg.create_pool(postgres_url, min_size=1, max_size=3)
+    pool = await create_db_pool(postgres_url, min_size=1, max_size=3)
 
     await _setup(pool)
 

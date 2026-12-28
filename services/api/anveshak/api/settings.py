@@ -20,6 +20,59 @@ class Settings(BaseSettings):
     ollama_keep_alive: str = "5m"  # see hardware.md
     llm_max_tokens: int = 2048
 
+    # Sentiment Timeline — issue #29.
+    # Daily buckets up to this range, weekly beyond it. A movement running
+    # for months is unreadable at daily resolution.
+    timeline_daily_bucket_max_days: int = 90
+    # Platforms whose search window bounds how far back the chart reaches.
+    # Before a constrained platform's earliest item, absence is a data gap
+    # rather than silence, and the chart says so.
+    timeline_constrained_platforms: list[str] = ["twitter", "instagram"]
+
+    # Situation detail - issue #63, ADR 0008. The same SITUATION_BINDING_WEIGHTS
+    # and SITUATION_BINDING_THRESHOLD the analyst worker binds on, read here to
+    # show which shared identifiers took part in the join, and which of them
+    # bind on their own. A type with no weight, such as a spaCy PERSON, never
+    # binds, so it is never shown. The defaults must match the analyst's; a
+    # unit test holds them equal.
+    situation_binding_threshold: float = 1.0
+    situation_binding_weights: dict[str, float] = {
+        "UPI": 1.0,
+        "PHONE_IN": 1.0,
+        "PHONE_INTL": 1.0,
+        "CRYPTO_BTC": 1.0,
+        "CRYPTO_ETH": 1.0,
+        "CRYPTO_TRC20": 1.0,
+        "TELEGRAM_HANDLE": 1.0,
+        "BANK_ACCOUNT": 1.0,
+        "EMAIL": 0.6,
+        "PAN": 0.6,
+        "GSTIN": 0.6,
+        "UDYAM": 0.6,
+        "SEBI_REG": 0.6,
+        "X_HANDLE": 0.15,
+        "INSTAGRAM_HANDLE": 0.15,
+        "FACEBOOK_HANDLE": 0.15,
+        "URL_DOMAIN": 0.2,
+        "IFSC": 0.15,
+    }
+
+    # Situation Phase - issue #64. Two windows, never one, because a single
+    # window silently forces the smaller-delta direction. A Situation with no
+    # signal and no member content published inside the quiet window is
+    # quiet. It is resurgent when new convergence follows a silence longer
+    # than the resurgent window, which must be at least the quiet window, so
+    # nothing resurges that was never quiet; an invariant test holds this.
+    situation_quiet_window_days: int = 14
+    situation_resurgent_window_days: int = 28
+
+    # Key Identifiers - issue #78. An identifier one news source (rss, web)
+    # repeats on at least this many of its items in a topic is site chrome,
+    # such as a shop link, a sponsored ad or a contact email, and that
+    # source's mentions of it are left out of Key Identifiers. Payment
+    # identifiers are never treated as chrome.
+    identifier_boilerplate_min_items: int = 10
+
     # JWT Auth
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

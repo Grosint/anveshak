@@ -16,7 +16,6 @@ Run with:
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from datetime import UTC, datetime
 
@@ -25,7 +24,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +48,7 @@ def _similar_embedding(base: list[float], seed: int, noise: float = 0.02) -> lis
 
 
 async def _insert_content(
-    pool, topic_id, source_id, text, embedding, language="en", labels_json=LABELS_JSON
+    pool, topic_id, source_id, text, embedding, language="en", labels=TEST_LABELS
 ):
     """Insert content_item with embedding. Returns item_id."""
     from tests.conftest import insert_content_item
@@ -66,7 +65,7 @@ async def _insert_content(
     )
 
 
-async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding, labels_str):
+async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding, labels):
     """Insert content_item with custom labels JSON (for sentiment/keywords)."""
     item_id = str(uuid.uuid4())
     now = datetime.now(UTC)
@@ -79,8 +78,8 @@ async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding
             """INSERT INTO content_items (
                 id, topic_id, source_id, raw_text, clean_text, language,
                 content_hash, url, captured_at, credibility_score_at_capture,
-                embedding, created_at, updated_at, labels, org_id
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15)
+                embedding, created_at, updated_at, labels, org_id, content_quality, quality_gate, quality_ruleset
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::vector,$12,$13,$14,$15, 'good', 'passed', 'test:fixture')
             ON CONFLICT(content_hash) DO NOTHING""",
             item_id,
             topic_id,
@@ -95,7 +94,7 @@ async def _insert_content_with_labels(pool, topic_id, source_id, text, embedding
             embedding_str,
             now,
             now,
-            labels_str,
+            labels,
             "org-integration-test",
         )
     return item_id
@@ -197,7 +196,7 @@ class TestCrossVerifyBackfilled:
                 centroid_str,
                 2,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
             # Assign items to the cluster
             await conn.execute(
@@ -279,7 +278,7 @@ class TestBackfillAPIEntities:
                 "Xi Jinping",
                 0.92,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
 
         # Backfill to Topic B
@@ -322,14 +321,12 @@ class TestBackfillAPISentimentTrend:
         source = await make_source(name="Source", platform="web")
 
         # Topic B's own items: positive sentiment
-        positive_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "sentiment": {"compound": 0.5},
-            }
-        )
+        positive_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "sentiment": {"compound": 0.5},
+        }
         for i in range(2):
             await _insert_content_with_labels(
                 db_pool,
@@ -337,18 +334,16 @@ class TestBackfillAPISentimentTrend:
                 source,
                 f"Positive development at border region edition {i} unique text {uuid.uuid4().hex[:8]}",
                 embedding=_random_embedding(seed=711 + i),
-                labels_str=positive_labels,
+                labels=positive_labels,
             )
 
         # Topic A's items: negative sentiment, backfilled to Topic B
-        negative_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "sentiment": {"compound": -0.8},
-            }
-        )
+        negative_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "sentiment": {"compound": -0.8},
+        }
         for i in range(2):
             item_id = await _insert_content_with_labels(
                 db_pool,
@@ -356,7 +351,7 @@ class TestBackfillAPISentimentTrend:
                 source,
                 f"Negative incident at border region edition {i} unique text {uuid.uuid4().hex[:8]}",
                 embedding=_random_embedding(seed=721 + i),
-                labels_str=negative_labels,
+                labels=negative_labels,
             )
             await _backfill_item(db_pool, topic_b, item_id)
 
@@ -403,39 +398,35 @@ class TestBackfillAPITrendingKeywords:
         source = await make_source(name="Source", platform="web")
 
         # Topic B's own item with keyword 'border'
-        owned_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "keywords": ["border", "patrol"],
-            }
-        )
+        owned_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "keywords": ["border", "patrol"],
+        }
         await _insert_content_with_labels(
             db_pool,
             topic_b,
             source,
             f"Border patrol activities increased significantly {uuid.uuid4().hex[:8]}",
             embedding=_random_embedding(seed=730),
-            labels_str=owned_labels,
+            labels=owned_labels,
         )
 
         # Backfilled item with keywords 'LAC', 'PLA'
-        backfill_labels = json.dumps(
-            {
-                "classification": "OPEN",
-                "domain": "osint",
-                "owner_org": "anveshak",
-                "keywords": ["LAC", "PLA"],
-            }
-        )
+        backfill_labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "keywords": ["LAC", "PLA"],
+        }
         item_id = await _insert_content_with_labels(
             db_pool,
             topic_a,
             source,
             f"PLA forces observed near LAC in eastern sector {uuid.uuid4().hex[:8]}",
             embedding=_random_embedding(seed=731),
-            labels_str=backfill_labels,
+            labels=backfill_labels,
         )
         await _backfill_item(db_pool, topic_b, item_id)
 
@@ -484,7 +475,8 @@ class TestScraperToAnalystSeam:
         emb = _random_embedding(seed=800)
         embedding_str = "[" + ",".join(f"{x:.8f}" for x in emb) + "]"
 
-        # Insert using scraper's exact SQL (17 params including content_quality, clean_hash, title, org_id)
+        # Insert using scraper's exact SQL (20 params: the verdict, clean_hash,
+        # title, org_id, published_at)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
                 SQL_INSERT_CONTENT,
@@ -500,11 +492,14 @@ class TestScraperToAnalystSeam:
                 80.0,  # $10: credibility_score_at_capture
                 now,  # $11: created_at
                 now,  # $12: updated_at
-                LABELS_JSON,  # $13: labels
+                TEST_LABELS,  # $13: labels
                 "good",  # $14: content_quality
-                clean_hash,  # $15: clean_hash
-                "Test Article",  # $16: title
-                "org-integration-test",  # $17: org_id
+                "passed",  # $15: quality_gate
+                "test:fixture",  # $16: quality_ruleset
+                clean_hash,  # $17: clean_hash
+                "Test Article",  # $18: title
+                "org-integration-test",  # $19: org_id
+                None,  # $20: published_at - a crawled page states none
             )
             assert result is not None, "Scraper INSERT returned nothing (content_hash conflict?)"
 
@@ -566,11 +561,17 @@ class TestSocialToAnalystSeam:
         text = f"Telegram message about LAC activity {uuid.uuid4().hex[:8]}"
         clean_text = text.lower().strip()
         content_hash = hashlib.sha256(clean_text.encode()).hexdigest()
-        labels = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak","adapter_id":"telegram-v1"}'
+        labels = {
+            "classification": "OPEN",
+            "domain": "osint",
+            "owner_org": "anveshak",
+            "adapter_id": "telegram-v1",
+        }
         emb = _random_embedding(seed=810)
         embedding_str = "[" + ",".join(f"{x:.8f}" for x in emb) + "]"
 
-        # Insert using social's exact SQL (16 params — includes forwarded_from + org_id)
+        # Insert using social's exact SQL (20 params: forwarded_from, org_id,
+        # published_at, the verdict)
         async with db_pool.acquire() as conn:
             result = await conn.fetchrow(
                 SOCIAL_INSERT,
@@ -590,6 +591,10 @@ class TestSocialToAnalystSeam:
                 None,  # $14: forwarded_from_channel_id
                 None,  # $15: forwarded_from_channel_name
                 "org-integration-test",  # $16: org_id
+                None,  # $17: published_at — this fixture states none
+                "good",  # $18: content_quality
+                "passed",  # $19: quality_gate
+                "test:fixture",  # $20: quality_ruleset
             )
             assert result is not None, "Social INSERT returned nothing"
 

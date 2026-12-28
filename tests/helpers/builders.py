@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+TEST_LABELS = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 class ContentItemBuilder:
@@ -87,8 +87,8 @@ class ContentItemBuilder:
                     id, topic_id, source_id, raw_text, clean_text, language,
                     content_hash, url, captured_at, credibility_score_at_capture,
                     {embedding_col}narrative_cluster_id,
-                    created_at, updated_at, labels
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14)
+                    created_at, updated_at, labels, content_quality, quality_gate, quality_ruleset
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,{embedding_val}$11,$12,$13,$14, 'good', 'passed', 'test:fixture')
                 ON CONFLICT(content_hash) DO NOTHING
                 """,
                 data["id"],
@@ -104,7 +104,7 @@ class ContentItemBuilder:
                 data["narrative_cluster_id"],
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return data["id"]
 
@@ -154,7 +154,7 @@ class SourceBuilder:
                 self._score,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return source_id
 
@@ -198,6 +198,6 @@ class TopicBuilder:
                 self._status,
                 now,
                 now,
-                LABELS_JSON,
+                TEST_LABELS,
             )
         return topic_id

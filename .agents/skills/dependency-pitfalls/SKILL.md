@@ -14,6 +14,13 @@ description: "Library pitfalls and uv workspace structure. Covers the asyncpg JS
   Safe: `json.loads(val) if isinstance(val, str) else val`.
   See: `.agents/skills/learned/references/asyncpg-jsonb-codec-shared-pool.md`
 
+## crawl4ai Import Loads .env
+
+- `import crawl4ai` calls `load_dotenv()`, copying the developer's `.env` into `os.environ` for the rest of the test session.
+  Order-dependent failures follow in any test that reads settings. A clean worktree has no `.env` and hides it.
+  Wrap the import in `patch.dict(os.environ)` in tests; keep production imports lazy.
+  See: `.agents/skills/learned/references/crawl4ai-import-loads-dotenv.md`
+
 ## Jinja2 None vs Missing
 
 - `.get(key, default)` returns `None` when key exists w/ None value — NOT the default.

@@ -138,6 +138,8 @@ class TestIdentifierClusterLoopCallsBuildClusters:
                 [{"id": "topic-1"}],
                 # Second call: unclustered identifiers for topic-1
                 fake_entity_rows,
+                # Third call: clusters that already hold these identifiers
+                [],
             ]
         )
         conn.fetchrow = AsyncMock(return_value={"id": "cluster-1"})
@@ -168,3 +170,64 @@ class TestIdentifierClusterLoopCallsBuildClusters:
         identifiers = call_args.args[0]
         assert len(identifiers) == 2
         assert all(hasattr(i, "identifier_type") for i in identifiers)
+
+
+@pytest.mark.unit
+class TestIdentifierInputIsGated:
+    """Identifiers come only from items the topic considers in scope (rule 13)."""
+
+    def test_reads_the_topic_items_through_the_shared_helper(self):
+        from anveshak.analyst.clustering import topic_items_predicate
+        from anveshak.analyst.scheduler import SQL_UNCLUSTERED_IDENTIFIERS
+
+        assert topic_items_predicate("$1") in SQL_UNCLUSTERED_IDENTIFIERS
+        assert "ci.topic_id = $1" not in SQL_UNCLUSTERED_IDENTIFIERS
+        assert "$1 AS topic_id" in SQL_UNCLUSTERED_IDENTIFIERS
+        assert "ic.topic_id = $1" in SQL_UNCLUSTERED_IDENTIFIERS
+
+    def test_never_reads_another_organisations_item(self):
+        """Backfill links by embedding alone, so the input itself must stay in the org."""
+        from anveshak.analyst.scheduler import SQL_UNCLUSTERED_IDENTIFIERS
+
+        assert "ci.org_id = t.org_id" in SQL_UNCLUSTERED_IDENTIFIERS
+
+    def test_applies_the_cluster_eligibility_gate(self):
+        from anveshak.analyst.clustering import cluster_eligible_predicate
+        from anveshak.analyst.scheduler import SQL_UNCLUSTERED_IDENTIFIERS
+
+        assert (
+            cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $3)")
+            in SQL_UNCLUSTERED_IDENTIFIERS
+        )
+
+    def test_recount_counts_eligible_items_only(self):
+        from anveshak.analyst.clustering import cluster_eligible_predicate
+        from anveshak.analyst.scheduler import SQL_RECOUNT_IDENTIFIER_CLUSTER
+
+        assert (
+            cluster_eligible_predicate("COALESCE(t.topic_relevance_threshold, $4)")
+            in SQL_RECOUNT_IDENTIFIER_CLUSTER
+        )
+
+    @pytest.mark.asyncio
+    async def test_passes_the_default_relevance_threshold(self):
+        from anveshak.analyst.scheduler import (
+            SQL_UNCLUSTERED_IDENTIFIERS,
+            _run_identifier_cluster_cycle,
+        )
+        from anveshak.analyst.settings import settings
+
+        conn = AsyncMock()
+        conn.fetch = AsyncMock(side_effect=[[{"id": "topic-1"}], []])
+        acq = AsyncMock()
+        acq.__aenter__ = AsyncMock(return_value=conn)
+        acq.__aexit__ = AsyncMock(return_value=False)
+        pool = AsyncMock()
+        pool.acquire = MagicMock(return_value=acq)
+
+        await _run_identifier_cluster_cycle(pool)
+
+        sql, *args = conn.fetch.call_args_list[1].args
+        assert sql == SQL_UNCLUSTERED_IDENTIFIERS
+        assert args[0] == "topic-1"
+        assert args[2] == settings.topic_relevance_threshold

@@ -6,13 +6,15 @@ for citizen-forwarded scam messages.
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Optional
 
 from anveshak.db import DBConnection
+from anveshak.quality import ContentOrigin, classify
+
+from ..metrics import content_quality_verdicts_total
 
 # ---------------------------------------------------------------------------
 # SQL constants
@@ -49,25 +51,24 @@ SQL_INSERT_TIPLINE_CONTENT = """
     INSERT INTO content_items (
         id, topic_id, source_id, raw_text, clean_text, language,
         content_hash, url, captured_at, credibility_score_at_capture,
-        created_at, updated_at, labels, org_id
+        created_at, updated_at, labels, org_id,
+        content_quality, quality_gate, quality_ruleset
     )
-    VALUES ($1, $2, $3, $4, $5, 'en', $6, $7, $8, $9, $10, $11, $12, $13)
+    VALUES ($1, $2, $3, $4, $5, 'en', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
     ON CONFLICT(content_hash) DO NOTHING
     RETURNING id
 """
 
 
-def _build_labels(source_phone: str | None, forwarded_from: str | None) -> str:
-    """Build labels JSON safely — no user input in format strings."""
-    return json.dumps(
-        {
-            "classification": "OPEN",
-            "domain": "tipline",
-            "owner_org": "anveshak",
-            "source_phone": source_phone or "",
-            "forwarded_from": forwarded_from or "",
-        }
-    )
+def _build_labels(source_phone: str | None, forwarded_from: str | None) -> dict[str, str]:
+    """Build the labels object. The pool's codec serialises it (ADR 0012)."""
+    return {
+        "classification": "OPEN",
+        "domain": "tipline",
+        "owner_org": "anveshak",
+        "source_phone": source_phone or "",
+        "forwarded_from": forwarded_from or "",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +109,7 @@ async def get_or_create_tipline_source(
     # Create tipline source for this org
     now = datetime.now(UTC)
     source_id = str(uuid.uuid4())
-    labels = '{"classification":"OPEN","domain":"tipline","owner_org":"anveshak"}'
+    labels = {"classification": "OPEN", "domain": "tipline", "owner_org": "anveshak"}
     row = await conn.fetchrow(
         SQL_CREATE_TIPLINE_SOURCE,
         source_id,
@@ -150,6 +151,9 @@ async def insert_tipline_content(
     clean_text = re.sub(r"\s+", " ", raw_text.lower()).strip()
     now = datetime.now(UTC)
     labels = _build_labels(source_phone, forwarded_from)
+    # A tip is sent on purpose by a person, and a short one is still a tip.
+    # It is classified, so the exemption is recorded, not filtered (ADR 0011).
+    verdict = classify(raw_text, clean_text, origin=ContentOrigin.TIPLINE)
 
     row = await conn.fetchrow(
         SQL_INSERT_TIPLINE_CONTENT,
@@ -166,7 +170,11 @@ async def insert_tipline_content(
         now,  # updated_at
         labels,
         org_id,
+        verdict.quality,
+        verdict.gate,
+        verdict.ruleset,
     )
     if row is None:
         return None
+    content_quality_verdicts_total.labels(origin=ContentOrigin.TIPLINE, gate=verdict.gate).inc()
     return dict(row)

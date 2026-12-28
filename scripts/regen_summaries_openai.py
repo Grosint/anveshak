@@ -13,8 +13,8 @@ import asyncio
 import json
 import os
 
-import asyncpg
 import structlog
+from anveshak.db import create_db_pool
 from openai import AsyncOpenAI
 
 log = structlog.get_logger(__name__)
@@ -98,7 +98,7 @@ async def main():
     )
 
     client = AsyncOpenAI(api_key=api_key)
-    pool = await asyncpg.create_pool(postgres_url, min_size=2, max_size=5)
+    pool = await create_db_pool(postgres_url, min_size=2, max_size=5)
 
     async with pool.acquire() as conn:
         clusters = await conn.fetch(SQL_ALL_CLUSTERS)

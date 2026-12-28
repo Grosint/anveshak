@@ -123,6 +123,9 @@ class TestAnalyseContentUsesDBTemplates:
             "topic_keywords": ["fraud", "scam"],
             "topic_relevance_threshold": None,
             "platform": "telegram",
+            "content_quality": "good",
+            "quality_gate": "passed",
+            "already_analysed": False,
         }
 
         conn = AsyncMock()
@@ -140,7 +143,6 @@ class TestAnalyseContentUsesDBTemplates:
         pool.acquire = MagicMock(return_value=acq)
 
         with (
-            patch(f"{_JOBS}.is_quality_content", return_value=(True, "passed")),
             patch(f"{_JOBS}.detect_language", return_value="en"),
             patch(f"{_JOBS}.needs_translation", return_value=False),
             patch(f"{_JOBS}.is_model_loaded", return_value=True),
@@ -156,7 +158,7 @@ class TestAnalyseContentUsesDBTemplates:
             ),
             patch(f"{_JOBS}.extract_keywords", return_value=[]),
             patch(f"{_JOBS}.compute_entity_minhash", return_value=None),
-            patch(f"{_JOBS}.extract_identifiers", return_value=[]),
+            patch(f"{_JOBS}.extract_identifiers_from", return_value=[]),
             patch(f"{_JOBS}.match_templates", return_value=None),
             patch(
                 f"{_JOBS}.load_templates_for_topic", new_callable=AsyncMock, return_value=[]

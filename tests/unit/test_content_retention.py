@@ -83,10 +83,8 @@ class TestArchiveFormat:
                 "url": "https://example.com/1",
                 "captured_at": datetime(2026, 4, 15, tzinfo=UTC),
                 "content_hash": "abc123",
-                "labels": '{"sentiment": {"compound": 0.5}}',
-                "entities": json.dumps(
-                    [{"entity_type": "ORG", "entity_text": "PLA", "confidence": 0.95}]
-                ),
+                "labels": {"sentiment": {"compound": 0.5}},
+                "entities": [{"entity_type": "ORG", "entity_text": "PLA", "confidence": 0.95}],
             },
             {
                 "id": "item-2",
@@ -97,8 +95,8 @@ class TestArchiveFormat:
                 "url": "https://example.com/2",
                 "captured_at": datetime(2026, 4, 16, tzinfo=UTC),
                 "content_hash": "def456",
-                "labels": "{}",
-                "entities": json.dumps([]),
+                "labels": {},
+                "entities": [],
             },
         ]
 
@@ -145,7 +143,7 @@ class TestArchiveThenDelete:
                 "url": "https://x.com/1",
                 "captured_at": datetime(2026, 4, 15, tzinfo=UTC),
                 "content_hash": "h1",
-                "labels": "{}",
+                "labels": {},
                 "entities": "[]",
             },
             {
@@ -157,7 +155,7 @@ class TestArchiveThenDelete:
                 "url": "https://x.com/2",
                 "captured_at": datetime(2026, 4, 16, tzinfo=UTC),
                 "content_hash": "h2",
-                "labels": "{}",
+                "labels": {},
                 "entities": "[]",
             },
         ]
@@ -198,7 +196,7 @@ class TestArchiveThenDelete:
                 "url": "https://x.com/1",
                 "captured_at": datetime(2026, 4, 15, tzinfo=UTC),
                 "content_hash": "h1",
-                "labels": "{}",
+                "labels": {},
                 "entities": "[]",
             },
         ]

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/auth'
 
 // ── Animated brand mark ───────────────────────────────────────────────────────
 // Inline SVG so CSS animations (radar-scan dots, inner-ring breathe, amber
@@ -83,7 +83,8 @@ export default function Login() {
         { username, password },
       )
       login(data.access_token)
-      navigate('/topics', { replace: true })
+      // The home route picks the landing page for the signed-in role.
+      navigate('/', { replace: true })
     } catch (err: unknown) {
       if (axios.isAxiosError(err) && err.response?.status === 401) {
         setError('Invalid username or password.')
@@ -96,7 +97,7 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0C1018] overflow-hidden relative">
+    <div className="min-h-full flex flex-col bg-[#0C1018] overflow-hidden relative">
 
       {/* ── Intelligence scan line ─────────────────────────────────────────── */}
       <div className="scan-line" aria-hidden />
@@ -220,7 +221,7 @@ export default function Login() {
             </div>
 
             {/* ── Form ── */}
-            <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+            <form onSubmit={(e) => { void handleSubmit(e) }} className="space-y-5" noValidate>
 
               {/* Username */}
               <div>

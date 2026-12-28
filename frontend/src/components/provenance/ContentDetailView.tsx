@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { provenanceApi } from '../../api/provenance'
-import { useProvenance } from '../../contexts/ProvenanceContext'
+import { useProvenance } from '../../contexts/provenance'
 import { Spinner } from '../ui/Spinner'
 import { Badge } from '../ui/Badge'
+import { isHandleIdentifier } from '../../lib/domain'
 import { EmptyState } from '../ui/EmptyState'
 import { CredibilityBadge } from '../content/CredibilityBadge'
 import { PlatformBadge } from '../content/PlatformBadge'
@@ -116,7 +117,20 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
               <button
                 key={i}
                 className="text-[10px] font-mono text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-md px-2 py-0.5 hover:bg-amber-500/20 transition-colors"
-                onClick={() => push({ entityType: 'identifier', entityId: id.entity_text, topicId, label: id.entity_text })}
+                onClick={() =>
+                  push(
+                    isHandleIdentifier(id.entity_type)
+                      ? {
+                          // A handle names an account, so the trail continues
+                          // into that account's public content. #35.
+                          entityType: 'actor',
+                          entityId: id.entity_text,
+                          topicId,
+                          label: id.entity_text,
+                        }
+                      : { entityType: 'identifier', entityId: id.entity_text, topicId, label: id.entity_text },
+                  )
+                }
               >
                 <span className="text-[8px] text-text-muted mr-1">{id.entity_type}</span>
                 {id.entity_text}
@@ -162,8 +176,17 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
           <div className="space-y-3">
             {data.vision_results.map((vr, i) => (
               <div key={i} className="space-y-2">
-                {vr.deepfake_score != null && (
+                {vr.deepfake_score != null ? (
                   <DeepfakeMeter score={vr.deepfake_score} modelName={vr.deepfake_model} />
+                ) : (
+                  /* A null score means the model did not run, which is not the
+                     same as a clean asset. Rendering nothing here left the two
+                     indistinguishable: the analyst saw object detections and no
+                     manipulation row, and read that as "checked and fine". */
+                  <p className="text-[10px] text-signal-med">
+                    Manipulation not scored. The model did not run on this asset, so this is
+                    absence of a result and not a low score.
+                  </p>
                 )}
                 {vr.yolo_detections && vr.yolo_detections.length > 0 && (
                   <div className="flex flex-wrap gap-1">
@@ -174,11 +197,16 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
                     ))}
                   </div>
                 )}
-                {vr.clip_labels && Object.keys(vr.clip_labels).length > 0 && (
+                {/* clip_labels is an array of {label, score}: see
+                    _aggregate_clip_frames and clip.to_jsonb in the vision
+                    service. Reading it with Object.entries treated the array
+                    indices as labels and the objects as scores, which rendered
+                    "0 NaN%" for every category. */}
+                {vr.clip_labels && vr.clip_labels.length > 0 && (
                   <div className="flex flex-wrap gap-1">
-                    {Object.entries(vr.clip_labels).sort(([, a], [, b]) => b - a).map(([label, score]) => (
-                      <span key={label} className="text-[9px] text-text-secondary bg-white/[0.04] border border-white/[0.08] rounded px-1.5 py-0.5">
-                        {label.replace(/_/g, ' ')} {Math.round(score * 100)}%
+                    {[...vr.clip_labels].sort((a, b) => b.score - a.score).map((cl) => (
+                      <span key={cl.label} className="text-[9px] text-text-secondary bg-white/[0.04] border border-white/[0.08] rounded px-1.5 py-0.5">
+                        {cl.label.replace(/_/g, ' ')} {Math.round(cl.score * 100)}%
                       </span>
                     ))}
                   </div>
@@ -199,7 +227,9 @@ export default function ContentDetailView({ contentId }: ContentDetailViewProps)
       <div className="px-4 py-3">
         <h3 className="text-[10px] font-bold text-text-muted uppercase tracking-widest mb-2">Content</h3>
         <div className="text-[11px] text-text-secondary/80 leading-relaxed whitespace-pre-wrap max-h-[30vh] overflow-y-auto">
-          {displayText.length > 2000 ? displayText.slice(0, 2000) + '…' : displayText}
+          {/* The whole text: the box scrolls, so a long article is read in
+              place rather than cut off with no way to read on. */}
+          {displayText}
         </div>
       </div>
     </div>

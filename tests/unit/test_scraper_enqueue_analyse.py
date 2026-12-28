@@ -14,18 +14,42 @@ pytest.mark.unit — no external dependencies, no DB, no network.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from anveshak.jobs import analyse_content_job_id
+from anveshak.scraper.fetch import FetchedArticle
 
 # asyncio_mode = "auto" in pyproject.toml already marks the async tests here.
 # An explicit asyncio mark also lands on the sync ones and emits a PytestWarning.
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("scraper_health_writes")]
+
+# The rest of a fetched article. The writers store a page body only past
+# scraper_page_body_min_chars, so a one-line body is refused before the
+# behaviour a test is about.
+_ARTICLE_TAIL = (
+    "Officials said the investigation would continue through the week, and that "
+    "statements from witnesses at the scene had been recorded by the local police. "
+    "A detailed report is expected to be submitted to the district administration."
+)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _yields(items: list) -> Callable[..., AsyncIterator]:
+    """Stand in for iter_rss_items: each call streams items, one at a time."""
+
+    async def _stream(
+        feed_url: str, *, limiter: object = None, stored_lookup: object = None
+    ) -> AsyncIterator:
+        for item in items:
+            yield item
+
+    return _stream
 
 
 def _make_fake_record(mapping: dict):
@@ -61,21 +85,21 @@ def _make_source(source_id="src-1", url="https://example.com/article", cred=80.0
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("scrape_direct_article_mode")
 class TestScrapeTopicEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     async def test_enqueues_analyse_content_on_new_insert(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """scrape_topic must call redis.enqueue_job('analyse_content', id)
         for every newly inserted content item."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Article content long enough to process in the pipeline."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Article content long enough to process in the pipeline. " + _ARTICLE_TAIL,
+            html=None,
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -100,22 +124,21 @@ class TestScrapeTopicEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "content-item-1",
+            _job_id=analyse_content_job_id("content-item-1"),
             _queue_name="arq:analyst",
         )
 
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     async def test_does_not_enqueue_on_dedup_hit(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """When ON CONFLICT DO NOTHING fires (dedup), no enqueue should happen."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Duplicate content already in DB."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Duplicate content already in DB. " + _ARTICLE_TAIL, html=None
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -142,19 +165,17 @@ class TestScrapeTopicEnqueuesAnalyse:
                 "analyse_content enqueued on dedup hit — should be skipped"
             )
 
-    @patch("anveshak.scraper.jobs.fetch_url", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
+    @patch("anveshak.scraper.jobs.fetch_article", new_callable=AsyncMock)
     async def test_enqueue_failure_does_not_crash_scraper(
         self,
-        mock_crawler,
         mock_fetch_url,
     ):
         """If enqueue_job raises, the scraper should not crash — log and continue."""
         from anveshak.scraper.jobs import scrape_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(side_effect=RuntimeError("no browser"))
-        mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_url.return_value = "Content that triggers an enqueue failure scenario."
+        mock_fetch_url.return_value = FetchedArticle(
+            text="Content that triggers an enqueue failure scenario. " + _ARTICLE_TAIL, html=None
+        )
 
         source = _make_source()
         mock_conn = AsyncMock()
@@ -185,17 +206,18 @@ class TestScrapeTopicEnqueuesAnalyse:
 
 
 class TestRSSEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_rss_items", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.iter_rss_items")
     async def test_enqueues_analyse_content_for_rss_item(self, mock_fetch_rss):
         """poll_rss_sources must enqueue analyse_content for each new RSS item."""
         from anveshak.scraper.jobs import poll_rss_sources
+        from anveshak.scraper.rss import RssItem
 
-        rss_item = MagicMock()
-        rss_item.raw_text = "RSS article content that is long enough to be real."
-        rss_item.url = "https://feeds.example.com/article-1"
-        rss_item.title = "Test Article"
-        rss_item.published_at = None
-        mock_fetch_rss.return_value = [rss_item]
+        rss_item = RssItem(
+            raw_text="RSS article content that is long enough to be real.",
+            url="https://feeds.example.com/article-1",
+            title="Test Article",
+        )
+        mock_fetch_rss.side_effect = _yields([rss_item])
 
         source = _make_source(url="https://feeds.example.com/rss")
         mock_conn = AsyncMock()
@@ -216,6 +238,7 @@ class TestRSSEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "rss-item-1",
+            _job_id=analyse_content_job_id("rss-item-1"),
             _queue_name="arq:analyst",
         )
 
@@ -226,8 +249,8 @@ class TestRSSEnqueuesAnalyse:
 
 
 class TestDarkwebEnqueuesAnalyse:
-    @patch("anveshak.scraper.jobs.fetch_url_via_tor", new_callable=AsyncMock)
-    @patch("anveshak.scraper.jobs.create_shared_crawler")
+    @patch("anveshak.scraper.jobs.fetch_article_via_tor", new_callable=AsyncMock)
+    @patch("anveshak.scraper.jobs.create_tor_crawler")
     async def test_enqueues_analyse_content_for_darkweb_item(
         self,
         mock_crawler,
@@ -236,9 +259,13 @@ class TestDarkwebEnqueuesAnalyse:
         """scrape_darkweb_topic must enqueue analyse_content for each new item."""
         from anveshak.scraper.jobs import scrape_darkweb_topic
 
-        mock_crawler.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
+        # scrape_darkweb_topic opens create_tor_crawler, not create_crawler.
+        # Patching the wrong name let the job fall through to a real browser launch.
+        mock_crawler.return_value.__aenter__ = AsyncMock(return_value=(MagicMock(), MagicMock()))
         mock_crawler.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_fetch_tor.return_value = "Dark web content extracted from onion site."
+        mock_fetch_tor.return_value = FetchedArticle(
+            text="Dark web content extracted from onion site. " + _ARTICLE_TAIL, html=None
+        )
 
         source = _make_source(url="http://example.onion/page")
         mock_conn = AsyncMock()
@@ -262,5 +289,6 @@ class TestDarkwebEnqueuesAnalyse:
         mock_redis.enqueue_job.assert_any_call(
             "analyse_content",
             "dw-item-1",
+            _job_id=analyse_content_job_id("dw-item-1"),
             _queue_name="arq:analyst",
         )

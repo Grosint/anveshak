@@ -6,29 +6,31 @@ into the database with historical captured_at timestamps preserved.
 
 All benchmark records carry labels: {"benchmark": true} for easy cleanup.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import uuid
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import asyncpg
 import structlog
 import yaml
+from anveshak.quality import classify, origin_for
 
 from .settings import settings
 
 log = structlog.get_logger(__name__)
 
-BENCHMARK_LABELS = json.dumps({
+BENCHMARK_LABELS = {
     "benchmark": True,
     "classification": "OPEN",
     "domain": "benchmark",
     "owner_org": "anveshak",
-})
+}
 BENCHMARK_ORG_ID = "org_benchmark"
 
 # ---------------------------------------------------------------------------
@@ -77,10 +79,11 @@ SQL_INSERT_CONTENT = """
         id, topic_id, source_id, raw_text, clean_text, language,
         content_hash, url, captured_at, credibility_score_at_capture,
         created_at, updated_at, labels,
-        content_quality, clean_hash, title, org_id
+        content_quality, clean_hash, title, org_id,
+        quality_gate, quality_ruleset
     )
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-            $14, $15, $16, $17)
+            $14, $15, $16, $17, $18, $19)
     ON CONFLICT(content_hash) DO NOTHING
     RETURNING id
 """
@@ -223,11 +226,16 @@ async def inject_event(
             offset_from_earliest = (original_captured - event_earliest).total_seconds()
             # Place earliest signal at 5 days ago, preserve relative offsets
             from datetime import timedelta
+
             captured_at = now - timedelta(days=5) + timedelta(seconds=offset_from_earliest)
             source_id = source_ids[src["fixture"]]
             clean_text = fixture["clean_text"]
             clean_hash = _compute_hash(clean_text)
             title = clean_text[:120].split("\n")[0] if clean_text else ""
+            # Curated fixtures are still classified, so a fixture the pipeline
+            # would hide is hidden here too rather than benchmarked as visible.
+            origin = origin_for(src["platform"], has_media=False)
+            verdict = classify(fixture["raw_text"], clean_text, origin=origin)
 
             result = await conn.fetchrow(
                 SQL_INSERT_CONTENT,
@@ -244,10 +252,12 @@ async def inject_event(
                 now,
                 now,
                 BENCHMARK_LABELS,
-                "good",         # content_quality — benchmark fixtures are curated
+                verdict.quality,
                 clean_hash,
                 title,
                 BENCHMARK_ORG_ID,
+                verdict.gate,
+                verdict.ruleset,
             )
             if result:
                 items_inserted += 1

@@ -1,3 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-data
+  namespace: anveshak
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,19 +31,72 @@ spec:
       containers:
         - name: redis
           image: redis:7-alpine
+          # Restates the infra/compose.prod.yml command, since k3s has no
+          # ${VAR} interpolation. tests/unit/test_redis_durability.py keeps the
+          # two equal. noeviction because Redis holds the X monthly read
+          # counter (rule 11) and queued ARQ jobs, both of which carry a TTL
+          # and so are evictable under any LRU policy. The AOF on the PVC
+          # below keeps the counter across a pod restart.
+          # See docs/redis_connection_plan.md section 2.1.
+          #
+          # args, never command. A k8s command replaces the image ENTRYPOINT,
+          # and docker-entrypoint.sh is what chowns /data and drops from root
+          # to the redis user. Compose command replaces only CMD, so args is
+          # the k8s equivalent of the compose block.
+          args:
+            - redis-server
+            - --maxmemory
+            - 320mb
+            - --maxmemory-policy
+            - noeviction
+            - --save
+            - "300"
+            - "10"
+            - --save
+            - "60"
+            - "1000"
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - everysec
+            - --loglevel
+            - notice
+            - --tcp-backlog
+            - "511"
+            - --timeout
+            - "300"
           ports:
             - containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
           resources:
             requests:
               memory: 128Mi
               cpu: 100m
             limits:
               memory: 512Mi
+          # redis-cli exits 0 on an error reply, so a bare ping passes while
+          # Redis answers -LOADING during AOF replay. Match PONG instead.
+          # startupProbe allows 5 minutes of replay before liveness applies.
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
+            periodSeconds: 10
+            failureThreshold: 30
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
-            initialDelaySeconds: 5
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
             periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -q PONG"]
+            periodSeconds: 20
+            failureThreshold: 3
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-data
 ---
 apiVersion: v1
 kind: Service

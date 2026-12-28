@@ -1,17 +1,13 @@
 import api from './client'
 
-export interface PipelineHealth {
+/** Org-scoped KPI counts for the dashboard stat cards. */
+export interface DashboardKpis {
   content_items_total: number
   content_items_embedded: number
   content_items_last_24h: number
   narrative_clusters_total: number
   signals_last_30d: number
   reports_last_30d: number
-  sources_active: number
-  sources_down: number
-  content_items_zh: number
-  content_items_translated: number
-  extracted_entities_zh: number
 }
 
 export interface VectorHealth {
@@ -50,12 +46,10 @@ export interface AnalyticsDashboardData {
   signal_activity_trend: { date: string; new_count: number; ack_count: number; dismissed_count: number }[]
   recent_activity: { type: string; description: string; timestamp: string; topic_name: string | null; subtype: string; resource_id: string }[]
   active_topics: number
+  kpis: DashboardKpis
 }
 
 export const systemApi = {
-  pipelineHealth: () =>
-    api.get<PipelineHealth>('/api/v1/system/pipeline-health').then((r) => r.data),
-
   vectorHealth: () =>
     api.get<VectorHealth>('/api/v1/system/vector-health').then((r) => r.data),
 

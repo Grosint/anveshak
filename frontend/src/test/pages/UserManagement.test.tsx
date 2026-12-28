@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import UserManagement from '../../pages/UserManagement'
@@ -22,15 +22,23 @@ vi.mock('../../api/users', () => ({
 }))
 
 vi.mock('../../contexts/AuthContext', () => ({
+  AuthProvider: ({ children }: any) => children,
+}))
+
+// The signed-in user, swapped per test by the super-admin block below
+const signedIn = vi.hoisted(() => ({
+  current: { sub: 'u1', role: 'admin' as string, exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000 },
+}))
+
+vi.mock('../../contexts/auth', () => ({
   useAuth: () => ({
     isAuthenticated: true,
     login: vi.fn(),
     logout: vi.fn(),
-    user: { sub: 'u1', exp: Date.now() / 1000 + 3600, iat: Date.now() / 1000 },
+    user: signedIn.current,
     token: 'fake-token',
     secondsUntilExpiry: 3600,
   }),
-  AuthProvider: ({ children }: any) => children,
 }))
 
 
@@ -220,5 +228,109 @@ describe('UserManagement page', () => {
 
     // Restore
     vi.mocked(usersApi.list).mockResolvedValue(mockUsers)
+  })
+})
+
+const rowOf = async (username: string) => {
+  const cell = await screen.findByText(username)
+  return cell.closest('tr') as HTMLElement
+}
+
+// -----------------------------------------------------------------
+// Issue #85: the super-admin row, and what nobody may do to their own row
+// -----------------------------------------------------------------
+
+describe('UserManagement with a super-admin', () => {
+  const superAdmin = {
+    id: 'sa', username: 'superadmin@anveshak.local', role: 'super-admin',
+    created_at: '2026-05-01T00:00:00Z', updated_at: '2026-05-01T00:00:00Z',
+  }
+  const original = signedIn.current
+
+  beforeEach(async () => {
+    const { usersApi } = await import('../../api/users')
+    vi.mocked(usersApi.list).mockResolvedValue([...mockUsers, superAdmin] as never)
+    signedIn.current = { ...original, sub: 'sa', role: 'super-admin' }
+  })
+
+  afterEach(async () => {
+    const { usersApi } = await import('../../api/users')
+    vi.mocked(usersApi.list).mockResolvedValue(mockUsers)
+    signedIn.current = original
+  })
+
+  it('chip counts add up to the user total', async () => {
+    renderWithProviders(<UserManagement />)
+    await screen.findByText(/^5 users$/)
+    const chip = screen.getByRole('button', { name: /^Super-admin/ })
+    expect(chip).toHaveTextContent('1')
+    const counts = ['Super-admin', 'Admin', 'Analyst', 'Viewer'].map((label) =>
+      Number(screen.getByRole('button', { name: new RegExp(`^${label}\\s*\\d+$`) }).textContent?.replace(/\D/g, '')),
+    )
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(5)
+  })
+
+  it('filters to the super-admin', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<UserManagement />)
+    await screen.findByText('superadmin@anveshak.local')
+    await user.click(screen.getByRole('button', { name: /^Super-admin/ }))
+    expect(screen.getByText('superadmin@anveshak.local')).toBeInTheDocument()
+    expect(screen.queryByText('analyst1@anveshak.local')).not.toBeInTheDocument()
+  })
+
+  it('gives the super-admin a badge distinct from analyst', async () => {
+    renderWithProviders(<UserManagement />)
+    const superBadge = within(await rowOf('superadmin@anveshak.local')).getByText('super-admin')
+    const analystBadge = within(await rowOf('analyst1@anveshak.local')).getByText('analyst')
+    expect(superBadge.className).not.toBe(analystBadge.className)
+  })
+
+  it('offers no Edit or Delete on a super-admin row', async () => {
+    renderWithProviders(<UserManagement />)
+    const row = await rowOf('superadmin@anveshak.local')
+    expect(within(row).getByRole('button', { name: /edit/i })).toBeDisabled()
+    expect(within(row).getByRole('button', { name: /delete/i })).toBeDisabled()
+  })
+
+  it('still offers Edit and Delete on an organisation user', async () => {
+    renderWithProviders(<UserManagement />)
+    const row = await rowOf('analyst1@anveshak.local')
+    expect(within(row).getByRole('button', { name: /edit/i })).toBeEnabled()
+    expect(within(row).getByRole('button', { name: /delete/i })).toBeEnabled()
+  })
+
+  it('the create modal never offers the super-admin role', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<UserManagement />)
+    await user.click(await screen.findByRole('button', { name: /create user/i }))
+    const select = await screen.findByDisplayValue(/Analyst/i)
+    const values = within(select).getAllByRole('option').map((o) => o.getAttribute('value'))
+    expect(values).not.toContain('super-admin')
+  })
+})
+
+describe('UserManagement own row and Edit dialog', () => {
+  it('offers no Edit or Delete on the signed-in user\'s own row', async () => {
+    renderWithProviders(<UserManagement />)
+    const row = await rowOf('admin@anveshak.local')
+    expect(within(row).getByRole('button', { name: /edit/i })).toBeDisabled()
+    expect(within(row).getByRole('button', { name: /delete/i })).toBeDisabled()
+  })
+
+  it('opens the Edit dialog on the user\'s current role, every time', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<UserManagement />)
+
+    await user.click(within(await rowOf('viewer1@anveshak.local')).getByRole('button', { name: /edit/i }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('combobox')).toHaveValue('viewer')
+    expect(within(dialog).getByRole('button', { name: /save/i })).toBeDisabled()
+
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await user.click(within(await rowOf('analyst1@anveshak.local')).getByRole('button', { name: /edit/i }))
+    expect(within(await screen.findByRole('dialog')).getByRole('combobox')).toHaveValue('analyst')
   })
 })

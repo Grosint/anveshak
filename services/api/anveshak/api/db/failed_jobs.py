@@ -32,7 +32,7 @@ SQL_LIST_FAILED_JOBS = """
     LIMIT $2
 """
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"system","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "system", "owner_org": "anveshak"}
 
 # ---------------------------------------------------------------------------
 # Repository functions
@@ -57,7 +57,7 @@ async def record_failed_job(
         error,
         queue_name,
         datetime.now(UTC),
-        _LABELS_JSON,
+        _LABELS,
     )
 
 

@@ -36,6 +36,7 @@ def _make_adapter(adapter_id: str, platform: str):
     adapter = MagicMock()
     adapter.adapter_id = adapter_id
     adapter.platform = platform
+    adapter.registers_sources = False
 
     async def empty_collect(*args, **kwargs):
         return
@@ -45,11 +46,14 @@ def _make_adapter(adapter_id: str, platform: str):
     return adapter
 
 
-def _make_adapter_yielding(adapter_id: str, platform: str, items: list):
+def _make_adapter_yielding(
+    adapter_id: str, platform: str, items: list, *, registers_sources: bool = False
+):
     """Create a mock adapter that yields the given RawItems."""
     adapter = MagicMock()
     adapter.adapter_id = adapter_id
     adapter.platform = platform
+    adapter.registers_sources = registers_sources
 
     async def yielding_collect(*args, **kwargs):
         for item in items:
@@ -146,3 +150,32 @@ class TestPollSocialTopic:
         inserted = result.get("inserted_by_platform", {})
         assert "reddit" in inserted
         assert "bluesky" in inserted
+
+
+class TestRegistersSourcesPassthrough:
+    """Only an adapter that declares registers_sources may create a source (ADR 0014)."""
+
+    @pytest.mark.parametrize("registers", [True, False])
+    @pytest.mark.asyncio
+    async def test_adapter_flag_reaches_ingest(self, registers):
+        ctx, db_pool, conn = _make_ctx()
+        conn.fetchrow = AsyncMock(
+            return_value={"id": "topic-1", "keywords": ["test"], "org_id": "org-a"}
+        )
+        conn.fetch = AsyncMock(return_value=[])
+        item = MagicMock(url="https://x.com/i/web/status/1")
+        adapter = _make_adapter_yielding(
+            "x-polling-v1", "twitter", [item], registers_sources=registers
+        )
+        ingest = AsyncMock(return_value=True)
+
+        with (
+            patch.dict("anveshak.social.jobs._ADAPTERS", {"x-polling-v1": adapter}, clear=True),
+            patch("anveshak.social.jobs.ingest_raw_item", ingest),
+        ):
+            from anveshak.social.jobs import poll_social_topic
+
+            await poll_social_topic(ctx, "topic-1")
+
+        assert ingest.await_args.kwargs["registers_sources"] is registers
+        assert ingest.await_args.kwargs["org_id"] == "org-a"

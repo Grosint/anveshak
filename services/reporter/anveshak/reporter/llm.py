@@ -3,7 +3,7 @@
 AGENTS.md rules enforced:
 - Rule 5: All LLM calls are async (httpx.AsyncClient).
 - Rule 9: LLM output is parsed through Pydantic (ReportContent) before use.
-- Rule 10: Ollama only — no cloud LLM.
+- Rule 10: local inference by default; cloud is guarded by ADR 0002.
 - Rule 2: ReportContent carries mandatory labels field.
 """
 
@@ -13,8 +13,8 @@ import json
 import re
 from typing import Any
 
-import httpx
 import structlog
+from anveshak.llm import CloudProviderRefusedError, LLMOutputTruncatedError, generate
 from anveshak.models.base import Labels
 from pydantic import BaseModel, ConfigDict
 
@@ -160,17 +160,21 @@ async def call_ollama(
     host: str,
     timeout: int,
 ) -> str:
-    """POST to Ollama /api/generate and return the response string.
+    """Generate a completion from the resolved provider.
 
-    Uses httpx.AsyncClient — never blocks the event loop.
-    AGENTS.md rule 10: host must be internal Docker network.
+    Routes through the SDK provider abstraction rather than calling Ollama
+    directly, so swapping local for cloud is configuration. The default
+    resolution is local, and a production environment refuses cloud outright.
+    See ADR 0002.
+
+    AGENTS.md rule 10 still holds: the local host is the internal network.
     """
-    payload = {"model": model, "prompt": prompt, "stream": False}
-    async with httpx.AsyncClient(timeout=float(timeout)) as client:
-        response = await client.post(f"{host}/api/generate", json=payload)
-        response.raise_for_status()
-        data = response.json()
-    return data.get("response", "")
+    return await generate(
+        prompt,
+        local_model=model,
+        local_host=host,
+        local_timeout_s=timeout,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +244,23 @@ async def call_ollama_for_assessment(
             result = parse_assessment_response(raw)
             log.info("reporter.assessment_llm_success", attempt=attempt)
             return result
+        except CloudProviderRefusedError:
+            # A deterministic configuration error. Retrying it produces the
+            # same refusal three times and then a report with no LLM section,
+            # which is the silent degradation the guard exists to prevent.
+            raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.assessment_llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.assessment_llm_failed",
@@ -313,6 +334,23 @@ async def call_ollama_for_bluf(
             result = parse_bluf_response(raw)
             log.info("reporter.bluf_llm_success", attempt=attempt)
             return result
+        except CloudProviderRefusedError:
+            # A deterministic configuration error. Retrying it produces the
+            # same refusal three times and then a report with no LLM section,
+            # which is the silent degradation the guard exists to prevent.
+            raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.bluf_llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.bluf_llm_failed",
@@ -351,6 +389,23 @@ async def call_ollama_with_retry(
             result = parse_llm_response(raw)
             log.info("reporter.llm_success", attempt=attempt)
             return result
+        except CloudProviderRefusedError:
+            # A deterministic configuration error. Retrying it produces the
+            # same refusal three times and then a report with no LLM section,
+            # which is the silent degradation the guard exists to prevent.
+            raise
+        except LLMOutputTruncatedError as exc:
+            # The answer was cut off at the token budget. A stricter JSON
+            # instruction cannot fix that, and a retry resends the payload at
+            # the same budget, so stop here rather than spend the retries.
+            log.warning(
+                "reporter.llm_truncated",
+                attempt=attempt,
+                max_retries=max_retries,
+                stop_reason=exc.reason,
+                output_tokens=exc.output_tokens,
+            )
+            return None
         except Exception as exc:
             log.warning(
                 "reporter.llm_attempt_failed",

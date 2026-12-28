@@ -1,0 +1,46 @@
+[
+  {
+    "cluster_count": 4,
+    "created_at": "2026-07-30T09:00:00Z",
+    "former_names": [
+      {
+        "name": "Campus reading circles converge on a shared fund",
+        "named_at": "2026-07-30T09:00:00Z",
+        "superseded_at": "2026-08-02T09:00:00Z"
+      }
+    ],
+    "id": "situation-1",
+    "independent_source_count": 15,
+    "labels": {
+      "classification": "OPEN",
+      "domain": "osint",
+      "owner_org": "anveshak",
+      "source_id": null,
+      "topic_id": "topic-youth-grievance"
+    },
+    "name": "Campus reading circles harden into a dated public call",
+    "named_at": "2026-08-02T09:00:00Z",
+    "narratives": [
+      {
+        "id": "narrative-1-1",
+        "label": "Youth Grievance: cjp"
+      },
+      {
+        "id": "narrative-1-2",
+        "label": "Student Grievance Movement Expansion"
+      },
+      {
+        "id": "narrative-1-3",
+        "label": "Protests against education policy reforms"
+      },
+      {
+        "id": "narrative-1-4",
+        "label": "Fourth cluster"
+      }
+    ],
+    "phase": "quiet",
+    "topic_id": "topic-youth-grievance",
+    "unacknowledged_signal_count": 0,
+    "warning": null
+  }
+]

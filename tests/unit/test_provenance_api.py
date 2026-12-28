@@ -13,7 +13,6 @@ Tests:
 
 from __future__ import annotations
 
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -38,7 +37,7 @@ class TestGetTopicIntelligence:
 
         from services.api.anveshak.api.db.provenance import get_topic_intelligence
 
-        result = await get_topic_intelligence(mock_pool, "topic-001")
+        result = await get_topic_intelligence(mock_pool, "topic-001", boilerplate_min_items=10)
 
         assert result["signals"] == []
         assert result["clusters"] == []
@@ -67,11 +66,14 @@ class TestGetTopicIntelligence:
             cluster_limit=5,
             identifier_limit=10,
             location_limit=15,
+            boilerplate_min_items=7,
         )
 
         fetch_calls = mock_conn.fetch.call_args_list
         cluster_calls = [c for c in fetch_calls if len(c[0]) == 3]
         assert any(c[0][2] == 5 for c in cluster_calls)
+        # Key Identifiers takes the topic, its limit and the chrome threshold (#78).
+        assert any(c[0][1:] == ("topic-001", 10, 7) for c in fetch_calls)
 
     @pytest.mark.asyncio
     async def test_stats_fallback_when_none(
@@ -83,7 +85,7 @@ class TestGetTopicIntelligence:
 
         from services.api.anveshak.api.db.provenance import get_topic_intelligence
 
-        result = await get_topic_intelligence(mock_pool, "topic-001")
+        result = await get_topic_intelligence(mock_pool, "topic-001", boilerplate_min_items=10)
 
         assert result["stats"] == {
             "total_content": 0,
@@ -191,7 +193,7 @@ class TestGetContentProvenance:
             {
                 "deepfake_score": 0.12,
                 "deepfake_model": "dire",
-                "yolo_detections": json.dumps([{"label": "person"}]),
+                "yolo_detections": [{"label": "person"}],
                 "clip_labels": None,
                 "synthetic_probability": 0.05,
                 "processed_at": "2026-01-01",
@@ -219,7 +221,7 @@ class TestGetContentProvenance:
         assert result["identifiers"][0]["entity_type"] == "PHONE_IN"
         assert len(result["vision_results"]) == 1
         assert result["vision_results"][0]["deepfake_score"] == 0.12
-        # JSONB double-encoding: yolo_detections parsed from string
+        # The pool's codec decodes jsonb, so the value passes through as is
         assert result["vision_results"][0]["yolo_detections"] == [{"label": "person"}]
 
     @pytest.mark.asyncio
@@ -339,6 +341,7 @@ class TestGetClusterProvenance:
             "executive_summary": "Summary",
             "created_at": "2026-01-01T00:00:00",
             "growth_24h": 3,
+            "max_deepfake_score": 0.86,
         }
         fake_signal = {
             "id": "sig-1",
@@ -387,7 +390,9 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nc-1", "topic-001", boilerplate_min_items=10
+        )
 
         assert result is not None
         assert result["label"] == "Scam Ring"
@@ -397,6 +402,7 @@ class TestGetClusterProvenance:
         assert len(result["identifiers"]) == 1
         assert len(result["source_spread"]) == 1
         assert result["linked_tracker"]["id"] == "trk-1"
+        assert result["max_deepfake_score"] == 0.86
 
     @pytest.mark.asyncio
     async def test_not_found(self, mock_pool: MagicMock, mock_conn: AsyncMock) -> None:
@@ -406,7 +412,9 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nonexistent", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nonexistent", "topic-001", boilerplate_min_items=10
+        )
         assert result is None
 
     @pytest.mark.asyncio
@@ -420,6 +428,7 @@ class TestGetClusterProvenance:
             "executive_summary": None,
             "created_at": "2026-01-01T00:00:00",
             "growth_24h": 0,
+            "max_deepfake_score": None,
         }
         # header, signal (absent), linked_tracker (absent)
         mock_conn.fetchrow = AsyncMock(
@@ -429,11 +438,15 @@ class TestGetClusterProvenance:
 
         from services.api.anveshak.api.db.provenance import get_cluster_provenance
 
-        result = await get_cluster_provenance(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_provenance(
+            mock_pool, "nc-1", "topic-001", boilerplate_min_items=10
+        )
 
         assert result is not None
         assert result["signal"] is None
         assert result["linked_tracker"] is None
+        # No scored media in the cluster: no flag, rather than a 0.0 that reads as authentic.
+        assert result["max_deepfake_score"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +482,7 @@ class TestGetClusterFlow:
 
         from services.api.anveshak.api.db.provenance import get_cluster_flow
 
-        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001", boilerplate_min_items=10)
 
         assert result["cluster_id"] == "nc-1"
         assert len(result["nodes"]) == 2
@@ -485,7 +498,7 @@ class TestGetClusterFlow:
 
         from services.api.anveshak.api.db.provenance import get_cluster_flow
 
-        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001")
+        result = await get_cluster_flow(mock_pool, "nc-1", "topic-001", boilerplate_min_items=10)
 
         assert result["nodes"] == []
         assert result["temporal_edges"] == []
@@ -543,6 +556,34 @@ class TestSQLCorrectness:
         from services.api.anveshak.api.db.provenance import SQL_CLUSTER_HEADER
 
         assert "topic_id = $2" in SQL_CLUSTER_HEADER
+
+    def test_cluster_header_max_deepfake_spans_whole_cluster(self) -> None:
+        """The panel flag must read every item, not the capped timeline (issue #74)."""
+        from services.api.anveshak.api.db.provenance import SQL_CLUSTER_HEADER
+
+        sql = " ".join(SQL_CLUSTER_HEADER.split())
+        assert "MAX(vr.deepfake_score)" in sql
+        assert "max_deepfake_score" in sql
+        assert "LIMIT" not in sql
+
+    def test_cluster_header_and_card_read_same_max_deepfake(self) -> None:
+        """Narrative card and provenance panel must flag the same clusters (issue #74)."""
+        import re
+
+        from services.api.anveshak.api.db.provenance import (
+            SQL_CLUSTER_HEADER,
+            SQL_INTELLIGENCE_CLUSTERS,
+        )
+
+        def max_deepfake(sql: str) -> str:
+            flat = " ".join(sql.split())
+            match = re.search(
+                r"\(SELECT MAX\(vr\.deepfake_score\).*?\) AS max_deepfake_score", flat
+            )
+            assert match, "max_deepfake_score subquery missing"
+            return match.group(0)
+
+        assert max_deepfake(SQL_CLUSTER_HEADER) == max_deepfake(SQL_INTELLIGENCE_CLUSTERS)
 
     def test_cluster_flow_nodes_scoped_by_topic(self) -> None:
         from services.api.anveshak.api.db.provenance import SQL_CLUSTER_FLOW_NODES

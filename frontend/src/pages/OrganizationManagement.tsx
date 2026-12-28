@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { organizationsApi, Organization, CreateOrgPayload } from '../api/organizations'
+import { apiErrorDetail } from '../lib/apiError'
 
 interface Props {
   embedded?: boolean
@@ -20,12 +21,12 @@ export default function OrganizationManagement({ embedded }: Props) {
   const createOrg = useMutation({
     mutationFn: (payload: CreateOrgPayload) => organizationsApi.create(payload),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['organizations'] })
+      void qc.invalidateQueries({ queryKey: ['organizations'] })
       setShowCreate(false)
       setNewName('')
       setError('')
     },
-    onError: (err: any) => setError(err?.response?.data?.detail || 'Failed to create organization'),
+    onError: (err: unknown) => setError(apiErrorDetail(err, 'Failed to create organization')),
   })
 
   const toggleActive = useMutation({
@@ -88,6 +89,7 @@ export default function OrganizationManagement({ embedded }: Props) {
               <th className="pb-2 font-medium">Name</th>
               <th className="pb-2 font-medium">Slug</th>
               <th className="pb-2 font-medium">Status</th>
+              <th className="pb-2 font-medium">Report audience</th>
               <th className="pb-2 font-medium">Created</th>
               <th className="pb-2 font-medium">Actions</th>
             </tr>
@@ -103,6 +105,9 @@ export default function OrganizationManagement({ embedded }: Props) {
                   }`}>
                     {org.is_active ? 'Active' : 'Inactive'}
                   </span>
+                </td>
+                <td className="py-2.5 text-text-muted text-xs">
+                  {org.report_audience || 'Deployment default'}
                 </td>
                 <td className="py-2.5 text-text-muted text-xs">{new Date(org.created_at).toLocaleDateString()}</td>
                 <td className="py-2.5">

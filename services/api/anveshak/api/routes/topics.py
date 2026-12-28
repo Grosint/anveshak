@@ -1,17 +1,18 @@
 """Topic management endpoints."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from typing import Optional
 
 import structlog
 from anveshak.db import DBConnection
+from anveshak.jobs import ANALYST_CONTROL_QUEUE
 from arq import create_pool as arq_create_pool
 from arq.connections import RedisSettings
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from ..auth.rbac import get_user_org, is_super_admin, require_org_context, require_role
+from ..auth.rbac import get_user_org, require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import sources as sources_db
 from ..db import topics as topics_db
@@ -22,7 +23,7 @@ log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/topics", tags=["topics"])
 
-_LABELS_JSON = '{"classification":"OPEN","domain":"osint","owner_org":"anveshak"}'
+_LABELS: dict[str, str] = {"classification": "OPEN", "domain": "osint", "owner_org": "anveshak"}
 
 
 class CreateTopicRequest(BaseModel):
@@ -36,6 +37,9 @@ class CreateTopicRequest(BaseModel):
     clip_categories: list[str] = []
     scheduled_report_cron: Optional[str] = None
     scheduled_report_type: Optional[str] = None
+    # A Watch Space collects across a domain rather than a named subject.
+    # Its keywords must name no specific organisation, party, or individual.
+    is_watch_space: bool = False
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -60,14 +64,15 @@ async def create_topic(
         req.scheduled_report_cron,
         req.scheduled_report_type,
         now,
-        _LABELS_JSON,
+        _LABELS,
         org_id=org_id,
         identifier_signal_threshold=req.identifier_signal_threshold,
+        is_watch_space=req.is_watch_space,
     )
     enqueue_failed = False
     try:
         redis = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
-        await redis.enqueue_job("backfill_topic_job", topic_id, _queue_name="arq:analyst")
+        await redis.enqueue_job("backfill_topic_job", topic_id, _queue_name=ANALYST_CONTROL_QUEUE)
     except Exception as exc:
         enqueue_failed = True
         import structlog
@@ -104,12 +109,9 @@ async def create_topic(
 @router.get("")
 async def list_topics(
     db: DBConnection = Depends(get_db),
-    user: dict = Depends(require_role("viewer", "analyst", "admin", "super-admin")),
+    user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
-    if is_super_admin(user):
-        return await topics_db.list_topics(db)
-    # Super-admin took the branch above, so require an org here rather than
-    # passing None and returning an empty list.
+    # A token with no org is broken: 400 beats silently listing nothing.
     return await topics_db.list_topics_by_org(db, require_org_context(user))
 
 
@@ -195,6 +197,29 @@ async def get_topic(
     return row
 
 
+def _parse_feed_boundary(raw: str, *, field: str, end_of_day: bool) -> datetime:
+    """Read a feed date boundary as a UTC instant.
+
+    A bare YYYY-MM-DD covers the whole day the analyst picked, so the upper
+    boundary runs to the last microsecond of it. A full instant is taken as
+    given, and a naive one is read as UTC rather than as server local time.
+    """
+    text = raw.strip()
+    try:
+        if len(text) == 10:
+            day = date.fromisoformat(text)
+            return datetime.combine(day, time.max if end_of_day else time.min, tzinfo=UTC)
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        # The parser message quotes the input verbatim, so state the expected
+        # form instead of echoing whatever arrived on the query string.
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field} must be YYYY-MM-DD or an ISO 8601 instant",
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 @router.get("/{topic_id}/content")
 async def get_topic_content(
     topic_id: str,
@@ -205,6 +230,8 @@ async def get_topic_content(
     include_low_quality: bool = False,
     sentiment: Optional[str] = None,
     sort_by: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     db: DBConnection = Depends(get_db),
     user: dict = Depends(require_role("analyst", "admin")),
 ):
@@ -213,6 +240,14 @@ async def get_topic_content(
         raise HTTPException(status_code=422, detail="sentiment must be positive|negative|neutral")
     if sort_by and sort_by not in ("captured_at", "relevance"):
         raise HTTPException(status_code=422, detail="sort_by must be captured_at|relevance")
+    # The feed filters on publication time, so the window is the period the
+    # analyst wants to read, not the period we happened to collect in.
+    since = (
+        _parse_feed_boundary(date_from, field="date_from", end_of_day=False) if date_from else None
+    )
+    until = _parse_feed_boundary(date_to, field="date_to", end_of_day=True) if date_to else None
+    if since and until and since > until:
+        raise HTTPException(status_code=422, detail="date_from must be on or before date_to")
     topic = await topics_db.get_topic(db, topic_id)
     relevance_threshold = topic.get("topic_relevance_threshold") if topic else None
     return await topics_db.get_topic_content(
@@ -226,6 +261,8 @@ async def get_topic_content(
         sentiment,
         relevance_threshold=relevance_threshold,
         sort_by=sort_by or "captured_at",
+        date_from=since,
+        date_to=until,
     )
 
 

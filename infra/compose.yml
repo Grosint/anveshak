@@ -11,6 +11,9 @@ x-common-env: &common-env
   REDIS_URL: redis://redis:6379/0
   OLLAMA_BASE_URL: http://ollama:11434
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # json unless set, so a deployment that forgets it still ships logs Loki
+  # can parse. Development sets console in .env.
+  LOG_FORMAT: ${LOG_FORMAT:-json}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   # Tracing is opt-in. configure_tracing() is a no-op unless OTEL_ENABLED=true,
   # and logs tracing.disabled with the reason when it is off.
@@ -18,8 +21,73 @@ x-common-env: &common-env
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
 
+# Cloud inference is off by default, and refused outside
+# LLM_CLOUD_ALLOWED_ENVIRONMENTS. See docs/adr/0002-cloud-model-guard.md and
+# docs/adr/0010-preprod-may-use-a-cloud-model.md.
+#
+# The keyless part, which says which provider a deployment uses. The api reads
+# it to report the provider on /health and in the workbench banner, and to
+# skip the Ollama warm-up when inference is not local. It carries no key.
+x-llm-disclosure-env: &llm-disclosure-env
+  LLM_CLOUD_ENABLED: ${LLM_CLOUD_ENABLED:-false}
+  LLM_CLOUD_PROVIDER: ${LLM_CLOUD_PROVIDER:-}
+  LLM_CLOUD_MODEL: ${LLM_CLOUD_MODEL:-}
+  LLM_CLOUD_BASE_URL: ${LLM_CLOUD_BASE_URL:-}
+  LLM_CLOUD_ALLOWED_ENVIRONMENTS: ${LLM_CLOUD_ALLOWED_ENVIRONMENTS:-["development","test","local"]}
+
+# Deliberately not in x-common-env: LLM_CLOUD_API_KEY would then reach the
+# scraper, social, vision and api containers, none of which call an LLM.
+x-llm-env: &llm-env
+  <<: *llm-disclosure-env
+  LLM_CLOUD_API_KEY: ${LLM_CLOUD_API_KEY:-}
+  LLM_CLOUD_TIMEOUT_S: ${LLM_CLOUD_TIMEOUT_S:-120}
+  LLM_CLOUD_MAX_TOKENS: ${LLM_CLOUD_MAX_TOKENS:-2048}
+  LLM_CLOUD_AUTH_HEADER: ${LLM_CLOUD_AUTH_HEADER:-x-api-key}
+  LLM_CLOUD_EXTRA_HEADERS: ${LLM_CLOUD_EXTRA_HEADERS:-}
+  LLM_CLOUD_EXTRA_BODY: ${LLM_CLOUD_EXTRA_BODY:-}
+
+# The virtual clock exists so a Replay can run detection at the date the
+# evidence existed. Off by default, and an override is refused rather than
+# ignored when it is off. See docs/adr/0003-virtual-clock.md.
+#
+# Forwarded to three containers, for two different reasons.
+#
+# analyse-worker and report-worker can be handed a reference time as an ARQ
+# job argument, so they read the flag to decide whether to accept it.
+#
+# analyse-scheduler is never handed one. It reads the flag to suspend
+# wall-clock cluster archival, because a deployment where backdated rows can
+# exist must not archive on staleness measured against now.
+#
+# Deliberately not in x-common-env: a scraper that could backdate a Capture
+# Time would be a different capability than the one this flag gates.
+x-clock-env: &clock-env
+  VIRTUAL_CLOCK_ENABLED: ${VIRTUAL_CLOCK_ENABLED:-false}
+  VIRTUAL_CLOCK_ALLOWED_ENVIRONMENTS: ${VIRTUAL_CLOCK_ALLOWED_ENVIRONMENTS:-["development","test","local","replay"]}
+
+# Thresholds of the one content quality classifier (ADR 0011). Forwarded to
+# every container that inserts a content item and so classifies it: scraper,
+# social, api and vision. The analyst trusts the stored verdict and reads none
+# of them. A change here changes the ruleset hash, and
+# scripts/reclassify_quality.py then reclassifies the rows decided before it.
+x-quality-env: &quality-env
+  CONTENT_MIN_WORDS: ${CONTENT_MIN_WORDS:-8}
+  CONTENT_MIN_UNIQUE_WORD_RATIO: ${CONTENT_MIN_UNIQUE_WORD_RATIO:-0.4}
+  CONTENT_UNIQUE_RATIO_WINDOW_WORDS: ${CONTENT_UNIQUE_RATIO_WINDOW_WORDS:-100}
+  CONTENT_MAX_PUNCTUATION_RATIO: ${CONTENT_MAX_PUNCTUATION_RATIO:-0.3}
+  CONTENT_RATIO_WAIVER_MIN_CHARS: ${CONTENT_RATIO_WAIVER_MIN_CHARS:-500}
+  CONTENT_MIN_CLEAN_RATIO: ${CONTENT_MIN_CLEAN_RATIO:-0.08}
+
+# The threshold of the one copy of the source health rules
+# (anveshak.source_health). Forwarded to every container that records a
+# source's health: the api's probe, the scraper's scrapes and probes, and the
+# social collectors.
+x-source-health-env: &source-health-env
+  SOURCE_HEALTH_DOWN_AFTER_FAILURES: ${SOURCE_HEALTH_DOWN_AFTER_FAILURES:-3}
+  SOURCE_HEALTH_FAILURE_WINDOW_S: ${SOURCE_HEALTH_FAILURE_WINDOW_S:-600}
+
 x-vision-env: &vision-env
-  <<: *common-env
+  <<: [*common-env, *quality-env]
   VISION_DEVICE: ${VISION_DEVICE:-cpu}
   MODEL_DIR: /app/models
   MEDIA_STORAGE_ROOT: /app/media
@@ -35,6 +103,85 @@ x-vision-env: &vision-env
   FACETORCH_HF_MODEL: ${FACETORCH_HF_MODEL:-prithivMLmods/Deep-Fake-Detector-v2-Model}
   EFFICIENTNET_HF_MODEL: ${EFFICIENTNET_HF_MODEL:-umm-maybe/AI-image-detector}
   MEDIA_RETENTION_DAYS: ${MEDIA_RETENTION_DAYS:-30}
+
+# Configuration both analyst ARQ workers read (#70). They import one settings
+# module, so a variable set on one and not the other silently takes its
+# default there. tests/unit/test_analyst_control_queue.py pins the pair.
+x-analyst-worker-env: &analyst-worker-env
+  <<: [*common-env, *llm-env, *clock-env]
+  SPACY_EN_MODEL: ${SPACY_EN_MODEL:-en_core_web_md}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2:7b}
+  LLM_LABEL_MAX_TOKENS: ${LLM_LABEL_MAX_TOKENS:-512}
+  LLM_DISCOVERY_MAX_TOKENS: ${LLM_DISCOVERY_MAX_TOKENS:-2048}
+  LLM_DISCOVERY_CONFIDENCE: ${LLM_DISCOVERY_CONFIDENCE:-0.5}
+  TRANSLATION_ENABLED: ${TRANSLATION_ENABLED:-true}
+  TRANSLATION_MODEL: ${TRANSLATION_MODEL:-facebook/nllb-200-distilled-600M}
+  TRANSLATION_MAX_CHARS: ${TRANSLATION_MAX_CHARS:-1500}
+  TRANSLATION_MAX_TOTAL_CHARS: ${TRANSLATION_MAX_TOTAL_CHARS:-20000}
+  TRANSLATION_CHUNK_TIMEOUT_S: ${TRANSLATION_CHUNK_TIMEOUT_S:-240}
+  # Must match analyse-scheduler: its give-up path writes MinHash signatures
+  # too, and signatures of different lengths never compare equal.
+  MINHASH_NUM_PERM: ${MINHASH_NUM_PERM:-128}
+  TRANSLATION_MAX_TOKENS: ${TRANSLATION_MAX_TOKENS:-512}
+  TRANSLATION_MAX_INPUT_TOKENS: ${TRANSLATION_MAX_INPUT_TOKENS:-160}
+  TRANSLATION_BATCH_SIZE: ${TRANSLATION_BATCH_SIZE:-8}
+  TRANSLATION_MAX_SEGMENTS: ${TRANSLATION_MAX_SEGMENTS:-64}
+  TRANSLATION_DEVICE: ${TRANSLATION_DEVICE:-cpu}
+  TORCH_NUM_THREADS: ${TORCH_NUM_THREADS:-2}
+  NER_CONFIDENCE_THRESHOLD: ${NER_CONFIDENCE_THRESHOLD:-0.75}
+  ENTITY_SIMILARITY_THRESHOLD: ${ENTITY_SIMILARITY_THRESHOLD:-0.85}
+  CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.50}
+  CLUSTERING_MIN_CLUSTER_SIZE: ${CLUSTERING_MIN_CLUSTER_SIZE:-2}
+  TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
+  CLUSTER_ASSIGN_THRESHOLD: ${CLUSTER_ASSIGN_THRESHOLD:-0.60}
+  ENTITY_BLEND_WEIGHT: ${ENTITY_BLEND_WEIGHT:-0.3}
+  IDENTIFIER_EXTRACTION_ENABLED: ${IDENTIFIER_EXTRACTION_ENABLED:-true}
+  TEMPLATE_MATCHING_ENABLED: ${TEMPLATE_MATCHING_ENABLED:-true}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+  STANCE_MODEL: ${STANCE_MODEL:-MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7}
+  STANCE_DEVICE: ${STANCE_DEVICE:-cpu}
+  STANCE_BATCH_SIZE: ${STANCE_BATCH_SIZE:-8}
+  STANCE_MIN_CLUSTER_SIZE: ${STANCE_MIN_CLUSTER_SIZE:-5}
+  STANCE_MAX_CHARS: ${STANCE_MAX_CHARS:-1000}
+  STANCE_MAX_ITEMS_PER_CLUSTER: ${STANCE_MAX_ITEMS_PER_CLUSTER:-500}
+  STANCE_SUPPORTED_LANGUAGES: ${STANCE_SUPPORTED_LANGUAGES:-["en","hi","bn","ta","te","mr","gu","kn","ml","pa","ur","ne","si","ar","fr","de","es","ru","zh","tr"]}
+  STANCE_CONFIDENCE_FLOOR: ${STANCE_CONFIDENCE_FLOOR:-0.45}
+  HOSTILITY_MODEL: ${HOSTILITY_MODEL:-textdetox/xlmr-large-toxicity-classifier}
+  HOSTILITY_DEVICE: ${HOSTILITY_DEVICE:-cpu}
+  HOSTILITY_BATCH_SIZE: ${HOSTILITY_BATCH_SIZE:-8}
+  HOSTILITY_MAX_CHARS: ${HOSTILITY_MAX_CHARS:-1000}
+  MOBILIZATION_CONFIRM_ENABLED: ${MOBILIZATION_CONFIRM_ENABLED:-false}
+  MOBILIZATION_CONFIRM_MAX_CHARS: ${MOBILIZATION_CONFIRM_MAX_CHARS:-1500}
+  MOBILIZATION_CONFIRM_MAX_TOKENS: ${MOBILIZATION_CONFIRM_MAX_TOKENS:-256}
+  MOBILIZATION_CONFIRM_TIMEOUT_S: ${MOBILIZATION_CONFIRM_TIMEOUT_S:-120}
+  CONCERN_TAXONOMY_PATH: ${CONCERN_TAXONOMY_PATH:-/workspace/infra/configs/taxonomies/concern.yaml}
+  HOSTILITY_POSITIVE_LABELS: ${HOSTILITY_POSITIVE_LABELS:-["toxic","offensive","hate","label_1"]}
+  PROMOTION_MIN_INDEPENDENT_SOURCES: ${PROMOTION_MIN_INDEPENDENT_SOURCES:-3}
+  PROMOTION_MIN_ITEM_COUNT: ${PROMOTION_MIN_ITEM_COUNT:-10}
+  PROMOTION_MAX_SIMILARITY_TO_EXISTING: ${PROMOTION_MAX_SIMILARITY_TO_EXISTING:-0.80}
+  PROMOTION_MIN_RUNS: ${PROMOTION_MIN_RUNS:-2}
+  DETECTION_MAX_CLUSTERS_PER_PASS: ${DETECTION_MAX_CLUSTERS_PER_PASS:-500}
+  SITUATION_BINDING_THRESHOLD: ${SITUATION_BINDING_THRESHOLD:-1.0}
+  SITUATION_BINDING_WEIGHTS: ${SITUATION_BINDING_WEIGHTS:-{"UPI":1.0,"PHONE_IN":1.0,"PHONE_INTL":1.0,"CRYPTO_BTC":1.0,"CRYPTO_ETH":1.0,"CRYPTO_TRC20":1.0,"TELEGRAM_HANDLE":1.0,"BANK_ACCOUNT":1.0,"EMAIL":0.6,"PAN":0.6,"GSTIN":0.6,"UDYAM":0.6,"SEBI_REG":0.6,"X_HANDLE":0.15,"INSTAGRAM_HANDLE":0.15,"FACEBOOK_HANDLE":0.15,"URL_DOMAIN":0.2,"IFSC":0.15}}
+  SITUATION_RENAME_TURNOVER_FRACTION: ${SITUATION_RENAME_TURNOVER_FRACTION:-0.5}
+  SITUATION_NAMING_ITEMS_PER_CLUSTER: ${SITUATION_NAMING_ITEMS_PER_CLUSTER:-5}
+  SITUATION_NAMING_MAX_CHARS: ${SITUATION_NAMING_MAX_CHARS:-6000}
+  SITUATION_NAMING_MAX_TOKENS: ${SITUATION_NAMING_MAX_TOKENS:-128}
+  SITUATION_NAMING_TIMEOUT_S: ${SITUATION_NAMING_TIMEOUT_S:-300}
+  GEOCODE_CACHE_TTL_S: ${GEOCODE_CACHE_TTL_S:-2592000}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
+  # Credibility auto-update. The drop/boost deltas must stay >= their
+  # matching MIN_AUTO_ threshold or the noise filter silently swallows every
+  # change and rule 8 never writes an audit row. See tests/unit/test_credibility_settings.py.
+  CREDIBILITY_DEEPFAKE_DROP: ${CREDIBILITY_DEEPFAKE_DROP:-1.0}
+  CREDIBILITY_MIN_AUTO_DROP: ${CREDIBILITY_MIN_AUTO_DROP:-1.0}
+  CREDIBILITY_HIGH_THRESHOLD: ${CREDIBILITY_HIGH_THRESHOLD:-60.0}
+  CREDIBILITY_CROSS_VERIFY_BOOST: ${CREDIBILITY_CROSS_VERIFY_BOOST:-5.0}
+  CREDIBILITY_MIN_AUTO_BOOST: ${CREDIBILITY_MIN_AUTO_BOOST:-1.0}
+  CREDIBILITY_CONTRADICTION_DROP: ${CREDIBILITY_CONTRADICTION_DROP:-5.0}
+  CREDIBILITY_NOISE_RATIO_THRESHOLD: ${CREDIBILITY_NOISE_RATIO_THRESHOLD:-0.6}
+  CREDIBILITY_CONTRADICTION_MIN_ITEMS: ${CREDIBILITY_CONTRADICTION_MIN_ITEMS:-5}
+  HF_HOME: /app/models
 
 x-healthcheck-defaults: &healthcheck-defaults
   interval: 30s
@@ -66,6 +213,17 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     mem_limit: 1g
+    # Docker's default 64MB /dev/shm is too small for the shared memory a
+    # parallel query or VACUUM allocates, which then fails with "could not
+    # resize shared memory segment". shared_buffers is sized for this
+    # container's 1g limit, a quarter of it, rather than left at the 128MB
+    # default, and effective_cache_size tells the planner what the container
+    # can actually cache rather than the 4GB default (#83).
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    command: >
+      postgres
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB}
     environment:
       POSTGRES_DB: anveshak
       POSTGRES_USER: anveshak
@@ -77,7 +235,11 @@ services:
     ports:
       - "5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U anveshak -d anveshak"]
+      # Over TCP, not the socket. On a fresh volume the entrypoint runs a
+      # socket-only server for the init scripts, then restarts it, and a
+      # socket check reports healthy inside that window while postgres:5432
+      # still refuses the migration that waits on this check.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U anveshak -d anveshak"]
       <<: *healthcheck-defaults
     networks:
       - anveshak-net
@@ -86,10 +248,22 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 256m
+    # noeviction, never an LRU policy. Redis holds state with no other copy:
+    # the X monthly read counter (rule 11), the other quota counters, queued
+    # ARQ job payloads and the WhatsApp buffer. The X counter and ARQ payloads
+    # carry a TTL, so volatile-lru evicts them too. noeviction refuses the
+    # write with an OOM error instead. The RedisMemoryHigh alert warns first,
+    # but only with the observability profile up, since redis-exporter runs
+    # there. Every cache-like key must carry its own TTL as a result.
+    # maxmemory stays at most 65% of mem_limit. Fork copy-on-write during
+    # BGSAVE and AOF rewrite, buffers and fragmentation are not counted against
+    # maxmemory, and if they reach mem_limit the kernel kills Redis before
+    # noeviction can refuse a write.
+    # See docs/redis_connection_plan.md section 2.1.
     command: >
       redis-server
-      --maxmemory 200mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory 160mb
+      --maxmemory-policy noeviction
       --save 60 1
       --appendonly yes
       --appendfsync everysec
@@ -133,7 +307,9 @@ services:
   ollama:
     image: ollama/ollama:latest
     restart: unless-stopped
-    mem_limit: 8g
+    # A ceiling, not a reservation. qwen2:7b needs roughly 4.4G resident.
+    # compose.prod.yml restores 8g, because a prod host runs a larger model.
+    mem_limit: 5g
     environment:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-5m}
       OLLAMA_HOST: 0.0.0.0
@@ -163,7 +339,19 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     environment:
-      <<: *common-env
+      <<: [*common-env, *llm-disclosure-env, *quality-env, *source-health-env]
+      TIMELINE_DAILY_BUCKET_MAX_DAYS: ${TIMELINE_DAILY_BUCKET_MAX_DAYS:-90}
+      TIMELINE_CONSTRAINED_PLATFORMS: ${TIMELINE_CONSTRAINED_PLATFORMS:-["twitter","instagram"]}
+      # Read to show which shared identifiers bound a Situation (#63).
+      SITUATION_BINDING_THRESHOLD: ${SITUATION_BINDING_THRESHOLD:-1.0}
+      SITUATION_BINDING_WEIGHTS: ${SITUATION_BINDING_WEIGHTS:-{"UPI":1.0,"PHONE_IN":1.0,"PHONE_INTL":1.0,"CRYPTO_BTC":1.0,"CRYPTO_ETH":1.0,"CRYPTO_TRC20":1.0,"TELEGRAM_HANDLE":1.0,"BANK_ACCOUNT":1.0,"EMAIL":0.6,"PAN":0.6,"GSTIN":0.6,"UDYAM":0.6,"SEBI_REG":0.6,"X_HANDLE":0.15,"INSTAGRAM_HANDLE":0.15,"FACEBOOK_HANDLE":0.15,"URL_DOMAIN":0.2,"IFSC":0.15}}
+      # The windows a Situation Phase is derived on (#64).
+      SITUATION_QUIET_WINDOW_DAYS: ${SITUATION_QUIET_WINDOW_DAYS:-14}
+      SITUATION_RESURGENT_WINDOW_DAYS: ${SITUATION_RESURGENT_WINDOW_DAYS:-28}
+      # Repetition on one news source's items that marks an identifier as site chrome (#78).
+      IDENTIFIER_BOILERPLATE_MIN_ITEMS: ${IDENTIFIER_BOILERPLATE_MIN_ITEMS:-10}
+      CONCERN_TAXONOMY_PATH: ${CONCERN_TAXONOMY_PATH:-/workspace/infra/configs/taxonomies/concern.yaml}
+      SOURCE_RUBRIC_PATH: ${SOURCE_RUBRIC_PATH:-/workspace/infra/configs/credibility/source_rubric.yaml}
       API_SECRET_KEY: ${API_SECRET_KEY}
       JWT_SECRET_KEY: ${API_SECRET_KEY}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-480}
@@ -185,6 +373,11 @@ services:
     volumes:
       - vision_media:/app/media
       - reporter_output:/app/reports
+      # The credibility rubric is the customer's to edit (#51, ADR 0004).
+      # The image carries a copy so the container starts without the mount,
+      # and this makes an edit on the host the file the API reads. Read-only,
+      # and picked up on restart, since the loader caches it per process.
+      - ../infra/configs/credibility:/workspace/infra/configs/credibility:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -208,12 +401,22 @@ services:
     restart: unless-stopped
     mem_limit: 768m
     environment:
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       SCRAPER_PORT: 8001
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      # Only the scheduler reads this: the gap between its enqueue sweeps.
+      SCRAPER_POLL_INTERVAL_S: ${SCRAPER_POLL_INTERVAL_S:-900}
+      # ScraperSettings validates the recovery interval at load, in this process
+      # as in the worker, so a bad value stops both rather than one.
+      SOURCE_HEALTH_RECOVERY_INTERVAL_MIN: ${SOURCE_HEALTH_RECOVERY_INTERVAL_MIN:-60}
+      SOURCE_HEALTH_PROBE_STALE_AFTER_H: ${SOURCE_HEALTH_PROBE_STALE_AFTER_H:-20}
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
       SCRAPER_MAX_LINKS_PER_PAGE: ${SCRAPER_MAX_LINKS_PER_PAGE:-100}
+      SCRAPER_MAX_REDIRECTS: ${SCRAPER_MAX_REDIRECTS:-5}
+      SCRAPER_PDF_MAX_PAGES: ${SCRAPER_PDF_MAX_PAGES:-500}
+      SCRAPER_PDF_MAX_CHARS: ${SCRAPER_PDF_MAX_CHARS:-1000000}
+      SCRAPER_BROWSER_ADDRESS_GUARD: ${SCRAPER_BROWSER_ADDRESS_GUARD:-true}
       SCRAPER_PER_DOMAIN_DELAY_S: ${SCRAPER_PER_DOMAIN_DELAY_S:-1.5}
       SCRAPER_PER_DOMAIN_JITTER_S: ${SCRAPER_PER_DOMAIN_JITTER_S:-0.5}
       SCRAPER_URL_SEEN_TTL_S: ${SCRAPER_URL_SEEN_TTL_S:-86400}
@@ -252,19 +455,42 @@ services:
     mem_limit: ${SCRAPER_MEM_LIMIT:-3g}
     cpus: ${SCRAPER_WORKER_CPUS:-3}
     environment:
-      <<: *common-env
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8001
+      <<: [*common-env, *quality-env, *source-health-env]
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
       SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
       SCRAPER_REQUEST_TIMEOUT_S: ${SCRAPER_REQUEST_TIMEOUT_S:-30}
       SCRAPER_MAX_LINKS_PER_PAGE: ${SCRAPER_MAX_LINKS_PER_PAGE:-100}
+      SCRAPER_MAX_REDIRECTS: ${SCRAPER_MAX_REDIRECTS:-5}
+      SCRAPER_PDF_MAX_PAGES: ${SCRAPER_PDF_MAX_PAGES:-500}
+      SCRAPER_PDF_MAX_CHARS: ${SCRAPER_PDF_MAX_CHARS:-1000000}
+      SCRAPER_BROWSER_ADDRESS_GUARD: ${SCRAPER_BROWSER_ADDRESS_GUARD:-true}
       SCRAPER_PER_DOMAIN_DELAY_S: ${SCRAPER_PER_DOMAIN_DELAY_S:-1.5}
       SCRAPER_PER_DOMAIN_JITTER_S: ${SCRAPER_PER_DOMAIN_JITTER_S:-0.5}
       SCRAPER_URL_SEEN_TTL_S: ${SCRAPER_URL_SEEN_TTL_S:-86400}
       SCRAPER_URL_SEEN_ENABLED: ${SCRAPER_URL_SEEN_ENABLED:-true}
+      RSS_MAX_ITEMS_PER_FETCH: ${RSS_MAX_ITEMS_PER_FETCH:-20}
+      RSS_FULL_TEXT_MIN_CHARS: ${RSS_FULL_TEXT_MIN_CHARS:-200}
+      SCRAPER_PAGE_BODY_MIN_CHARS: ${SCRAPER_PAGE_BODY_MIN_CHARS:-200}
+      SCRAPER_BROWSER_LAUNCH_TIMEOUT_S: ${SCRAPER_BROWSER_LAUNCH_TIMEOUT_S:-15}
+      RSS_FEED_FULL_TEXT_MIN_CHARS: ${RSS_FEED_FULL_TEXT_MIN_CHARS:-1000}
+      RSS_SKIP_UNCHANGED_ENTRIES: ${RSS_SKIP_UNCHANGED_ENTRIES:-true}
+      ARCHIVE_BACKFILL_MAX_FEED_PAGES: ${ARCHIVE_BACKFILL_MAX_FEED_PAGES:-40}
+      ARCHIVE_BACKFILL_MAX_ITEMS_PER_PAGE: ${ARCHIVE_BACKFILL_MAX_ITEMS_PER_PAGE:-100}
+      ARCHIVE_BACKFILL_MAX_URLS_PER_OUTLET: ${ARCHIVE_BACKFILL_MAX_URLS_PER_OUTLET:-5000}
+      ARCHIVE_BACKFILL_BODY_MIN_CHARS: ${ARCHIVE_BACKFILL_BODY_MIN_CHARS:-200}
+      ARCHIVE_BACKFILL_ENABLED: ${ARCHIVE_BACKFILL_ENABLED:-true}
+      ARCHIVE_BACKFILL_CDX_URL: ${ARCHIVE_BACKFILL_CDX_URL:-https://web.archive.org/cdx/search/cdx}
+      ARCHIVE_BACKFILL_BASE_URL: ${ARCHIVE_BACKFILL_BASE_URL:-https://web.archive.org/web}
+      ARCHIVE_BACKFILL_FEED_DEPTH_MAX_GAP_DAYS: ${ARCHIVE_BACKFILL_FEED_DEPTH_MAX_GAP_DAYS:-30}
       TOR_PROXY_URL: ${TOR_PROXY_URL:-}
       DARKWEB_TOR_PROXY_URL: ${DARKWEB_TOR_PROXY_URL:-socks5://tor-proxy:9050}
       DARKWEB_REQUEST_TIMEOUT_S: ${DARKWEB_REQUEST_TIMEOUT_S:-90}
       DARKWEB_CONCURRENCY: ${DARKWEB_CONCURRENCY:-2}
+      DARKWEB_PAGE_BODY_MIN_CHARS: ${DARKWEB_PAGE_BODY_MIN_CHARS:-100}
+      SOURCE_HEALTH_RECOVERY_INTERVAL_MIN: ${SOURCE_HEALTH_RECOVERY_INTERVAL_MIN:-60}
+      SOURCE_HEALTH_PROBE_STALE_AFTER_H: ${SOURCE_HEALTH_PROBE_STALE_AFTER_H:-20}
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
       MEDIA_DOWNLOAD_ENABLED: "true"
@@ -293,7 +519,7 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     environment:
-      <<: *common-env
+      <<: [*common-env, *quality-env]
       SOCIAL_PORT: 8002
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
@@ -302,6 +528,9 @@ services:
       X_ADAPTER_ENABLED: ${X_ADAPTER_ENABLED:-false}
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
       X_MONTHLY_READ_CAP: ${X_MONTHLY_READ_CAP:-40000}
+      X_MAX_RESULTS: ${X_MAX_RESULTS:-100}
+      X_USER_READ_UNITS: ${X_USER_READ_UNITS:-2}
+      X_SEARCH_LANGUAGES: ${X_SEARCH_LANGUAGES:-["en","hi"]}
       X_POLL_INTERVAL_S: ${X_POLL_INTERVAL_S:-900}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
       REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
@@ -319,7 +548,7 @@ services:
       YOUTUBE_MAX_COMMENTS_PER_VIDEO: ${YOUTUBE_MAX_COMMENTS_PER_VIDEO:-100}
       YOUTUBE_BACKFILL_COUNT: ${YOUTUBE_BACKFILL_COUNT:-50}
       POLL_INTERVAL_S: ${POLL_INTERVAL_S:-900}
-      METRICS_PORT: ${METRICS_PORT:-8002}
+      METRICS_PORT: 8002
       SOCIAL_RATE_LIMIT_RPM: ${SOCIAL_RATE_LIMIT_RPM:-60}
       MEDIA_STORAGE_ROOT: /app/media
       MEDIA_MAX_SIZE_MB: ${MEDIA_MAX_SIZE_MB:-50}
@@ -353,7 +582,9 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     environment:
-      <<: *common-env
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8002
+      <<: [*common-env, *quality-env, *source-health-env]
       TELEGRAM_ADAPTER_ENABLED: ${TELEGRAM_ADAPTER_ENABLED:-false}
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
@@ -361,6 +592,9 @@ services:
       X_ADAPTER_ENABLED: ${X_ADAPTER_ENABLED:-false}
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
       X_MONTHLY_READ_CAP: ${X_MONTHLY_READ_CAP:-40000}
+      X_MAX_RESULTS: ${X_MAX_RESULTS:-100}
+      X_USER_READ_UNITS: ${X_USER_READ_UNITS:-2}
+      X_SEARCH_LANGUAGES: ${X_SEARCH_LANGUAGES:-["en","hi"]}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
       REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
       REDDIT_USER_AGENT: ${REDDIT_USER_AGENT:-Anveshak OSINT Platform/1.0}
@@ -385,8 +619,13 @@ services:
       WHATSAPP_BRIDGE_URL: ${WHATSAPP_BRIDGE_URL:-http://whatsapp-bridge:3002}
       WHATSAPP_BRIDGE_TOKEN: ${WHATSAPP_BRIDGE_TOKEN:-}
       WHATSAPP_BUFFER_DRAIN_MAX: ${WHATSAPP_BUFFER_DRAIN_MAX:-100}
+      # The worker registers the X accounts search discovers as Sources, so it
+      # scores them from the same rubric the API does (ADR 0004, ADR 0014).
+      SOURCE_RUBRIC_PATH: ${SOURCE_RUBRIC_PATH:-/workspace/infra/configs/credibility/source_rubric.yaml}
     volumes:
       - vision_media:/app/media
+      # Same read-only rubric mount as the API: a host edit applies on restart.
+      - ../infra/configs/credibility:/workspace/infra/configs/credibility:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -446,8 +685,16 @@ services:
       <<: *common-env
       TRANSLATION_ENABLED: ${TRANSLATION_ENABLED:-true}
       TRANSLATION_MODEL: ${TRANSLATION_MODEL:-facebook/nllb-200-distilled-600M}
+      # Must match analyse-worker too. Pre-caching on a different device than
+      # the worker loads on downloads the right weights to the wrong place and
+      # raises nothing, exactly as STANCE_DEVICE and HOSTILITY_DEVICE below.
+      TRANSLATION_DEVICE: ${TRANSLATION_DEVICE:-cpu}
       # Must match analyse-worker, or init pre-caches a model the worker never loads.
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      STANCE_MODEL: ${STANCE_MODEL:-MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7}
+      STANCE_DEVICE: ${STANCE_DEVICE:-cpu}
+      HOSTILITY_MODEL: ${HOSTILITY_MODEL:-textdetox/xlmr-large-toxicity-classifier}
+      HOSTILITY_DEVICE: ${HOSTILITY_DEVICE:-cpu}
       HF_HOME: /app/models
     volumes:
       - analyst_models:/app/models
@@ -464,17 +711,31 @@ services:
     mem_limit: 1g
     command: ["python", "-m", "anveshak.analyst.scheduler"]
     environment:
-      <<: *common-env
+      <<: [*common-env, *clock-env]
+      HOSTILITY_SHIFT_THRESHOLD: ${HOSTILITY_SHIFT_THRESHOLD:-0.15}
+      HOSTILITY_SHIFT_WINDOW_HOURS: ${HOSTILITY_SHIFT_WINDOW_HOURS:-24}
+      HOSTILITY_SHIFT_BASELINE_DAYS: ${HOSTILITY_SHIFT_BASELINE_DAYS:-7}
+      MANUFACTURED_MAX_INDEPENDENT_SOURCES: ${MANUFACTURED_MAX_INDEPENDENT_SOURCES:-2}
+      MANUFACTURED_MIN_ITEM_COUNT: ${MANUFACTURED_MIN_ITEM_COUNT:-15}
+      MANUFACTURED_MIN_ACCOUNT_COUNT: ${MANUFACTURED_MIN_ACCOUNT_COUNT:-5}
+      MANUFACTURED_CLAIM_SAMPLE_SIZE: ${MANUFACTURED_CLAIM_SAMPLE_SIZE:-25}
+      MOBILIZATION_LEXICON_PATH: ${MOBILIZATION_LEXICON_PATH:-/workspace/infra/configs/lexicons/mobilization.yaml}
+      MOBILIZATION_MIN_ITEMS: ${MOBILIZATION_MIN_ITEMS:-2}
+      MOBILIZATION_MAX_ITEMS_PER_TOPIC: ${MOBILIZATION_MAX_ITEMS_PER_TOPIC:-500}
+      MOBILIZATION_MAX_TEXT_CHARS: ${MOBILIZATION_MAX_TEXT_CHARS:-20000}
+      MANUFACTURED_MAX_CLUSTERS_PER_PASS: ${MANUFACTURED_MAX_CLUSTERS_PER_PASS:-500}
+      SIGNAL_CHECK_INTERVAL_S: ${SIGNAL_CHECK_INTERVAL_S:-300}
+      MOBILIZATION_WINDOW_DAYS: ${MOBILIZATION_WINDOW_DAYS:-7}
+      MOBILIZATION_CONFIRM_ENABLED: ${MOBILIZATION_CONFIRM_ENABLED:-false}
       ANALYST_PORT: 8007
       METRICS_PORT: 8007
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2:7b}
-      CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.55}
+      CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.50}
       CLUSTERING_MIN_CLUSTER_SIZE: ${CLUSTERING_MIN_CLUSTER_SIZE:-2}
       TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
       RELEVANCE_CALIBRATION_INTERVAL_S: ${RELEVANCE_CALIBRATION_INTERVAL_S:-21600}
-      RELEVANCE_CALIBRATION_TARGET_PCT: ${RELEVANCE_CALIBRATION_TARGET_PCT:-0.40}
+      RELEVANCE_CALIBRATION_NOISE_K: ${RELEVANCE_CALIBRATION_NOISE_K:-3.0}
       RELEVANCE_CALIBRATION_FLOOR: ${RELEVANCE_CALIBRATION_FLOOR:-0.08}
-      RELEVANCE_CALIBRATION_CEILING: ${RELEVANCE_CALIBRATION_CEILING:-0.50}
       RELEVANCE_CALIBRATION_MIN_ITEMS: ${RELEVANCE_CALIBRATION_MIN_ITEMS:-20}
       CLUSTER_ASSIGN_THRESHOLD: ${CLUSTER_ASSIGN_THRESHOLD:-0.60}
       ENTITY_BLEND_WEIGHT: ${ENTITY_BLEND_WEIGHT:-0.3}
@@ -484,6 +745,12 @@ services:
       IDENTIFIER_EXTRACTION_ENABLED: ${IDENTIFIER_EXTRACTION_ENABLED:-true}
       TEMPLATE_MATCHING_ENABLED: ${TEMPLATE_MATCHING_ENABLED:-true}
       IDENTIFIER_CLUSTER_INTERVAL_S: ${IDENTIFIER_CLUSTER_INTERVAL_S:-300}
+      # The sweep that re-enqueues a lost translate_chunk and gives up on one
+      # that never finishes. The give-up path recomputes the entity MinHash.
+      TRANSLATION_PENDING_RESWEEP_S: ${TRANSLATION_PENDING_RESWEEP_S:-1800}
+      TRANSLATION_PENDING_GIVE_UP_S: ${TRANSLATION_PENDING_GIVE_UP_S:-86400}
+      # Must match the analyst workers, see x-analyst-worker-env.
+      MINHASH_NUM_PERM: ${MINHASH_NUM_PERM:-128}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
       EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
       HF_HOME: /app/models
@@ -503,44 +770,41 @@ services:
   analyse-worker:
     image: anveshak-analyst:latest
     restart: unless-stopped
-    mem_limit: 6g
+    # Must stay below the Docker VM's total RAM or this limit can never bind.
+    # Above it the host-wide OOM killer fires first and picks a fatter victim,
+    # usually postgres or ollama, leaving this worker alive and unattributed.
+    # All five models resident in one process measure 1010 MiB, not the ~6G the
+    # on-disk footprint suggests: NLLB is 4.7G on disk but safetensors maps it
+    # rather than copying. The headroom here was sized for max_jobs=4 concurrent
+    # inference activations on top of that, since every model loader is a
+    # module-level singleton that is never unloaded.
+    #
+    # That sizing did not hold on CPU, measured 2026-09-15: at 6g the worker was
+    # OOM-killed 12 times in 15 hours at anon-rss 6270008kB. The missing term is
+    # allocator retention. Torch and glibc do not return freed activations, so
+    # the idle baseline creeps from 1.0 to 3.0 GiB over a worker's life and the
+    # headroom the old limit assumed was spent before the first job ran.
+    #
+    # 12g covers the 3.0 GiB baseline plus 1.6 GiB per concurrent job at
+    # ANALYST_MAX_JOBS=4. tests/unit/test_analyst_memory_invariant.py pins the
+    # two together so neither can be tuned into the failing pair again.
+    # On GPU the activations move to VRAM and 6g is correct again.
+    #
+    # Override on a host with less RAM than this: the first line of this comment
+    # is not advice. A limit above the VM's total RAM can never bind, and the
+    # host-wide OOM killer then picks a fatter victim instead, usually postgres
+    # or ollama. Lower ANALYST_MAX_JOBS to match when you lower this.
+    # See hardware.md, Re-measurement 2026-09-15.
+    mem_limit: ${ANALYST_MEM_LIMIT:-12g}
     # Without a cpu bound this worker took 900% on a 12-core host: max_jobs=4
     # concurrent torch jobs each defaulting to os.cpu_count() threads.
     cpus: ${ANALYST_WORKER_CPUS:-4}
     command: ["python", "-m", "arq", "anveshak.analyst.jobs.WorkerSettings"]
     environment:
-      <<: *common-env
-      SPACY_EN_MODEL: ${SPACY_EN_MODEL:-en_core_web_md}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2:7b}
-      TRANSLATION_ENABLED: ${TRANSLATION_ENABLED:-true}
-      TRANSLATION_MODEL: ${TRANSLATION_MODEL:-facebook/nllb-200-distilled-600M}
-      TRANSLATION_MAX_CHARS: ${TRANSLATION_MAX_CHARS:-1500}
-      TRANSLATION_MAX_TOKENS: ${TRANSLATION_MAX_TOKENS:-512}
-      TRANSLATION_MAX_INPUT_TOKENS: ${TRANSLATION_MAX_INPUT_TOKENS:-480}
-      TORCH_NUM_THREADS: ${TORCH_NUM_THREADS:-2}
-      NER_CONFIDENCE_THRESHOLD: ${NER_CONFIDENCE_THRESHOLD:-0.75}
-      ENTITY_SIMILARITY_THRESHOLD: ${ENTITY_SIMILARITY_THRESHOLD:-0.85}
-      CLUSTERING_SIMILARITY_THRESHOLD: ${CLUSTERING_SIMILARITY_THRESHOLD:-0.55}
-      CLUSTERING_MIN_CLUSTER_SIZE: ${CLUSTERING_MIN_CLUSTER_SIZE:-2}
-      TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
-      CLUSTER_ASSIGN_THRESHOLD: ${CLUSTER_ASSIGN_THRESHOLD:-0.60}
-      ENTITY_BLEND_WEIGHT: ${ENTITY_BLEND_WEIGHT:-0.3}
-      IDENTIFIER_EXTRACTION_ENABLED: ${IDENTIFIER_EXTRACTION_ENABLED:-true}
-      TEMPLATE_MATCHING_ENABLED: ${TEMPLATE_MATCHING_ENABLED:-true}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
-      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
-      # Credibility auto-update. The drop/boost deltas must stay >= their
-      # matching MIN_AUTO_ threshold or the noise filter silently swallows every
-      # change and rule 8 never writes an audit row. See tests/unit/test_credibility_settings.py.
-      CREDIBILITY_DEEPFAKE_DROP: ${CREDIBILITY_DEEPFAKE_DROP:-1.0}
-      CREDIBILITY_MIN_AUTO_DROP: ${CREDIBILITY_MIN_AUTO_DROP:-1.0}
-      CREDIBILITY_HIGH_THRESHOLD: ${CREDIBILITY_HIGH_THRESHOLD:-60.0}
-      CREDIBILITY_CROSS_VERIFY_BOOST: ${CREDIBILITY_CROSS_VERIFY_BOOST:-5.0}
-      CREDIBILITY_MIN_AUTO_BOOST: ${CREDIBILITY_MIN_AUTO_BOOST:-1.0}
-      CREDIBILITY_CONTRADICTION_DROP: ${CREDIBILITY_CONTRADICTION_DROP:-5.0}
-      CREDIBILITY_NOISE_RATIO_THRESHOLD: ${CREDIBILITY_NOISE_RATIO_THRESHOLD:-0.6}
-      CREDIBILITY_CONTRADICTION_MIN_ITEMS: ${CREDIBILITY_CONTRADICTION_MIN_ITEMS:-5}
-      HF_HOME: /app/models
+      <<: *analyst-worker-env
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8004
+      ANALYST_MAX_JOBS: ${ANALYST_MAX_JOBS:-4}
     volumes:
       - analyst_models:/app/models
     deploy:
@@ -561,6 +825,43 @@ services:
     networks:
       - anveshak-net
 
+  # Every analyst job but content analysis, and every analyst cron (#70).
+  # With ANALYST_MAX_JOBS=1 one CPU Ollama call held the content worker's only
+  # slot for minutes, and Situation binding waited behind 5,000 content items.
+  # Loads the encoder at startup and stance/hostility lazily, never spaCy or
+  # NLLB, so it is much smaller than analyse-worker.
+  analyse-control-worker:
+    image: anveshak-analyst:latest
+    restart: unless-stopped
+    # Stance (mDeBERTa) and hostility (XLM-R large) are the resident term once
+    # the first cluster is scored. Must stay below the Docker VM's total RAM,
+    # for the reason given on analyse-worker. See hardware.md.
+    mem_limit: ${ANALYST_CONTROL_MEM_LIMIT:-4g}
+    cpus: ${ANALYST_CONTROL_WORKER_CPUS:-2}
+    command: ["python", "-m", "arq", "anveshak.analyst.jobs.ControlWorkerSettings"]
+    environment:
+      <<: *analyst-worker-env
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8009
+      ANALYST_CONTROL_MAX_JOBS: ${ANALYST_CONTROL_MAX_JOBS:-2}
+    volumes:
+      - analyst_models:/app/models
+    depends_on:
+      analyse-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "/workspace/sdk/arq_health.sh", "arq:analyst-control"]
+      <<: *worker-healthcheck-defaults
+      start_period: 120s
+    networks:
+      - anveshak-net
+
   # ARQ worker for generate_report jobs (RAG retrieval, Ollama LLM, geocoding, PDF)
   # Reporter FastAPI container eliminated — CRUD routes are in API gateway,
   # PDF served from shared reporter_output volume.
@@ -572,18 +873,26 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     environment:
-      <<: *common-env
+      <<: [*common-env, *llm-env, *clock-env]
       REPORT_OUTPUT_DIR: /app/reports
       REPORT_TEMPLATE_DIR: /app/templates
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2:7b}
       ANALYST_SERVICE_URL: http://analyse-scheduler:8007
       OLLAMA_REPORT_TIMEOUT_S: ${OLLAMA_REPORT_TIMEOUT_S:-540}
+      RAG_EMBED_TIMEOUT_S: ${RAG_EMBED_TIMEOUT_S:-120}
+      RAG_EMBED_CONNECT_TIMEOUT_S: ${RAG_EMBED_CONNECT_TIMEOUT_S:-5.0}
       OLLAMA_CIRCUIT_BREAKER_THRESHOLD: ${OLLAMA_CIRCUIT_BREAKER_THRESHOLD:-5}
       OLLAMA_CIRCUIT_BREAKER_COOLDOWN_S: ${OLLAMA_CIRCUIT_BREAKER_COOLDOWN_S:-120}
       TOPIC_RELEVANCE_THRESHOLD: ${TOPIC_RELEVANCE_THRESHOLD:-0.35}
+      REPORT_AUDIENCE_CONFIG_PATH: ${REPORT_AUDIENCE_CONFIG_PATH:-/workspace/infra/configs/audiences/report_actions.yaml}
       METRICS_PORT: 8006
     volumes:
       - reporter_output:/app/reports
+      # Recommended actions per audience are the customer's to edit (#57).
+      # The image carries a copy so the container starts without the mount,
+      # and this makes an edit on the host the file the worker reads.
+      # Read-only, and picked up on restart, since the loader caches it.
+      - ../infra/configs/audiences:/workspace/infra/configs/audiences:ro
     ports:
       - "8006:8006"
     depends_on:
@@ -628,8 +937,12 @@ services:
   analyse-vision-worker:
     image: anveshak-vision:latest
     restart: unless-stopped
-    mem_limit: 6g
+    # Capped below the Docker VM's total RAM so an overrun kills this
+    # container rather than the host. 2.8G of weights on disk, loaded lazily.
+    mem_limit: 3g
     environment:
+      # Prometheus server in the ARQ worker process (#70)
+      METRICS_PORT: 8008
       <<: *vision-env
       HF_HOME: /app/models
     volumes:
@@ -683,6 +996,8 @@ services:
   # ---------------------------------------------------------------------------
 
   loki:
+    profiles:
+      - observability
     image: grafana/loki:3.0.0
     restart: unless-stopped
     mem_limit: 512m
@@ -702,6 +1017,8 @@ services:
       - anveshak-net
 
   promtail:
+    profiles:
+      - observability
     image: grafana/promtail:3.0.0
     restart: unless-stopped
     mem_limit: 128m
@@ -723,6 +1040,8 @@ services:
   # ---------------------------------------------------------------------------
 
   postgres-exporter:
+    profiles:
+      - observability
     image: prometheuscommunity/postgres-exporter:latest
     restart: unless-stopped
     mem_limit: 64m
@@ -743,6 +1062,8 @@ services:
       - anveshak-net
 
   redis-exporter:
+    profiles:
+      - observability
     image: oliver006/redis_exporter:latest
     restart: unless-stopped
     mem_limit: 64m
@@ -759,9 +1080,14 @@ services:
       - anveshak-net
 
   prometheus:
+    profiles:
+      - observability
     image: prom/prometheus:latest
     restart: unless-stopped
     mem_limit: 512m
+    # Read by the environment external label in prometheus.yml.
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -782,6 +1108,8 @@ services:
       - anveshak-net
 
   alertmanager:
+    profiles:
+      - observability
     image: prom/alertmanager:latest
     restart: unless-stopped
     mem_limit: 128m
@@ -799,9 +1127,14 @@ services:
       - anveshak-net
 
   grafana:
+    profiles:
+      - observability
     image: grafana/grafana:latest
     restart: unless-stopped
-    mem_limit: 256m
+    # 256m OOM-killed this container four times: provisioned dashboards plus
+    # the Loki and Prometheus datasources sit at roughly 318M resident, and
+    # measured 416M once running, which left 512m at 81 percent.
+    mem_limit: 768m
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
@@ -837,10 +1170,40 @@ services:
   # ---------------------------------------------------------------------------
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    profiles:
+      - observability
+    # v0.49.1 emitted zero per-container series on Docker 29's containerd
+    # snapshotter. Its docker handler resolves each container's read-write layer
+    # through image/<driver>/layerdb, a layout that storage driver no longer
+    # writes, so every container failed to register and only cgroup slice
+    # aggregates reached Prometheus. v0.55.1 reads the snapshotter directly.
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
     container_name: anveshak-cadvisor
     restart: unless-stopped
     privileged: true
+    # store_container_labels=false drops roughly 25 always-empty
+    # container_label_* labels from every series. It keeps id, name and image.
+    # docker_only=true drops the systemd slice cgroups that the Prometheus keep
+    # rule discards anyway.
+    command:
+      - --store_container_labels=false
+      - --docker_only=true
+      # Sample faster than the 30s scrape. allow_dynamic_housekeeping defaults
+      # to true and backs idle containers off toward max_housekeeping_interval
+      # (1m), so sampling AT 30s lets a scrape land on an unchanged counter and
+      # flatlines rate(). Cheap now that the disk collectors are off.
+      - --housekeeping_interval=15s
+      # This flag REPLACES cadvisor's default disable set rather than adding to
+      # it, so every default name must be repeated or that collector switches
+      # back ON. This list is cadvisor's own default plus disk and diskIO.
+      # The disk collectors walk /rootfs every housekeeping pass, and that
+      # dentry and inode cache was 186M of reclaimable kernel slab, enough to
+      # hit the cgroup ceiling 445 times in the first minute. Nothing in this
+      # repo reads container_fs_*.
+      # network stays ENABLED: anveshak_containers.json has four panels on
+      # container_network_*, and those counters come from the container netns
+      # rather than a filesystem walk, so they cost none of the slab above.
+      - --disable_metrics=advtcp,cpu_topology,cpuset,disk,diskIO,hugetlb,memory_numa,process,referenced_memory,resctrl,sched,tcp,udp
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -848,6 +1211,9 @@ services:
       - /var/lib/docker/:/var/lib/docker:ro
     ports:
       - "8080:8080"
+    # Measured 21M steady state with the disk collectors off, so 128m leaves
+    # roughly 6x headroom. Do not re-enable those collectors without raising
+    # this: with them on the same container sat at 245M of kernel slab.
     mem_limit: 128m
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 from anveshak.db import DBConnection
@@ -18,7 +19,13 @@ from fastapi import (
     WebSocketDisconnect,
 )
 
-from ..auth.rbac import get_user_org, is_super_admin, require_org_context, require_role
+from ..auth.jwt import (
+    TokenRefusalReason,
+    TokenRefusedError,
+    authenticate_token,
+    is_token_revoked_fail_open,
+)
+from ..auth.rbac import require_org_context, require_role
 from ..db import audit as audit_db
 from ..db import signals as signals_db
 from ..db import topics as topics_db
@@ -33,20 +40,34 @@ router = APIRouter(prefix="/api/v1/signals", tags=["signals"])
 # WebSocket connection registry
 # ---------------------------------------------------------------------------
 
-# Map of analyst_session_id → (WebSocket, connected_at datetime)
-_sessions: dict[str, tuple[WebSocket, datetime]] = {}
+
+@dataclass(frozen=True)
+class _Session:
+    """A connected analyst session and the organisation its token belongs to."""
+
+    websocket: WebSocket
+    connected_at: datetime
+    org_id: str
 
 
-async def broadcast_signal(signal: dict) -> None:
-    """Push a new signal to all connected analyst sessions (criteria 2.18).
+# Map of analyst_session_id to its session
+_sessions: dict[str, _Session] = {}
 
+
+async def broadcast_signal(signal: dict, org_id: str) -> None:
+    """Push a new signal to the connected sessions of its organisation (criteria 2.18).
+
+    org_id is the organisation of the signal's topic. A session of any other
+    organisation never sees the signal, so its description cannot leak.
     Dead connections are cleaned up. Schema per criteria 2.19:
     {"type": "signal", "signal_id": ..., "topic_id": ..., "severity": ...}
     """
     dead: list[str] = []
-    for session_id, (ws, _) in list(_sessions.items()):
+    for session_id, session in list(_sessions.items()):
+        if session.org_id != org_id:
+            continue
         try:
-            await ws.send_json(signal)
+            await session.websocket.send_json(signal)
         except Exception:
             dead.append(session_id)
 
@@ -59,6 +80,70 @@ async def broadcast_signal(signal: dict) -> None:
 # WebSocket endpoint (criteria 2.17, 2.18, 2.20)
 # ---------------------------------------------------------------------------
 
+# Close codes the workbench acts on. Invalid, expired and revoked tokens mean
+# the analyst must sign in again; no organisation means there is nothing to
+# deliver. None of them is worth a reconnect. Issue #87.
+WS_CLOSE_TOKEN_INVALID = 4001
+WS_CLOSE_TOKEN_EXPIRED = 4002
+WS_CLOSE_NO_ORG = 4003
+WS_CLOSE_TOKEN_REVOKED = 4004
+
+_CLOSE_CODE_FOR_REFUSAL: dict[TokenRefusalReason, int] = {
+    "invalid": WS_CLOSE_TOKEN_INVALID,
+    "expired": WS_CLOSE_TOKEN_EXPIRED,
+    "revoked": WS_CLOSE_TOKEN_REVOKED,
+}
+
+# A keep-alive ping goes out this often, and revocation is re-checked before
+# each one, so a revoked token loses its socket within one interval.
+WS_PING_INTERVAL_S = 30.0
+
+
+def _ws_redis(websocket: WebSocket) -> Any:
+    """Redis for the revocation check, the same pool REST routes use."""
+    return getattr(websocket.app.state, "arq_pool", None)
+
+
+async def _refuse(websocket: WebSocket, session_id: str, code: int, reason: str) -> None:
+    """Close a socket that will never be registered, with a code the browser sees.
+
+    Closing before accept makes the server answer the handshake with HTTP 403,
+    which a browser reports as close code 1006, indistinguishable from a
+    network drop, so the workbench would reconnect forever. Accepting first
+    lets the code through. Nothing is sent and nothing is registered, because
+    the token has already been refused.
+    """
+    log.info("signals.ws_refused", session_id=session_id, code=code, reason=reason)
+    await websocket.accept()
+    await websocket.close(code=code)
+
+
+async def _hold_until_token_ends(
+    websocket: WebSocket, session_id: str, *, exp: float, jti: str, redis: Any
+) -> None:
+    """Ping the socket until its token expires or is revoked, then close it.
+
+    The token is checked at connect and again before every ping: expiry by its
+    exp claim, revocation through the same Redis blocklist REST uses. Returns
+    when the socket has been closed; WebSocketDisconnect propagates.
+    """
+    while True:
+        remaining = exp - datetime.now(UTC).timestamp()
+        if remaining > 0:
+            await asyncio.sleep(min(WS_PING_INTERVAL_S, remaining))
+        reason: TokenRefusalReason
+        if datetime.now(UTC).timestamp() >= exp:
+            reason = "expired"
+        elif await is_token_revoked_fail_open(redis, jti):
+            reason = "revoked"
+        else:
+            await websocket.send_json({"type": "ping"})
+            continue
+        code = _CLOSE_CODE_FOR_REFUSAL[reason]
+        log.info("signals.ws_closed", session_id=session_id, code=code, reason=f"token {reason}")
+        await websocket.close(code=code)
+        return
+
 
 @router.websocket("/ws/{analyst_session_id}")
 async def signal_websocket(
@@ -68,77 +153,88 @@ async def signal_websocket(
     since: str | None = Query(
         default=None, description="ISO datetime — replay missed signals after this timestamp"
     ),
+    redis: Any = Depends(_ws_redis),
 ):
     """WebSocket endpoint for real-time signal delivery to analyst sessions.
 
-    - Authenticated via ?token= query param (criteria 2.17)
+    - Authenticated via ?token= query param (criteria 2.17), by the same check
+      REST uses, revocation included
     - On connect: replays signals missed since `since` timestamp (criteria 2.20)
-    - Sends keep-alive ping every 30s
+    - Sends keep-alive ping every 30s, re-checking revocation before each
+    - Closes when the token expires or is revoked (issue #87)
     - Status flow: new → acknowledged → dismissed (criteria 2.14)
     """
-    from ..auth.jwt import verify_token
-
     try:
-        user_payload = verify_token(token)
-    except Exception:
-        await websocket.close(code=4001)
+        user_payload = await authenticate_token(token, redis)
+    except TokenRefusedError as refused:
+        await _refuse(
+            websocket,
+            analyst_session_id,
+            _CLOSE_CODE_FOR_REFUSAL[refused.reason],
+            f"token {refused.reason}",
+        )
         return
 
-    if not isinstance(user_payload, dict):
-        await websocket.close(code=4001)
+    # Signals belong to an organisation, so a caller with none gets none. That
+    # includes the super-admin, which reads no organisation's data (issue #82).
+    ws_org_id = user_payload.get("org_id")
+    if not ws_org_id:
+        await _refuse(websocket, analyst_session_id, WS_CLOSE_NO_ORG, "no organisation in token")
         return
-
-    # Enforce org boundary: super-admin sees all, others MUST have org_id
-    user_role = user_payload.get("role", "")
-    if user_role == "super-admin":
-        ws_org_id = None  # intentional: super-admin sees all orgs' signals
-    else:
-        ws_org_id = user_payload.get("org_id")
-        if not ws_org_id:
-            await websocket.close(code=4003)
-            return
 
     await websocket.accept()
 
-    connected_at = datetime.now(UTC)
-    _sessions[analyst_session_id] = (websocket, connected_at)
+    session = _Session(websocket=websocket, connected_at=datetime.now(UTC), org_id=ws_org_id)
+    _sessions[analyst_session_id] = session
     log.info("signals.ws_connected", session_id=analyst_session_id)
 
-    # Replay missed signals if client provides a reconnect timestamp (criteria 2.20)
-    if since:
-        try:
-            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
-            # Fetch from DB using a direct connection — websocket handler can't use Depends
-            pool = get_pool()
-            if pool:
-                async with pool.acquire() as conn:
-                    missed = await signals_db.get_missed_signals(conn, since_dt, org_id=ws_org_id)
-                    for row in missed:
-                        await websocket.send_json(
-                            {
-                                "type": "signal_replay",
-                                "signal_id": row["id"],
-                                "topic_id": row["topic_id"],
-                                "cluster_id": row["cluster_id"],
-                                "signal_type": row["signal_type"],
-                                "created_at": row["created_at"].isoformat(),
-                            }
-                        )
-                    log.info(
-                        "signals.ws_replay_sent",
-                        session_id=analyst_session_id,
-                        count=len(missed),
-                    )
-        except Exception as exc:
-            log.warning("signals.ws_replay_failed", error=str(exc))
-
     try:
-        while True:
-            await asyncio.sleep(30)
-            await websocket.send_json({"type": "ping"})
+        # Replay missed signals if client provides a reconnect timestamp (criteria 2.20)
+        if since:
+            await _replay_missed(websocket, analyst_session_id, since, ws_org_id)
+        await _hold_until_token_ends(
+            websocket,
+            analyst_session_id,
+            exp=float(user_payload["exp"]),
+            jti=user_payload["jti"],
+            redis=redis,
+        )
     except WebSocketDisconnect:
-        _sessions.pop(analyst_session_id, None)
         log.info("signals.ws_disconnected", session_id=analyst_session_id)
+    finally:
+        # A reconnect under the same session id may already have replaced us.
+        if _sessions.get(analyst_session_id) is session:
+            del _sessions[analyst_session_id]
+
+
+async def _replay_missed(websocket: WebSocket, session_id: str, since: str, org_id: str) -> None:
+    """Send the organisation's signals created after `since` (criteria 2.20)."""
+    try:
+        since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        # A direct connection, released after the replay. A Depends(get_db)
+        # connection would be held for the whole life of the socket.
+        pool = get_pool()
+        if pool is None:
+            log.warning("signals.ws_replay_skipped", session_id=session_id, reason="no db pool")
+            return
+        async with pool.acquire() as conn:
+            missed = await signals_db.get_missed_signals(conn, since_dt, org_id=org_id)
+            for row in missed:
+                await websocket.send_json(
+                    {
+                        "type": "signal_replay",
+                        "signal_id": row["id"],
+                        "topic_id": row["topic_id"],
+                        "cluster_id": row["cluster_id"],
+                        "signal_type": row["signal_type"],
+                        "created_at": row["created_at"].isoformat(),
+                    }
+                )
+            log.info("signals.ws_replay_sent", session_id=session_id, count=len(missed))
+    except WebSocketDisconnect:
+        raise
+    except Exception as exc:
+        log.warning("signals.ws_replay_failed", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -165,19 +261,18 @@ async def list_signals(
     if since is not None or until is not None:
         _since = since or datetime.min.replace(tzinfo=UTC)
         _until = until or datetime.now(UTC)
-        _org_id = None if is_super_admin(user) else get_user_org(user)
+        org_id = require_org_context(user)
+        if topic_id:
+            await topics_db.verify_topic_access(db, topic_id, user)
         items = await signals_db.list_signals_filtered(
-            db, status, _since, _until, topic_id=topic_id, org_id=_org_id
+            db, status, _since, _until, topic_id=topic_id, org_id=org_id
         )
         return paginate_rows(items, len(items), 0, len(items) or limit)
     if topic_id:
-        items, total = await signals_db.list_signals(db, status, limit, offset, topic_id=topic_id)
+        await topics_db.verify_topic_access(db, topic_id, user)
+        items, total = await signals_db.list_signals_by_topic(db, status, topic_id, limit, offset)
         return paginate_rows(items, total, offset, limit)
-    if is_super_admin(user):
-        items, total = await signals_db.list_signals(db, status, limit, offset)
-        return paginate_rows(items, total, offset, limit)
-    # Super-admin already returned above, so a non-super-admin with no org is a
-    # broken token: 400 beats silently listing nothing.
+    # A token with no org is broken: 400 beats silently listing nothing.
     org_id = require_org_context(user)
     items, total = await signals_db.list_signals_by_org(db, status, org_id, limit, offset)
     return paginate_rows(items, total, offset, limit)
@@ -192,8 +287,23 @@ async def daily_signal_counts(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Return per-day signal counts for the calendar strip (no LIMIT, lightweight)."""
-    org_id = None if is_super_admin(user) else get_user_org(user)
+    org_id = require_org_context(user)
     return await signals_db.daily_signal_counts(db, status, since, until, org_id=org_id)
+
+
+async def _verify_signal_access(db: DBConnection, signal_id: str, user: dict) -> None:
+    """404 unless the signal exists and its topic belongs to the caller's org.
+
+    A foreign signal answers the same 404 as a missing one, so its existence
+    does not leak either.
+    """
+    topic_id = await signals_db.get_signal_topic_id(db, signal_id)
+    if topic_id is None:
+        raise HTTPException(status_code=404, detail="Signal not found")
+    try:
+        await topics_db.verify_topic_access(db, topic_id, user)
+    except HTTPException as exc:
+        raise HTTPException(status_code=404, detail="Signal not found") from exc
 
 
 @router.get("/{signal_id}")
@@ -203,6 +313,7 @@ async def get_signal(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Fetch a single signal by ID."""
+    await _verify_signal_access(db, signal_id, user)
     signal = await signals_db.get_signal(db, signal_id)
     if not signal:
         raise HTTPException(status_code=404, detail="Signal not found")
@@ -216,15 +327,7 @@ async def get_signal_connections(
     user: dict = Depends(require_role("viewer", "analyst", "admin")),
 ):
     """Return graph data (nodes + edges) for a signal's connections."""
-    # Verify org access via signal's topic_id before returning graph data
-    signal_row = await db.fetchrow(
-        "SELECT topic_id FROM signals WHERE id = $1",
-        signal_id,
-    )
-    if not signal_row:
-        raise HTTPException(status_code=404, detail="Signal not found")
-    if signal_row["topic_id"]:
-        await topics_db.verify_topic_access(db, signal_row["topic_id"], user)
+    await _verify_signal_access(db, signal_id, user)
     return await signals_db.get_signal_connections(db, signal_id)
 
 
@@ -236,6 +339,7 @@ async def acknowledge_signal(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     """Transition signal: new → acknowledged (criteria 2.15)."""
+    await _verify_signal_access(db, signal_id, user)
     row = await signals_db.acknowledge_signal(db, signal_id, datetime.now(UTC))
     if not row:
         raise HTTPException(status_code=404, detail="Signal not found or not in 'new' state")
@@ -258,6 +362,7 @@ async def dismiss_signal(
     user: dict = Depends(require_role("analyst", "admin")),
 ):
     """Transition signal: new|acknowledged → dismissed (criteria 2.16)."""
+    await _verify_signal_access(db, signal_id, user)
     row = await signals_db.dismiss_signal(db, signal_id, datetime.now(UTC))
     if not row:
         raise HTTPException(

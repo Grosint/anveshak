@@ -40,7 +40,9 @@ class DomainRateLimiter:
             now = time.monotonic()
             last = self._last_request.get(domain, 0.0)
             gap = settings.scraper_per_domain_delay_s
-            jitter = random.uniform(
+            # Politeness jitter, not a secret: nothing depends on it being
+            # unpredictable to an attacker.
+            jitter = random.uniform(  # nosec B311
                 -settings.scraper_per_domain_jitter_s,
                 settings.scraper_per_domain_jitter_s,
             )

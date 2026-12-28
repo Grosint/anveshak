@@ -1,7 +1,9 @@
 """X/Twitter adapter — M3 (criteria 3.20–3.26).
 
 SPEND GUARD IS CRITICAL.
-X API charges $0.005 per read. XSpendGuard atomically enforces the monthly cap
+X API charges $0.005 per post read and $0.010 per user read. The cap is in
+post-read units, and each call is charged for its posts and their authors.
+XSpendGuard atomically enforces the monthly cap
 using a Redis counter keyed by calendar month. It hard-stops ALL X API calls
 when the cap is reached — never exceeded silently (criteria 3.22, 3.30).
 
@@ -16,6 +18,8 @@ make_x_adapter(): factory that returns the correct class by settings.x_adapter_m
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import UTC, datetime
 from typing import AsyncIterator
 
@@ -58,30 +62,37 @@ def _seconds_until_month_end() -> int:
 class XSpendGuard:
     """Atomic spend guard backed by Redis Lua script.
 
-    check_and_increment() must be called BEFORE every X API call.
-    Returns True  → under cap, call is permitted, counter incremented.
-    Returns False → at or above cap, call is BLOCKED, warning logged.
+    check_and_increment(units=N) must be called BEFORE every X API call.
+    Returns True  → under cap, call is permitted, counter incremented by N.
+    Returns False → the call would cross the cap, so it is BLOCKED entirely.
+
+    X charges per item retrieved, not per call, so ``units`` is the number of
+    items the call asks for. Incrementing by one per call would make the cap
+    meaningless the moment max_results moved off 1.
 
     Uses a Lua script for true atomicity — no race window between
-    INCR and cap check that could allow concurrent calls to overshoot.
+    INCRBY and cap check that could allow concurrent calls to overshoot.
     """
 
-    # Lua script: atomically check cap, increment if under, set TTL on first use.
-    # Returns new count on success, -1 if at/over cap.
+    # Lua script: atomically check cap, increment by units, set TTL on first
+    # use. Returns the new count on success, -1 when the call would cross the
+    # cap. A partial charge is never left behind: the whole increment is
+    # rolled back rather than the call being allowed to run half-paid.
     _LUA_CHECK_AND_INCREMENT = """\
 local key = KEYS[1]
 local cap = tonumber(ARGV[1])
 local ttl = tonumber(ARGV[2])
+local units = tonumber(ARGV[3])
 local current = tonumber(redis.call('GET', key) or '0')
-if current >= cap then
+if current + units > cap then
     return -1
 end
-local new_count = redis.call('INCR', key)
-if new_count == 1 then
+local new_count = redis.call('INCRBY', key, units)
+if new_count == units then
     redis.call('EXPIRE', key, ttl)
 end
 if new_count > cap then
-    redis.call('DECR', key)
+    redis.call('DECRBY', key, units)
     return -1
 end
 return new_count
@@ -91,14 +102,15 @@ return new_count
         self._redis = redis
         self._cap = cap
 
-    async def check_and_increment(self) -> bool:
-        """Atomically increment and check monthly cap via Lua script.
+    async def check_and_increment(self, units: int = 1) -> bool:
+        """Atomically charge ``units`` reads against the monthly cap.
 
         The entire check-increment-TTL sequence runs as a single atomic
         Redis operation. Concurrent calls cannot race past the cap.
         """
         key = _monthly_key()
         ttl = _seconds_until_month_end()
+        units = max(1, int(units))
 
         # redis-py declares keys_and_args as str, and the Lua calls tonumber()
         # on every ARGV, so pass strings rather than relying on client encoding.
@@ -106,7 +118,7 @@ return new_count
         # return. ArqRedis is async and awaits fine at runtime.
         result = int(
             await self._redis.eval(  # pyright: ignore[reportGeneralTypeIssues]
-                self._LUA_CHECK_AND_INCREMENT, 1, key, str(self._cap), str(ttl)
+                self._LUA_CHECK_AND_INCREMENT, 1, key, str(self._cap), str(ttl), str(units)
             )
         )
 
@@ -114,11 +126,12 @@ return new_count
             log.warning(
                 "x.spend_guard.cap_reached",
                 cap=self._cap,
+                units_requested=units,
                 key=key,
             )
             return False
 
-        if result == 1:
+        if result == units:
             log.info("x.spend_guard.month_started", cap=self._cap, ttl_seconds=ttl)
 
         log.debug("x.spend_guard.ok", monthly_reads=result, cap=self._cap)
@@ -135,16 +148,72 @@ return new_count
 # ---------------------------------------------------------------------------
 
 
+# X usernames are letters, digits and underscores; X documents 15 at most.
+# The character set is what keeps a username from spoofing another name, so
+# the length bound is loose: an account past the documented limit keeps its
+# name rather than falling back to its id.
+_USERNAME = re.compile(r"[A-Za-z0-9_]{1,50}")
+
+
+def _author_url(author_id: str) -> str:
+    """The account link for an X user, by the id that survives a rename."""
+    return f"https://x.com/i/user/{author_id}"
+
+
+# Longest display name kept in a source name. X caps display names at 50
+# characters, so this only bites on a value that is not what X documents.
+_MAX_DISPLAY_NAME_CHARS = 100
+
+
+def _clean_display_name(value: object) -> str:
+    """The account's own display name, safe to show in a source list.
+
+    The account owner controls it. Control and format characters, which
+    include the bidirectional overrides and zero-width characters that make
+    one name render as another, are removed, and the length is capped.
+    """
+    if not isinstance(value, str):
+        return ""
+    kept = "".join(ch for ch in value if unicodedata.category(ch) not in ("Cc", "Cf"))
+    return " ".join(kept.split())[:_MAX_DISPLAY_NAME_CHARS]
+
+
+def _valid_username(user: object | None) -> str | None:
+    """The account's username, or None when it is absent or not one X would issue."""
+    username = getattr(user, "username", None) if user is not None else None
+    if isinstance(username, str) and _USERNAME.fullmatch(username):
+        return username
+    return None
+
+
+def _author_name(author_id: str, user: object | None) -> str:
+    """Source name an analyst reads: "@username", with the display name if different.
+
+    The username is the trusted part: X restricts it to letters, digits and
+    underscore. The display name is shown after it, in brackets, never alone.
+    """
+    username = _valid_username(user)
+    if username is None:
+        return f"X user {author_id}"
+    display = _clean_display_name(getattr(user, "name", None))
+    if display and display != username:
+        return f"@{username} ({display})"
+    return f"@{username}"
+
+
 class XPollingAdapter(SourceAdapterBase):
     """Polls Twitter/X recent search API.
 
-    Pay-per-use: $0.005/read. spend_guard is called before every API request.
+    Pay-per-use. spend_guard is called before every API request.
     source_handles are ignored (X recent search is keyword-based, not account-based).
+    Each tweet's source is the account that posted it, which ingest registers
+    on first sight (registers_sources, ADR 0014).
     """
 
     adapter_id = "x-polling-v1"
     platform = "twitter"
     adapter_version = "1.0.0"
+    registers_sources = True
 
     def __init__(self, redis: ArqRedis) -> None:
         self._client: tweepy.asynchronous.AsyncClient | None = None
@@ -190,16 +259,33 @@ class XPollingAdapter(SourceAdapterBase):
         if not query:
             return
 
+        # Language filter comes from settings. A hardcoded lang:en drops the
+        # Hindi half of the discourse, and the seven-day search window makes
+        # that loss permanent rather than recoverable by a later backfill.
+        languages = [code for code in settings.x_search_languages if code]
+        lang_filter = ""
+        if languages:
+            lang_clause = " OR ".join(f"lang:{code}" for code in languages)
+            lang_filter = f" ({lang_clause})" if len(languages) > 1 else f" {lang_clause}"
+
         # SPEND GUARD — must check before every API call (criteria 3.22, 3.30)
-        allowed = await self._spend_guard.check_and_increment()
+        # Charged per item, so the guard is charged the width this call asks
+        # for rather than one per call. Rule 11. The author of each tweet is
+        # expanded in the same call and may be billed as a user read, so the
+        # charge is the worst case of every tweet by a different author. It is
+        # not refunded afterwards: the guard cannot see what X billed.
+        units = settings.x_max_results * (1 + settings.x_user_read_units)
+        allowed = await self._spend_guard.check_and_increment(units=units)
         if not allowed:
             return  # hard stop — no API call made (criteria 3.30)
 
         try:
             response = await self._client.search_recent_tweets(
-                query=f"{query} -is:retweet lang:en",
-                max_results=10,
+                query=f"{query} -is:retweet{lang_filter}",
+                max_results=settings.x_max_results,
                 tweet_fields=["created_at", "lang", "author_id", "public_metrics"],
+                expansions=["author_id"],
+                user_fields=["username", "name"],
             )
         except tweepy.TooManyRequests as exc:
             raise AdapterRateLimitError("X API rate limit hit") from exc
@@ -215,7 +301,22 @@ class XPollingAdapter(SourceAdapterBase):
         if not response.data:  # pyright: ignore[reportAttributeAccessIssue]
             return
 
+        includes = getattr(response, "includes", None) or {}
+        users = {str(user.id): user for user in includes.get("users", None) or []}
+
         for tweet in response.data:  # pyright: ignore[reportAttributeAccessIssue]
+            raw_author_id = getattr(tweet, "author_id", None)
+            # X ids are numeric. Anything else cannot name an account, and
+            # would put an arbitrary string into the source URL.
+            if not raw_author_id or not str(raw_author_id).isdigit():
+                # Without an author there is no source to attach the tweet to.
+                log.warning("x.tweet.no_author", tweet_id=str(tweet.id))
+                continue
+            author_id = str(raw_author_id)
+            user = users.get(author_id)
+            if user is None:
+                log.warning("x.author.not_expanded", tweet_id=str(tweet.id), author_id=author_id)
+
             # Capture engagement metrics from public_metrics
             engagement: dict[str, int | float] = {}
             metrics = getattr(tweet, "public_metrics", None) or {}
@@ -235,11 +336,20 @@ class XPollingAdapter(SourceAdapterBase):
                 url=f"https://x.com/i/web/status/{tweet.id}",
                 platform=self.platform,
                 captured_at=tweet.created_at or datetime.now(UTC),
-                # authenticate() rejects a missing token, so this is set by now.
-                source_handle=(settings.x_bearer_token or "")[:8] + "...",  # anonymised
+                # created_at is requested in tweet_fields, so it is present
+                # unless the platform omitted it. None stays None.
+                published_at=tweet.created_at or None,
+                # The source is the posting account, keyed by author id so it
+                # survives a username change. The adapter id used to go here,
+                # matched no sources row, and every tweet was dropped at ingest
+                # after its reads were charged (ADR 0014).
+                source_handle=_author_url(author_id),
+                source_name=_author_name(author_id, user),
                 language=tweet.lang if hasattr(tweet, "lang") else None,
                 engagement=engagement or None,
-                author_id=str(tweet.author_id) if getattr(tweet, "author_id", None) else None,
+                author_id=author_id,
+                # Only a username X would issue is recorded as the handle.
+                author_handle=_valid_username(user),
             )
 
     async def health(self) -> dict:

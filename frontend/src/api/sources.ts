@@ -17,6 +17,9 @@ export interface Source {
   health_error: string | null
   last_checked_at: string | null
   topic_links_count: number
+  report_warning_count: number
+  /** Registered by a search adapter, not an analyst; no topic link by design (ADR 0014). */
+  discovered: boolean
 }
 
 export interface HealthCheckResult {
@@ -76,11 +79,6 @@ export const sourcesApi = {
         null,
         { params: { is_active: isActive } },
       )
-      .then((r) => r.data),
-
-  getReportWarningsCount: (sourceId: string) =>
-    api
-      .get<{ source_id: string; warning_count: number }>(`/api/v1/sources/${sourceId}/report-warnings/count`)
       .then((r) => r.data),
 
   checkHealth: (sourceId: string) =>

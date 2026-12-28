@@ -4,6 +4,7 @@ import { identifiersApi, type IdentifierType, type TopIdentifier, type Identifie
 import { Spinner } from '../components/ui/Spinner'
 import ExportButton from '../components/ui/ExportButton'
 import { format } from 'date-fns'
+import { externalHref } from '../lib/url'
 
 const IDENTIFIER_TYPES: { value: IdentifierType; label: string }[] = [
   { value: 'PHONE_IN', label: 'Phone' },
@@ -424,7 +425,7 @@ function ClusterDetailPanel({
                     {/* Source link */}
                     {item.url && (
                       <a
-                        href={item.url}
+                        href={externalHref(item.url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-[10px] text-anveshak-accent/70 hover:text-anveshak-accent hover:underline mt-1 inline-block"

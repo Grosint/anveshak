@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -187,7 +186,7 @@ async def insert_catalog_approval(
     topic_id: str,
     source_id: str,
     approved_by: str,
-    labels_json: str,
+    labels: dict[str, Any],
 ) -> None:
     """Record that an analyst approved a catalog entry for a topic."""
     await conn.execute(
@@ -197,7 +196,7 @@ async def insert_catalog_approval(
         source_id,
         approved_by,
         datetime.now(UTC),
-        labels_json,
+        labels,
     )
 
 
@@ -250,14 +249,15 @@ async def upsert_discovered(
     citation_count: int = 1,
     confidence_score: float | None = None,
     evidence: dict[str, Any] | None = None,
-    labels_json: str = "{}",
+    *,
+    labels: dict[str, Any],
 ) -> None:
     """Insert or update a discovered source.
 
-    ON CONFLICT increments citation_count and merges evidence.
+    ON CONFLICT increments citation_count and merges evidence. Both sides of
+    the `||` merge are jsonb objects, so the merge is a key-wise union.
     """
     now = datetime.now(UTC)
-    evidence_json = json.dumps(evidence) if evidence else "{}"
     await conn.execute(
         SQL_UPSERT_DISCOVERED,
         str(uuid.uuid4()),  # id
@@ -267,9 +267,9 @@ async def upsert_discovered(
         discovery_method,
         citation_count,
         confidence_score,
-        evidence_json,
+        evidence or {},
         now,
-        labels_json,
+        labels,
     )
 
 

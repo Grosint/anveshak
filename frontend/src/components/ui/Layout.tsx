@@ -1,15 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Outlet, NavLink, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { useTheme } from '../../contexts/ThemeContext'
-import { useAuth } from '../../contexts/AuthContext'
-import { useWS } from '../../contexts/WSContext'
+import { useTheme } from '../../contexts/theme'
+import { useAuth } from '../../contexts/auth'
+import { useWS } from '../../contexts/ws'
 import { sourcesApi } from '../../api/sources'
+import { isPlatformAdmin } from '../../lib/roles'
 import IdentifierSearch from '../search/IdentifierSearch'
 
 const primaryNav = [
   { to: '/topics',      label: 'Topics',      icon: <TargetIcon /> },
   { to: '/signals',     label: 'Signals',     icon: <ZapIcon /> },
+  { to: '/candidates',  label: 'Candidates',  icon: <InboxIcon /> },
   { to: '/cases',       label: 'Cases',       icon: <TrackerIcon /> },
   { to: '/vision',      label: 'Vision',      icon: <EyeIcon /> },
 ]
@@ -28,36 +30,43 @@ export default function Layout() {
   const { user, logout } = useAuth()
   const { status: wsStatus } = useWS()
   const navigate = useNavigate()
+  // The super-admin belongs to no organisation, so it gets neither the
+  // organisation-scoped pages nor the identifier search. Issue #82.
+  const platformAdmin = isPlatformAdmin(user?.role)
+  const nav = platformAdmin ? [] : primaryNav
   const [searchParams, setSearchParams] = useSearchParams()
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchInitialQuery, setSearchInitialQuery] = useState('')
+  // The search modal opens either from the toolbar and ⌘K, or from a
+  // `?search=` deep link. The URL stays the source of truth for the link case
+  // rather than being copied into state by an effect.
+  const [manualSearchQuery, setManualSearchQuery] = useState<string | null>(null)
+  const urlSearchQuery = searchParams.get('search')
+  const searchOpen = !platformAdmin && (manualSearchQuery !== null || urlSearchQuery !== null)
+  const searchInitialQuery = manualSearchQuery ?? urlSearchQuery ?? ''
+
+  const closeSearch = useCallback(() => {
+    setManualSearchQuery(null)
+    if (searchParams.has('search')) setSearchParams({}, { replace: true })
+  }, [searchParams, setSearchParams])
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
+    if (platformAdmin) return
     function handleKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        setSearchOpen(true)
+        setManualSearchQuery('')
       }
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [platformAdmin])
 
-  // Open search modal from URL param ?search=...
-  useEffect(() => {
-    const q = searchParams.get('search')
-    if (q) {
-      setSearchInitialQuery(q)
-      setSearchOpen(true)
-      setSearchParams({}, { replace: true })
-    }
-  }, [searchParams, setSearchParams])
-
-  // Lightweight poll for down-source count — shown as red badge on Source Health nav item
+  // Lightweight poll for down-source count, shown as a red badge on Settings.
+  // The super-admin has no Sources tab, so it neither polls nor sees the badge.
   const { data: sourcesData } = useQuery({
     queryKey: ['sources'],
     queryFn: () => sourcesApi.list(0, 500),
+    enabled: !platformAdmin,
     refetchInterval: 60_000,
     staleTime: 30_000,
   })
@@ -69,7 +78,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="flex h-screen bg-anveshak-bg overflow-hidden">
+    <div className="flex h-full bg-anveshak-bg overflow-hidden">
       {/* ── Sidebar (desktop) ────────────────────────────────────────────────── */}
       <nav
         aria-label="Main navigation"
@@ -79,20 +88,22 @@ export default function Layout() {
         <div className="px-4 py-4 border-b border-anveshak-border">
           <div className="flex items-center gap-2">
             <span className="text-anveshak-accent font-bold text-lg tracking-tight">Anveshak</span>
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                wsStatus === 'connected' ? 'bg-cred-high pulse-ring' : 'bg-text-muted'
-              }`}
-              title={`WebSocket: ${wsStatus}`}
-              aria-label={`WebSocket ${wsStatus}`}
-            />
+            {!platformAdmin && (
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  wsStatus === 'connected' ? 'bg-cred-high pulse-ring' : 'bg-text-muted'
+                }`}
+                title={`WebSocket: ${wsStatus}`}
+                aria-label={`WebSocket ${wsStatus}`}
+              />
+            )}
           </div>
           <p className="text-xs text-text-muted mt-0.5">OSINT Platform</p>
         </div>
 
         {/* Nav links */}
         <div className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {primaryNav.map((item) => (
+          {nav.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -109,16 +120,25 @@ export default function Layout() {
             </NavLink>
           ))}
 
+          {platformAdmin && (
+            <p className="px-3 py-2 text-xs leading-relaxed text-text-muted">
+              Platform administration. Topics, signals and cases belong to an
+              organisation, so its analysts open them.
+            </p>
+          )}
+
           {/* Global identifier search */}
-          <button
-            onClick={() => setSearchOpen(true)}
-            className="flex items-center gap-3 px-3 py-2 rounded text-sm transition-colors text-text-secondary hover:bg-anveshak-muted hover:text-text-primary w-full"
-            aria-label="Search identifiers"
-          >
-            <span className="w-4 h-4 shrink-0" aria-hidden="true"><SearchIcon /></span>
-            <span className="flex-1 text-left">Search IDs</span>
-            <kbd className="text-[9px] text-text-muted bg-anveshak-muted px-1 rounded">⌘K</kbd>
-          </button>
+          {!platformAdmin && (
+            <button
+              onClick={() => setManualSearchQuery('')}
+              className="flex items-center gap-3 px-3 py-2 rounded text-sm transition-colors text-text-secondary hover:bg-anveshak-muted hover:text-text-primary w-full"
+              aria-label="Search identifiers"
+            >
+              <span className="w-4 h-4 shrink-0" aria-hidden="true"><SearchIcon /></span>
+              <span className="flex-1 text-left">Search IDs</span>
+              <kbd className="text-[9px] text-text-muted bg-anveshak-muted px-1 rounded">⌘K</kbd>
+            </button>
+          )}
         </div>
 
         {/* Footer: user profile + utility row */}
@@ -186,7 +206,7 @@ export default function Layout() {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-anveshak-card border-t border-anveshak-border flex justify-around py-1.5"
       >
-        {[...primaryNav, settingsNav].map((item) => (
+        {[...nav, settingsNav].map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
@@ -208,7 +228,7 @@ export default function Layout() {
       </main>
 
       {/* Global identifier search modal */}
-      <IdentifierSearch open={searchOpen} onClose={() => { setSearchOpen(false); setSearchInitialQuery('') }} initialQuery={searchInitialQuery} />
+      <IdentifierSearch open={searchOpen} onClose={closeSearch} initialQuery={searchInitialQuery} />
     </div>
   )
 }
@@ -226,6 +246,13 @@ function TargetIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="w-full h-full">
       <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>
+    </svg>
+  )
+}
+function InboxIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="w-full h-full">
+      <path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z"/>
     </svg>
   )
 }

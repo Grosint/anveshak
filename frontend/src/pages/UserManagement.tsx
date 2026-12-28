@@ -1,24 +1,34 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { usersApi, User } from '../api/users'
+import { usersApi, AssignableRole, CreateUserPayload, User, UserRole } from '../api/users'
 import { organizationsApi } from '../api/organizations'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth } from '../contexts/auth'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Modal } from '../components/ui/Modal'
+import { apiErrorDetail, apiErrorStatus } from '../lib/apiError'
+import { isPlatformAdmin, userLockReason } from '../lib/roles'
 
-type Role = 'viewer' | 'analyst' | 'admin'
 type SortField = 'username' | 'role' | 'created_at'
 type SortDir = 'asc' | 'desc'
 
 const PAGE_SIZE = 10
-const ROLES: Role[] = ['viewer', 'analyst', 'admin']
-const ROLE_BADGE: Record<Role, 'ghost' | 'default' | 'accent'> = {
+const ASSIGNABLE_ROLES: AssignableRole[] = ['viewer', 'analyst', 'admin']
+const ROLE_BADGE: Record<UserRole, 'ghost' | 'default' | 'accent' | 'warning'> = {
   viewer: 'ghost',
   analyst: 'default',
   admin: 'accent',
+  'super-admin': 'warning',
+}
+
+function roleLabel(role: UserRole): string {
+  return role.charAt(0).toUpperCase() + role.slice(1)
+}
+
+function isAssignable(role: UserRole): role is AssignableRole {
+  return (ASSIGNABLE_ROLES as UserRole[]).includes(role)
 }
 
 // ---------------------------------------------------------------------------
@@ -28,7 +38,7 @@ const ROLE_BADGE: Record<Role, 'ghost' | 'default' | 'accent'> = {
 function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState<Role>('analyst')
+  const [role, setRole] = useState<AssignableRole>('analyst')
   const [orgId, setOrgId] = useState('')
   const [error, setError] = useState('')
   const qc = useQueryClient()
@@ -45,15 +55,15 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
   const create = useMutation({
     mutationFn: usersApi.create,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['users'] })
+      void qc.invalidateQueries({ queryKey: ['users'] })
       setUsername(''); setPassword(''); setRole('analyst'); setOrgId(''); setError('')
       onClose()
     },
-    onError: (err: any) => setError(err?.response?.data?.detail || 'Failed to create user'),
+    onError: (err: unknown) => setError(apiErrorDetail(err, 'Failed to create user')),
   })
 
   const handleCreate = () => {
-    const payload: any = { username, password, role }
+    const payload: CreateUserPayload = { username, password, role }
     if (isSuperAdmin && orgId) payload.org_id = orgId
     create.mutate(payload)
   }
@@ -91,9 +101,9 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
         </div>
         <div>
           <label className="block text-sm text-text-secondary mb-1">Role</label>
-          <select value={role} onChange={(e) => setRole(e.target.value as Role)}
+          <select value={role} onChange={(e) => setRole(e.target.value as AssignableRole)}
             className="w-full bg-anveshak-bg border border-anveshak-border rounded px-3 py-2 text-sm text-text-primary focus:border-anveshak-accent outline-none">
-            {ROLES.map((r) => <option key={r} value={r}>{r.charAt(0).toUpperCase() + r.slice(1)}</option>)}
+            {ASSIGNABLE_ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
           </select>
         </div>
       </div>
@@ -105,27 +115,25 @@ function CreateUserModal({ open, onClose }: { open: boolean; onClose: () => void
 // Edit Role Modal
 // ---------------------------------------------------------------------------
 
-function EditRoleModal({ user, onClose }: { user: User | null; onClose: () => void }) {
-  const [role, setRole] = useState<Role>(user?.role ?? 'analyst')
+// The caller keys this on the user's id, so the select starts from that
+// user's current role each time the dialog opens.
+function EditRoleModal({ user, onClose }: { user: User; onClose: () => void }) {
+  const [role, setRole] = useState<UserRole>(user.role)
   const [error, setError] = useState('')
   const qc = useQueryClient()
 
-  // Reset role when a different user is selected
-  useState(() => { if (user) setRole(user.role) })
-
   const update = useMutation({
-    mutationFn: () => usersApi.updateRole(user!.id, role),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); setError(''); onClose() },
-    onError: (err: any) => setError(err?.response?.data?.detail || 'Failed to update role'),
+    mutationFn: (next: AssignableRole) => usersApi.updateRole(user.id, next),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['users'] }); setError(''); onClose() },
+    onError: (err: unknown) => setError(apiErrorDetail(err, 'Failed to update role')),
   })
 
-  if (!user) return null
-
   return (
-    <Modal open={!!user} onClose={onClose} title={`Edit Role: ${user.username}`} footer={
+    <Modal open onClose={onClose} title={`Edit Role: ${user.username}`} footer={
       <>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button loading={update.isPending} disabled={role === user.role} onClick={() => update.mutate()}>Save</Button>
+        <Button loading={update.isPending} disabled={role === user.role || !isAssignable(role)}
+          onClick={() => { if (isAssignable(role)) update.mutate(role) }}>Save</Button>
       </>
     }>
       <div className="space-y-4">
@@ -136,9 +144,10 @@ function EditRoleModal({ user, onClose }: { user: User | null; onClose: () => vo
         </div>
         <div>
           <label className="block text-sm text-text-secondary mb-1">New Role</label>
-          <select value={role} onChange={(e) => setRole(e.target.value as Role)}
+          <select value={role} onChange={(e) => setRole(e.target.value as AssignableRole)}
             className="w-full bg-anveshak-bg border border-anveshak-border rounded px-3 py-2 text-sm text-text-primary focus:border-anveshak-accent outline-none">
-            {ROLES.map((r) => <option key={r} value={r}>{r.charAt(0).toUpperCase() + r.slice(1)}</option>)}
+            {!isAssignable(user.role) && <option value={user.role} disabled>{roleLabel(user.role)}</option>}
+            {ASSIGNABLE_ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
           </select>
         </div>
       </div>
@@ -162,7 +171,7 @@ function DeleteConfirmModal({ user, onClose }: { user: User | null; onClose: () 
       return { prev }
     },
     onError: (_e, _v, ctx) => { if (ctx?.prev) qc.setQueryData(['users'], ctx.prev) },
-    onSettled: () => { qc.invalidateQueries({ queryKey: ['users'] }); onClose() },
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['users'] }); onClose() },
   })
 
   if (!user) return null
@@ -197,13 +206,14 @@ function SortArrow({ active, dir }: { active: boolean; dir: SortDir }) {
 
 export default function UserManagement({ embedded = false }: { embedded?: boolean }) {
   const [searchQuery, setSearchQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'all' | Role>('all')
+  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all')
   const [sortField, setSortField] = useState<SortField>('created_at')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [page, setPage] = useState(0)
   const [showCreate, setShowCreate] = useState(false)
   const [editUser, setEditUser] = useState<User | null>(null)
   const [deleteUser, setDeleteUser] = useState<User | null>(null)
+  const { user: currentUser } = useAuth()
 
   const { data: users = [], isLoading, error } = useQuery({
     queryKey: ['users'],
@@ -211,7 +221,7 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
   })
 
   // 403 = user's token doesn't have admin role (may need re-login)
-  const is403 = (error as any)?.response?.status === 403
+  const is403 = apiErrorStatus(error) === 403
 
   // Client-side filter → sort → paginate
   const processed = useMemo(() => {
@@ -248,7 +258,7 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
 
   // Reset page when filters change
   const handleSearch = (q: string) => { setSearchQuery(q); setPage(0) }
-  const handleRoleFilter = (r: 'all' | Role) => { setRoleFilter(r); setPage(0) }
+  const handleRoleFilter = (r: 'all' | UserRole) => { setRoleFilter(r); setPage(0) }
   const handleSort = (field: SortField) => {
     if (sortField === field) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
@@ -258,8 +268,12 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
     }
   }
 
-  const roleChips: { label: string; value: 'all' | Role }[] = [
+  // Only the super-admin is normally shown super-admin accounts, but any list
+  // holding one gets the chip so the counts always add up to the total
+  const showSuperAdmins = isPlatformAdmin(currentUser?.role) || users.some((u) => isPlatformAdmin(u.role))
+  const roleChips: { label: string; value: 'all' | UserRole }[] = [
     { label: 'All', value: 'all' },
+    ...(showSuperAdmins ? [{ label: 'Super-admin', value: 'super-admin' as const }] : []),
     { label: 'Admin', value: 'admin' },
     { label: 'Analyst', value: 'analyst' },
     { label: 'Viewer', value: 'viewer' },
@@ -268,7 +282,7 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className={embedded ? 'px-4 pt-3 pb-3 border-b border-anveshak-border' : 'px-6 pt-6 pb-4 border-b border-anveshak-border'}>
+      <div className={embedded ? 'px-6 pt-3 pb-3 border-b border-anveshak-border' : 'px-6 pt-6 pb-4 border-b border-anveshak-border'}>
         {!embedded && (
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -390,11 +404,13 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
                 </tr>
               </thead>
               <tbody>
-                {pageUsers.map((user) => (
+                {pageUsers.map((user) => {
+                  const locked = userLockReason(user, currentUser?.sub)
+                  return (
                   <tr key={user.id} className="border-b border-anveshak-border last:border-0 hover:bg-anveshak-muted/30 transition-colors">
                     <td className="px-4 py-3 text-text-primary font-medium">{user.username}</td>
                     <td className="px-4 py-3">
-                      <Badge variant={ROLE_BADGE[user.role as Role] ?? 'default'}>
+                      <Badge variant={ROLE_BADGE[user.role] ?? 'default'}>
                         {user.role}
                       </Badge>
                     </td>
@@ -405,16 +421,19 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <Button variant="ghost" size="sm" onClick={() => setEditUser(user)}>
+                        <Button variant="ghost" size="sm" disabled={!!locked} title={locked ?? undefined}
+                          onClick={() => setEditUser(user)}>
                           Edit
                         </Button>
-                        <Button variant="danger" size="sm" onClick={() => setDeleteUser(user)}>
+                        <Button variant="danger" size="sm" disabled={!!locked} title={locked ?? undefined}
+                          onClick={() => setDeleteUser(user)}>
                           Delete
                         </Button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
 
@@ -441,7 +460,7 @@ export default function UserManagement({ embedded = false }: { embedded?: boolea
 
       {/* Modals */}
       <CreateUserModal open={showCreate} onClose={() => setShowCreate(false)} />
-      <EditRoleModal user={editUser} onClose={() => setEditUser(null)} />
+      {editUser && <EditRoleModal key={editUser.id} user={editUser} onClose={() => setEditUser(null)} />}
       <DeleteConfirmModal user={deleteUser} onClose={() => setDeleteUser(null)} />
     </div>
   )

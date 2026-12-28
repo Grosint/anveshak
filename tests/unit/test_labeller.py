@@ -9,8 +9,9 @@ TDD RED phase — these tests define the expected interface for:
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -22,14 +23,14 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
-def _text_row(text: str, labels_json: str | None = None):
+def _text_row(text: str, labels: dict | None = None):
     """Simulate a 'texts' row from SQL_CLUSTER_LABEL_CONTEXT."""
     return {
         "section": "texts",
         "val1": text,
         "val2": None,
         "val3": None,
-        "val4": labels_json,
+        "val4": labels,
         "val5": None,
         "val6": None,
         "val7": None,
@@ -81,12 +82,12 @@ def _make_context_rows():
     """Full set of context rows for a cyber fraud cluster."""
     t1 = datetime(2026, 6, 20, tzinfo=timezone.utc)
     t2 = datetime(2026, 6, 26, tzinfo=timezone.utc)
-    labels_with_template = json.dumps({"scam_template": "mule_recruitment"})
-    labels_with_identifiers = json.dumps(
-        {
-            "identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
-        }
-    )
+    labels_with_template = {"scam_template": "mule_recruitment"}
+    # The key analyst/jobs.py writes. The fixture once used "identifiers", the
+    # key the labeller wrongly read, so the mismatch passed unnoticed.
+    labels_with_identifiers = {
+        "extracted_identifiers": {"PHONE": ["9876543210"], "UPI": ["scammer@paytm"]},
+    }
     return [
         _topic_row("Telangana Cyber Fraud Intelligence", "cyber fraud, TGCSB, telangana"),
         _text_row("Fake investment scheme targeting youth via Telegram", labels_with_template),
@@ -322,6 +323,109 @@ class TestFallbackLabel:
         for entities in [["A", "B", "C"], ["A", "B"], ["A"]]:
             label = fallback_label(top_entities=entities)
             assert " — " not in label, f"Entity-soup detected: {label}"
+
+    def test_entities_come_before_the_topic_name(self):
+        """Every cluster in a topic shares the topic name, so it must not lead."""
+        from anveshak.analyst.labeller import fallback_label
+
+        label = fallback_label(
+            top_entities=["Kaur", "Punjab"],
+            topic_name="India Pakistan Border Tension",
+        )
+        assert label.startswith("Kaur, Punjab")
+        assert label.index("Kaur") < label.index("India Pakistan Border Tension")
+
+    def test_a_scam_template_comes_before_entities_and_topic(self):
+        from anveshak.analyst.labeller import fallback_label
+
+        label = fallback_label(
+            top_entities=["TGCSB", "Hyderabad"],
+            topic_name="Telangana Cyber Fraud Intelligence",
+            scam_templates=["mule_recruitment"],
+        )
+        assert label.startswith("Mule Recruitment")
+        assert label.index("Mule Recruitment") < label.index("TGCSB") < label.index("Telangana")
+
+    def test_two_clusters_in_one_topic_get_different_labels(self):
+        from anveshak.analyst.labeller import fallback_label
+
+        topic = "India Pakistan Border Tension"
+        first = fallback_label(top_entities=["Kaur", "Punjab"], topic_name=topic)
+        second = fallback_label(top_entities=["Poonch", "LoC"], topic_name=topic)
+        assert first != second
+        assert first[:20] != second[:20]
+
+
+# ---------------------------------------------------------------------------
+# Tests: generate_label_for_cluster when the answer is cut off
+# ---------------------------------------------------------------------------
+
+
+class _FakeConn:
+    def __init__(self, context_rows):
+        self.context_rows = context_rows
+        self.executed: list[tuple] = []
+
+    async def fetch(self, sql, *args):
+        from anveshak.analyst.labeller import SQL_CLUSTER_LABEL_CONTEXT
+
+        if sql == SQL_CLUSTER_LABEL_CONTEXT:
+            return self.context_rows
+        return [{"id": "item-1"}, {"id": "item-2"}]
+
+    async def execute(self, sql, *args):
+        self.executed.append(args)
+
+
+def _fake_pool(conn) -> Any:
+    """A pool whose ``acquire()`` yields ``conn``, the way the labeller uses it."""
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    return pool
+
+
+class TestTruncatedAnswer:
+    async def test_a_truncated_answer_stores_a_fallback_and_logs_truncation(self, monkeypatch):
+        from anveshak.analyst import labeller
+        from anveshak.llm import LLMOutputTruncatedError
+        from structlog.testing import capture_logs
+
+        async def truncated(prompt):
+            raise LLMOutputTruncatedError("max_tokens", output_tokens=512)
+
+        monkeypatch.setattr(labeller, "call_ollama_label", truncated)
+        conn = _FakeConn(_make_context_rows())
+
+        with capture_logs() as logs:
+            label = await labeller.generate_label_for_cluster("c-1", _fake_pool(conn))
+
+        assert label.startswith("Mule Recruitment")
+        stored_label, _cluster_id, _hash, summary = conn.executed[-1]
+        assert stored_label == label
+        assert summary is None
+        events = [e["event"] for e in logs]
+        assert "labeller.llm_truncated" in events
+        assert "labeller.llm_parse_error" not in events
+        truncated_event = next(e for e in logs if e["event"] == "labeller.llm_truncated")
+        assert truncated_event["stop_reason"] == "max_tokens"
+        assert truncated_event["output_tokens"] == 512
+
+    async def test_a_parse_error_is_logged_under_the_provider_neutral_name(self, monkeypatch):
+        from anveshak.analyst import labeller
+        from structlog.testing import capture_logs
+
+        async def not_json(prompt):
+            return "no json here"
+
+        monkeypatch.setattr(labeller, "call_ollama_label", not_json)
+
+        with capture_logs() as logs:
+            await labeller.generate_label_for_cluster(
+                "c-1", _fake_pool(_FakeConn(_make_context_rows()))
+            )
+
+        assert "labeller.llm_parse_error" in [e["event"] for e in logs]
 
 
 # ---------------------------------------------------------------------------

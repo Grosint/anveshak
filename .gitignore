@@ -8,7 +8,11 @@
 # AI TOOLS — GENERATED, NOT COMMITTED
 # =============================================================================
 graphify-out/
-.agents/
+# .agents/ is NOT ignored: it is the harness-agnostic home of the skills and
+# personas (see AGENTS.md), read directly by Codex and Cursor and symlinked into
+# .claude/. A blanket ignore here left 209 tracked files in place while silently
+# excluding every new skill and persona, which is the failure mode in the
+# git-build skill.
 
 # =============================================================================
 # SECRETS & ENVIRONMENT — NEVER COMMIT
@@ -28,6 +32,9 @@ graphify-out/
 secrets/
 *_secret*
 *_credentials*
+# Blanket patterns above also match source files with the same words in
+# their name. Tests are never credential stores, so keep them visible.
+!tests/**
 
 # Telegram session strings
 *.session
@@ -60,6 +67,9 @@ MANIFEST
 venv/
 env/
 ENV/
+# The committed deployment profiles share the name (ADR 0010). Without this
+# negation a fresh clone has no profile and every make target on a VM stops.
+!infra/env/
 .Python
 
 # uv
@@ -172,6 +182,12 @@ media/
 exports/
 intel/
 corpus/
+# Blanket `corpus/` above is for collected OSINT, which never lands in git. Two
+# directories named corpus are source, not data: the benchmark fixtures and the
+# importer's sample corpus (docs/corpus_format.md). Re-include the directories
+# themselves, since git cannot re-include a file under an excluded directory.
+!benchmark/corpus/
+!tests/fixtures/corpus/
 
 
 # =============================================================================
@@ -182,6 +198,9 @@ reports/*.pdf
 reports/*.geojson
 output/
 generated/
+# The frontend API types are generated but committed: the drift checks in
+# tests/contracts and src/test/contracts compare against the committed copy.
+!frontend/src/api/generated/
 
 
 # =============================================================================
@@ -194,6 +213,18 @@ generated/
 *.backup
 db_backups/
 pgdata/
+
+# The frozen demonstration Replay - issue #54. Named by its exact path rather
+# than left to the *.dump rule above, because this one has a reason of its own:
+# it is a database of material authored by identifiable people in a matter
+# still before the courts, and a dump that reaches version control is in every
+# clone from then on. Deleting it later does not recall it.
+#
+# An exact path rather than a blanket artifacts/ or corpora/ rule, which would
+# silently exclude a same-named Python package elsewhere in the tree. The
+# corpus file itself is committed: it is the reviewable source of truth, and
+# the dump is only an artifact of a run over it.
+/artifacts/replay/cockroach_janta_party.dump
 
 # SQLite (used in tests sometimes)
 *.sqlite

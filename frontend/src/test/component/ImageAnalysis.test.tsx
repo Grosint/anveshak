@@ -127,3 +127,26 @@ describe('ImageAnalysis — topic selector', () => {
     }
   })
 })
+
+describe('ImageAnalysis - recent analyses wording', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    mockListTopics.mockResolvedValue([])
+    const { visionApi } = await import('../../api/vision')
+    vi.mocked(visionApi.listRecentJobs).mockResolvedValue([
+      { job_id: 'j-high', deepfake_score: 0.82, yolo_count: 0, clip_top: null, status: 'complete', created_at: null },
+      { job_id: 'j-mid', deepfake_score: 0.5, yolo_count: 0, clip_top: null, status: 'complete', created_at: null },
+      { job_id: 'j-low', deepfake_score: 0.1, yolo_count: 0, clip_top: null, status: 'complete', created_at: null },
+    ])
+  })
+
+  it('labels each score as a likelihood, never a verdict', async () => {
+    renderPage()
+
+    expect(await screen.findByText('Likely synthetic')).toBeInTheDocument()
+    expect(screen.getByText('Inconclusive')).toBeInTheDocument()
+    expect(screen.getByText('Likely authentic')).toBeInTheDocument()
+    expect(screen.queryByText(/high risk/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^authentic$/i)).not.toBeInTheDocument()
+  })
+})

@@ -8,6 +8,9 @@ Tests for:
   5. Route-level org enforcement (topics, sources)
   6. SQL_INSERT_TOPIC includes org_id
 
+A caller with no organisation, the super-admin included, is refused by all
+of these; tests/unit/test_super_admin_reads_no_org_data.py covers that (#86).
+
 pytest.mark.unit — no external dependencies.
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from anveshak.source_health import HealthOutcome
 
 pytestmark = pytest.mark.unit
 
@@ -68,17 +72,6 @@ class TestVerifyTopicAccess:
             await verify_topic_access(mock_conn, "missing", user)
         assert exc_info.value.status_code == 404
 
-    @pytest.mark.asyncio
-    async def test_super_admin_bypasses(self):
-        """Super-admin can access any topic regardless of org."""
-        from services.api.anveshak.api.db.topics import verify_topic_access
-
-        mock_conn = AsyncMock()
-        # Should not even query the DB
-        user = {"sub": "sa-1", "role": "super-admin"}
-        await verify_topic_access(mock_conn, "any-topic", user)
-        mock_conn.fetchrow.assert_not_awaited()
-
 
 # ===================================================================
 # 2. verify_source_access — source visibility via org_sources
@@ -111,16 +104,6 @@ class TestVerifySourceAccess:
         with pytest.raises(HTTPException) as exc_info:
             await verify_source_access(mock_conn, "src-1", user)
         assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_super_admin_bypasses(self):
-        """Super-admin can access any source."""
-        from services.api.anveshak.api.db.sources import verify_source_access
-
-        mock_conn = AsyncMock()
-        user = {"sub": "sa-1", "role": "super-admin"}
-        await verify_source_access(mock_conn, "any-src", user)
-        mock_conn.fetchval.assert_not_awaited()
 
 
 # ===================================================================
@@ -213,36 +196,24 @@ class TestOrgFilteredDBFunctions:
 
 class TestDynamicLabels:
     def test_make_labels_default(self):
-        """make_labels() returns valid JSON with classification and domain."""
-        import json
-
+        """make_labels() returns a labels object, not JSON text (ADR 0012)."""
         from services.api.anveshak.api.routes._labels import make_labels
 
-        result = make_labels()
-        parsed = json.loads(result)
-        assert parsed["classification"] == "OPEN"
-        assert parsed["domain"] == "osint"
+        assert make_labels() == {"classification": "OPEN", "domain": "osint"}
 
     def test_make_labels_custom_domain(self):
         """make_labels() accepts custom domain."""
-        import json
-
         from services.api.anveshak.api.routes._labels import make_labels
 
-        result = make_labels(domain="report")
-        parsed = json.loads(result)
-        assert parsed["domain"] == "report"
+        assert make_labels(domain="report")["domain"] == "report"
 
     def test_make_labels_extra_kwargs(self):
         """make_labels() accepts arbitrary extra fields."""
-        import json
-
         from services.api.anveshak.api.routes._labels import make_labels
 
         result = make_labels(topic_id="t-1", source_id="s-1")
-        parsed = json.loads(result)
-        assert parsed["topic_id"] == "t-1"
-        assert parsed["source_id"] == "s-1"
+        assert result["topic_id"] == "t-1"
+        assert result["source_id"] == "s-1"
 
 
 # ===================================================================
@@ -280,21 +251,6 @@ class TestTopicRouteOrgScoping:
         mock_by_org.assert_awaited_once_with(mock_conn, "org-nia")
         assert len(result) == 1
 
-    @pytest.mark.asyncio
-    async def test_list_topics_calls_unfiltered_for_super_admin(self):
-        """list_topics route uses list_topics (unfiltered) for super-admin."""
-        with patch(
-            "services.api.anveshak.api.routes.topics.topics_db.list_topics",
-            new=AsyncMock(return_value=[]),
-        ) as mock_all:
-            from services.api.anveshak.api.routes.topics import list_topics
-
-            mock_conn = AsyncMock()
-            user = {"sub": "sa-1", "role": "super-admin", "jti": "x"}
-            await list_topics(db=mock_conn, user=user)
-
-        mock_all.assert_awaited_once()
-
 
 # ===================================================================
 # 8. Route-level: list_sources uses org filter
@@ -318,19 +274,21 @@ class TestSourceRouteOrgScoping:
         mock_by_org.assert_awaited_once_with(mock_conn, "org-nia", 50, 0)
 
     @pytest.mark.asyncio
-    async def test_list_sources_calls_unfiltered_for_super_admin(self):
-        """list_sources route uses list_sources (unfiltered) for super-admin."""
-        with patch(
-            "services.api.anveshak.api.routes.sources.sources_db.list_sources",
-            new=AsyncMock(return_value=([], 0)),
-        ) as mock_all:
+    async def test_credibility_below_is_org_filtered_for_analyst(self):
+        """credibility_below must not list low-credibility sources of other orgs."""
+        with (
+            patch(
+                "services.api.anveshak.api.routes.sources.sources_db.list_sources_below_by_org",
+                new=AsyncMock(return_value=[]),
+            ) as mock_by_org,
+        ):
             from services.api.anveshak.api.routes.sources import list_sources
 
             mock_conn = AsyncMock()
-            user = {"sub": "sa-1", "role": "super-admin", "jti": "x"}
-            await list_sources(credibility_below=None, limit=50, offset=0, db=mock_conn, user=user)
+            user = {"sub": "u1", "role": "analyst", "org_id": "org-nia", "jti": "x"}
+            await list_sources(credibility_below=40.0, limit=50, offset=0, db=mock_conn, user=user)
 
-        mock_all.assert_awaited_once()
+        mock_by_org.assert_awaited_once_with(mock_conn, "org-nia", 40.0)
 
 
 # ===================================================================
@@ -362,30 +320,6 @@ class TestSignalRouteOrgScoping:
             )
 
         mock_by_org.assert_awaited_once_with(mock_conn, "new", "org-nia", 50, 0)
-
-    @pytest.mark.asyncio
-    async def test_list_signals_calls_unfiltered_for_super_admin(self):
-        """list_signals route uses list_signals (unfiltered) for super-admin."""
-        with patch(
-            "services.api.anveshak.api.routes.signals.signals_db.list_signals",
-            new=AsyncMock(return_value=([], 0)),
-        ) as mock_all:
-            from services.api.anveshak.api.routes.signals import list_signals
-
-            mock_conn = AsyncMock()
-            user = {"sub": "sa-1", "role": "super-admin", "jti": "x"}
-            await list_signals(
-                status="new",
-                topic_id=None,
-                since=None,
-                until=None,
-                limit=50,
-                offset=0,
-                db=mock_conn,
-                user=user,
-            )
-
-        mock_all.assert_awaited_once()
 
 
 # ===================================================================
@@ -458,12 +392,12 @@ class TestSourceRouteVerification:
                 ),
             ),
             patch(
-                "services.api.anveshak.api.routes.sources.sources_db.update_source_health",
+                "services.api.anveshak.api.routes.sources.record_outcome",
                 new=AsyncMock(),
             ),
-            patch(
-                "services.api.anveshak.api.routes.sources._probe_web",
-                new=AsyncMock(return_value=("healthy", None, False)),
+            patch.dict(
+                "services.api.anveshak.api.routes.sources._PROBES",
+                {"web": AsyncMock(return_value=HealthOutcome.healthy())},
             ),
         ):
             from services.api.anveshak.api.routes.sources import check_source_health

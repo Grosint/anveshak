@@ -10,6 +10,7 @@ from anveshak.tracing import configure_tracing
 
 configure_logging("api")
 configure_tracing("api")
+from anveshak.source_rubric import load_rubric
 from arq import create_pool as arq_create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI
@@ -17,13 +18,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import make_asgi_app
 
 from .db.pool import close_pool, create_pool
+from .deployment import deployment_info, provider_reason
 from .metrics import REGISTRY as API_REGISTRY
 from .middleware.rate_limit import RateLimitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .routes import auth, content, health, signals, sources, topics
+from .routes.actors import router as actors_router
 from .routes.alerts import router as alerts_router
 from .routes.assessments import router as assessments_router
+from .routes.candidates import router as candidates_router
 from .routes.catalog import router as catalog_router
+from .routes.concern import router as concern_router
 from .routes.export import router as export_router
 from .routes.geocoded_locations import router as geocoded_locations_router
 from .routes.identifiers import router as identifiers_router
@@ -31,8 +36,10 @@ from .routes.intelligence import router as intelligence_router
 from .routes.organizations import router as organizations_router
 from .routes.provenance import router as provenance_router
 from .routes.reports import router as reports_router
+from .routes.situations import router as situations_router
 from .routes.system import router as system_router
 from .routes.templates import router as templates_router
+from .routes.timeline import router as timeline_router
 from .routes.tipline import router as tipline_router
 from .routes.trackers import router as trackers_router
 from .routes.users import router as users_router
@@ -44,17 +51,8 @@ from .signal_delivery import signal_delivery_loop
 log = structlog.get_logger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Startup and shutdown lifecycle."""
-    # Startup
-    log.info("anveshak_api.starting")
-    app.state.db_pool = await create_pool()
-
-    # ARQ pool — vision routes dispatch run_vision_analysis jobs via this
-    app.state.arq_pool = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
-
-    # Pre-warm Ollama (prevents cold-start during demo)
+async def _warm_ollama() -> None:
+    """Load the cluster model into Ollama so the first request is not cold."""
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             await client.post(
@@ -69,6 +67,43 @@ async def lifespan(app: FastAPI):
         log.info("ollama.warmed", model=settings.ollama_cluster_model)
     except Exception as e:
         log.warning("ollama.warmup_failed", error=str(e))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup and shutdown lifecycle."""
+    # Startup
+    log.info("anveshak_api.starting")
+    app.state.db_pool = await create_pool()
+
+    # ARQ pool — vision routes dispatch run_vision_analysis jobs via this
+    app.state.arq_pool = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
+
+    # Read the credibility rubric now (#51). It is read lazily on the first
+    # Source created, and a malformed file would otherwise surface as an
+    # opaque 500 on that request rather than as a container that refuses to
+    # start. The load logs the version, the criteria count and the path.
+    rubric = load_rubric()
+    log.info(
+        "source_rubric.ready",
+        version=rubric.version,
+        criteria=len(rubric.criteria),
+        outlets=len(rubric.outlets),
+    )
+
+    # Pre-warm Ollama (prevents cold-start during demo). Skipped when inference
+    # is not local: on preprod Ollama runs with no model pulled (ADR 0010), and
+    # the warm-up would only log a failure that means nothing.
+    deployment = deployment_info()
+    if deployment.llm_provider != "local":
+        log.info(
+            "ollama.warmup_skipped",
+            llm_provider=deployment.llm_provider,
+            environment=deployment.environment,
+            reason=provider_reason(),
+        )
+    else:
+        await _warm_ollama()
 
     # Start signal delivery loop — polls DB for undelivered signals and
     # pushes them to connected WebSocket sessions (criteria 2.18, 2.29).
@@ -138,6 +173,11 @@ app.include_router(
     geocoded_locations_router
 )  # Phase 1 map upgrade: geocoded locations + analyst override
 app.include_router(provenance_router)  # Issue #7: intelligence view + provenance chains
+app.include_router(actors_router)  # Issue #35: Actor View, a query with no stored record
+app.include_router(candidates_router)  # Issues #26, #27: Candidate Topic inbox
+app.include_router(timeline_router)  # Issue #29: Sentiment Timeline
+app.include_router(concern_router)  # Issue #36: concern taxonomy filter facet
+app.include_router(situations_router)  # Issue #60: Situations in a Topic
 
 # Prometheus metrics endpoint — uses isolated registry (API_REGISTRY) so custom
 # api_* metrics are exposed alongside default process metrics.
